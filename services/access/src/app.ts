@@ -7,7 +7,7 @@ import type { Config } from './config.ts'
 import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
 import { type Db, tx } from './db.ts'
 import type { EventHub } from './events.ts'
-import { currentVersion, layers, putLayer, snapshot } from './policy.ts'
+import { layers, putLayer, snapshot } from './policy.ts'
 import { Wecom, WecomError } from './wecom.ts'
 
 const ORG_TOKEN_TTL_S = 15 * 60
@@ -88,8 +88,8 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
       device_id: deviceId, device_state: d.state === 'approved' ? 'approved' : 'pending', refresh_token: refresh
     }
     if (d.state === 'approved') {
-      const version = await currentVersion(db)
       const snap = await snapshot(db, cfg.orgId, { org_user_id: d.org_user_id, department: d.department })
+      const version = snap.policy_version
       const grace = snap.rules?.workspaces?.local_org_workspace?.offline_grace_days ?? DEFAULT_GRACE_DAYS
       const now = Math.floor(Date.now() / 1000)
       out.org_token = signer.sign({ iss: 'cloister', sub: d.org_user_id, org_id: cfg.orgId, device_id: deviceId, policy_version: version, iat: now, exp: now + ORG_TOKEN_TTL_S, jti: id('jti') })
@@ -186,10 +186,10 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
 
   app.get('/v1/access/policy', async (req, reply) => {
     const a = await orgAuth(req)
-    const version = await currentVersion(db)
-    reply.header('etag', `"${version}"`)
-    if (req.headers['if-none-match'] === `"${version}"`) return reply.code(304).send()
-    return snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
+    reply.header('etag', `"${snap.policy_version}"`)
+    if (req.headers['if-none-match'] === `"${snap.policy_version}"`) return reply.code(304).send()
+    return snap
   })
 
   app.get('/v1/access/stream', async (req, reply) => {

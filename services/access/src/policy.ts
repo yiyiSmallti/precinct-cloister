@@ -23,16 +23,12 @@ export async function layers(db: Db): Promise<Layer[]> {
   return r.rows.map(x => ({ ...x, version: Number(x.version), updated_at: new Date(x.updated_at).toISOString() }))
 }
 
-export async function currentVersion(db: Db): Promise<number> {
-  const r = await db.query('SELECT max(version) AS v FROM policy_layers')
-  return Number(r.rows[0].v ?? 1)
-}
-
 export async function snapshot(db: Db, orgId: string, user: { org_user_id: string; department: string }) {
+  // Rules and version come from the same row, so a concurrent update can't pair old rules with a new version.
+  // While only the edition layer is served, its version is the org policy version.
   const edition = (await layers(db)).find(l => l.level === 'edition')!
-  const version = await currentVersion(db)
   return {
-    policy_version: version, org_id: orgId, org_user_id: user.org_user_id, ...(user.department ? { department: user.department } : {}),
+    policy_version: edition.version, org_id: orgId, org_user_id: user.org_user_id, ...(user.department ? { department: user.department } : {}),
     issued_at: new Date().toISOString(),
     layers: [{ level: 'edition', target: edition.target, version: edition.version }],
     rules: edition.rules

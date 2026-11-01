@@ -54,10 +54,13 @@ export class EventHub {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' })
     res.write(': connected\n\n')
     const set = this.streams.get(deviceId) ?? new Set(); set.add(res); this.streams.set(deviceId, set)
-    const back = await this.db.query('SELECT id, event, at FROM device_events WHERE device_id = $1 AND id > $2 ORDER BY id', [deviceId, lastEventId])
-    for (const row of back.rows) res.write(this.frame(row))
-    const ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+    // Cleanup is registered before any await, so a client that leaves during replay is not retained.
+    let ping: NodeJS.Timeout | undefined
     res.on('close', () => { clearInterval(ping); set.delete(res) })
+    const back = await this.db.query('SELECT id, event, at FROM device_events WHERE device_id = $1 AND id > $2 ORDER BY id', [deviceId, lastEventId])
+    if (res.destroyed || res.writableEnded) return
+    for (const row of back.rows) res.write(this.frame(row))
+    ping = setInterval(() => res.write(': ping\n\n'), 25_000)
   }
   /** Closes a device's open streams (after revoke). */
   close(deviceId: string) { for (const r of this.streams.get(deviceId) ?? []) r.end() }
