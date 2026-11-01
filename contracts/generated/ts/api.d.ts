@@ -308,7 +308,7 @@ export interface BotInstance {
   lease_generation?: number
 }
 /**
- * One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. url is from the prototype and pending in the host interface. text and meta are untrusted external data.
+ * One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. text and meta are untrusted external data. When bot host settles an OutboxMessage action for a message with ticketId, it follows up with a Trigger on the same source and thread: human true, text = the button label, meta.action = { messageId, actionId, kind }.
  */
 export interface Trigger {
   /**
@@ -385,7 +385,7 @@ export interface ChannelRef {
   }
 }
 /**
- * A message the engine hands to the host via channel.send. id, channel, text, kind, ticketId, at are field-for-field identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. purpose and actions are Cloister host extensions (optional; hosts and engines that do not know them ignore them).
+ * A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly without waking the engine; channels without buttons degrade to numbered text.
  */
 export interface OutboxMessage {
   /**
@@ -404,7 +404,7 @@ export interface OutboxMessage {
    */
   at: string
   /**
-   * Architecture 5.2 rate-limit class. Absent means derived from kind.
+   * Architecture 5.2 rate-limit class. Absent means derived from kind: acknowledgement -> acknowledgement, reply -> answer, notice -> attention.
    */
   purpose?: 'acknowledgement' | 'answer' | 'result' | 'attention'
   /**

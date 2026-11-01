@@ -22,6 +22,7 @@ npm run fake:smoke   # 跑一遍 C1/C3/C4/C8 的切片与 Gatehouse 两个端点
 - 令牌都是不透明随机串，不是 JWT；org_token 15 分钟，过期后用 refresh。
 - 云端任务不跑容器：`POST /v1/tasks` 立即发出 `started`，之后的事件用 `/_fake/tasks/{id}/emit` 手动注入。暂停/恢复/取消/结束会按真实规则转移租约。
 - 云端激活的日常 bot 是回声：收到消息就经 Outbox 回一条"（假云端 bot）收到：…"。本机激活时，Trigger 以 `bot.turn` 推到该设备的 `/v1/access/stream`。
+- 按钮落账：`POST /v1/bot/actions/{action_id}` 直接落账不唤醒引擎；消息带 `ticketId` 时补发一条 Trigger（同 source 与会话，`human: true`，text 为按钮 label，`meta.action = {messageId, actionId, kind}`），与 `daily-tools` 宿主接口一致。
 - 设备"在线"指它当前开着 `/v1/access/stream`；主力环境从离线设备切回云端需要 `force: true`。
 - 状态全在内存，重启即清空。
 
@@ -38,4 +39,6 @@ npm run fake:smoke   # 跑一遍 C1/C3/C4/C8 的切片与 Gatehouse 两个端点
 | POST | `/_fake/triggers` | `{org_user_id, ...Trigger}`，模拟企微等 Source 来消息 |
 | GET | `/_fake/audit` | 全部审计记录（含 Gatehouse 上报的） |
 | GET | `/_fake/outbox` | 全部出站消息 |
+| POST | `/_fake/outbox` | `{org_user_id, ...OutboxMessage}`，模拟引擎发一条消息（可带 `actions`、`ticketId`） |
+| GET | `/_fake/triggers` | bot 宿主收到或生成的全部 Trigger（含按钮落账后补发的 Trigger） |
 | GET | `/_fake/task-specs` | Cloister 为每个任务生成的 TaskSpec |

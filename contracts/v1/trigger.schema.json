@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/trigger.schema.json",
   "title": "Trigger",
-  "description": "One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. url is from the prototype and pending in the host interface. text and meta are untrusted external data.",
+  "description": "One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. text and meta are untrusted external data. When bot host settles an OutboxMessage action for a message with ticketId, it follows up with a Trigger on the same source and thread: human true, text = the button label, meta.action = { messageId, actionId, kind }.",
   "x-version": "1.0.0",
   "type": "object",
   "required": [

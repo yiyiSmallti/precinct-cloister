@@ -14,7 +14,7 @@
 | `v1/lease.schema.json` | Lease：单写者租约，带 generation 防旧写者 | 架构 4.5、SPEC 3.2 |
 | `v1/sync-object.schema.json` | SyncObject：blob、revision（文件清单）、segment（JSONL 分段）、sqlite_change（bot 工作区变更流） | 架构 4.5、SPEC 3.2 |
 | `v1/trigger.schema.json` | Trigger：入站事件 | 与 Dovetail `daily-tools` 宿主接口 `$defs.Trigger` 逐字段一致 |
-| `v1/outbox-message.schema.json` | OutboxMessage：出站消息 | 与 `daily-tools` 宿主接口 `$defs.OutboxMessage` 一致，另加可选 `purpose`、`actions` |
+| `v1/outbox-message.schema.json` | OutboxMessage：出站消息 | 与 `daily-tools` 宿主接口 `$defs.OutboxMessage` 逐字段一致（含可选 `purpose`、`actions`） |
 | `v1/audit-record.schema.json` | AuditRecord | PRD F6、架构 6.3 |
 | `v1/gateway-context.schema.json` | GatewayContext：`/v1/gateway/resolve` 的响应，对应 Gatehouse `AuthPolicy.Resolve` | Gatehouse SPEC 3.3 |
 | `v1/api.schema.json` | 其余 HTTP 请求/响应正文 | — |

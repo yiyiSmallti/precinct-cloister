@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/outbox-message.schema.json",
   "title": "OutboxMessage",
-  "description": "A message the engine hands to the host via channel.send. id, channel, text, kind, ticketId, at are field-for-field identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. purpose and actions are Cloister host extensions (optional; hosts and engines that do not know them ignore them).",
+  "description": "A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly without waking the engine; channels without buttons degrade to numbered text.",
   "x-version": "1.0.0",
   "type": "object",
   "required": [
@@ -37,7 +37,7 @@
       "$ref": "common.schema.json#/$defs/timestamp"
     },
     "purpose": {
-      "description": "Architecture 5.2 rate-limit class. Absent means derived from kind.",
+      "description": "Architecture 5.2 rate-limit class. Absent means derived from kind: acknowledgement -> acknowledgement, reply -> answer, notice -> attention.",
       "enum": [
         "acknowledgement",
         "answer",

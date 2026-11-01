@@ -518,7 +518,17 @@ export async function startFake(opts: FakeOptions = {}) {
   })
   on('POST', '/v1/bot/actions/{id}', async c => {
     const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/action_response')
-    addAudit({ origin: 'bothost', actor: a.user, action: `bot.action_${b.kind}`, resource: `message:${b.message_id}/${c.params[0]}` })
+    const msg = outbox.find(m => m.user === a.user && m.id === b.message_id)
+    if (!msg) throw new HttpError(404, 'not_found', 'message not found')
+    const action = (msg.actions ?? []).find((x: Json) => x.id === c.params[0] && x.kind === b.kind)
+    if (!action) throw new HttpError(400, 'invalid_request', `message has no ${b.kind} action ${c.params[0]}`)
+    addAudit({ origin: 'bothost', actor: a.user, action: `bot.action_${b.kind}`, resource: `message:${b.message_id}/${action.id}` })
+    // Settled here without waking the engine; a ticket-bound message gets a follow-up Trigger
+    // on the same source and thread (daily-tools host interface).
+    if (msg.ticketId) {
+      const trigger = { id: `trg_action_${b.message_id}_${action.id}`, source: msg.channel.source, threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: a.user }, human: true, at: iso(), text: action.label, channel: msg.channel, meta: { action: { messageId: b.message_id, actionId: action.id, kind: b.kind } } }
+      if (!triggers.some(t => t.id === trigger.id)) { out('trigger', trigger); triggers.push({ user: a.user, ...trigger }) }
+    }
     return { status: 204 }
   })
   on('POST', '/v1/bot/outbox', async c => {
@@ -611,6 +621,13 @@ export async function startFake(opts: FakeOptions = {}) {
   })
   on('GET', '/_fake/audit', async () => ({ ref: null, body: audit }))
   on('GET', '/_fake/outbox', async () => ({ ref: null, body: outbox }))
+  on('POST', '/_fake/outbox', async c => {
+    const b = await c.body(); const user = b.org_user_id; if (!user) throw new HttpError(400, 'invalid_request', 'org_user_id required')
+    ensureUser(user); const { org_user_id: _u, ...msg } = b
+    check('outbox-message', msg); fanOut(user, msg)
+    return { ref: 'outbox-message', body: msg }
+  })
+  on('GET', '/_fake/triggers', async () => ({ ref: null, body: triggers }))
   on('GET', '/_fake/task-specs', async () => ({ ref: null, body: [...tasks.values()].map(t => t.spec) }))
 
   // ---------------- server ----------------
