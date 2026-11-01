@@ -15,9 +15,11 @@ export function connect(url: string): Db {
   return pool
 }
 
-/** Applies migrations/*.sql in name order, each once, under an advisory lock so replicas don't race. */
-export async function migrate(db: Db): Promise<void> {
-  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')
+/**
+ * Applies <dir>/*.sql in name order, each once, under an advisory lock so replicas don't race.
+ * Services share one schema_migrations table, so file names must be unique across services.
+ */
+export async function migrate(db: Db, dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'migrations')): Promise<void> {
   const client = await db.connect()
   try {
     await client.query('SELECT pg_advisory_lock(727001)')

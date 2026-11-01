@@ -341,7 +341,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const list = botChanges.get(a.user) ?? []; botChanges.set(a.user, list)
     const accepted: Json[] = []; const conflicts: Json[] = []
     for (const ch of b.changes) {
-      if (!holder && !IMMUTABLE.has(ch.table)) { conflicts.push(ch); continue }
+      if (!holder && !(IMMUTABLE.has(ch.table) && ch.op === 'insert')) { conflicts.push(ch); continue }
       const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: list.length + 1 }
       list.push(full); accepted.push(full)
     }
@@ -358,7 +358,14 @@ export async function startFake(opts: FakeOptions = {}) {
   const res = (c: Ctx) => {
     const r = decodeURIComponent(c.params[0])
     if (!/^(workspace|bot):/.test(r)) throw new HttpError(400, 'invalid_request', 'resource must be workspace:<id> or bot:<org_user_id>')
+    if (r.startsWith('bot:') && r !== `bot:${orgAuth(c.req).user}`) throw new HttpError(403, 'forbidden', 'only your own bot workspace')
     return r
+  }
+  // Same rules as services/sync: acquire for your own device; a device target must be your approved device.
+  const checkTarget = (user: string, h: Holder) => {
+    if (h.kind !== 'device') return
+    const d = devices.get(h.id)
+    if (!d || d.org_user_id !== user || d.state !== 'approved') throw new HttpError(403, 'forbidden', `device ${h.id} is not an approved device of ${user}`)
   }
   on('GET', '/v1/leases/{r}', async c => {
     const a = orgAuth(c.req); const l = currentLease(a.user, res(c))
@@ -367,6 +374,7 @@ export async function startFake(opts: FakeOptions = {}) {
   })
   on('POST', '/v1/leases/{r}/acquire', async c => {
     const a = orgAuth(c.req); const r = res(c); const b = await json(c, 'api#/$defs/lease_acquire')
+    if (b.holder.kind !== 'device' || b.holder.id !== a.device) throw new HttpError(403, 'forbidden', 'acquire with holder = your own device; use transfer to hand over')
     const l = currentLease(a.user, r)
     if (l && l.lease.state === 'held') throw new HttpError(409, 'lease_conflict', `${r} is held`, { current: publicLease(l.lease) })
     const lease = newLease(a.user, r, b.holder, b.ttl_s)
@@ -389,12 +397,14 @@ export async function startFake(opts: FakeOptions = {}) {
   on('POST', '/v1/leases/{r}/transfer', async c => {
     const a = orgAuth(c.req); const r = res(c); const b = await json(c, 'api#/$defs/lease_transfer')
     requireLease(a.user, r, b.lease_token)
+    checkTarget(a.user, b.to)
     const lease = newLease(a.user, r, b.to)
     notifyLease(a.user, lease, deviceOfHolder(b.to))
     return { body: lease }
   })
   on('POST', '/v1/leases/{r}/reclaim', async c => {
     const a = orgAuth(c.req); const r = res(c); const b = await json(c, 'api#/$defs/lease_reclaim')
+    checkTarget(a.user, b.to)
     const l = currentLease(a.user, r)
     if (l) l.lease.state = 'reclaimed'
     const lease = newLease(a.user, r, b.to)

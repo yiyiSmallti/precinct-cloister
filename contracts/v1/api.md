@@ -1,12 +1,12 @@
 # Cloister API v1
 
-版本 1.1.0 · 2026-11-01（1.1.0 增加企微回调与控制台端点）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.1.1 · 2026-11-01（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
 - 基础路径 `/v1`；JSON 正文 `Content-Type: application/json`，字段 snake_case。例外：`Trigger` 与 `OutboxMessage` 沿用 dsh-superagent 引擎的字段名（如 `ticketId`），因为 bot 宿主把它们原样交给 `daily-tools`。
 - 鉴权：`Authorization: Bearer <token>`。下表 "令牌" 一列：`org` = org_token（Alcove `cloister` 插件）；`biz:<scope>` = business_token（`org-tools`、云沙盒包装器）；`gw` = 服务间令牌（`gatehouse-cloister` 插件，部署时配置）；`none` = 无需令牌。
-- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`invalid_request`(400)。
+- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`)、`invalid_request`(400)。
 - 幂等：带 id 的写入（审计记录 id、`client_msg_id`、OutboxMessage id）重复提交只生效一次。
 - 兼容：同一主版本内只增字段、只增枚举值；消费方必须忽略未知字段。破坏性变更进 `/v2`。
 
@@ -44,7 +44,7 @@
 
 ## 租约（services/sync）
 
-`{resource}` 为 `workspace:<id>` 或 `bot:<org_user_id>`（URL 编码）。
+`{resource}` 为 `workspace:<id>` 或 `bot:<org_user_id>`（URL 编码），都在调用者自己的命名空间里；`bot:` 只能是自己的 org_user_id，否则 403。acquire 的 holder 必须是调用设备本身（交给任务或别的设备走 transfer）；transfer/reclaim 的目标若是设备，须是本人已批准的设备。lease.changed 推给本人所有已批准设备，持有设备那一份带 lease_token。
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |

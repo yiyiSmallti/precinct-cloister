@@ -1,0 +1,36 @@
+# services/sync
+
+Cloister 同步与租约（SPEC 3.2，里程碑 M2）：内容寻址 blob、工作区修订（文件清单）、会话 JSONL 追加流、bot 工作区 SQLite 记录级变更流，以及单写者租约（转移、续租、过期、强制回收，generation 栅栏）。接口见 [`contracts/v1/api.md`](../../contracts/v1/api.md) 的"同步"和"租约"两节，请求按 contracts v1 校验。
+
+## 运行
+
+```sh
+npm install                      # 仓库根目录，Node ≥ 22.18
+DATABASE_URL=postgres://... CLOISTER_BLOB_DIR=/var/lib/cloister/blobs \
+CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
+```
+
+与 access 共用一个 Postgres 库：启动时先执行 access 的迁移（幂等，两个服务谁先起谁执行），再执行本服务的 `migrations/`。单机部署见 [`deploy/compose`](../../deploy/compose/docker-compose.yml)。
+
+| 变量 | 说明 |
+| --- | --- |
+| `DATABASE_URL` | Postgres（与 access 同库） |
+| `CLOISTER_ORG_ID` | 组织 id，须与 org_token 一致 |
+| `CLOISTER_SIGNING_PUBLIC_KEY` / `CLOISTER_SIGNING_PUBLIC_KEY_FILE` | 校验 org_token 的 Ed25519 公钥（SPKI PEM）；也可给 access 的私钥（`CLOISTER_SIGNING_KEY[_FILE]`），只取公钥部分 |
+| `CLOISTER_BLOB_DIR` | blob 与分段的存放目录 |
+| `CLOISTER_BLOB_MAX_BYTES` | 单个 blob 上限，默认 256 MiB |
+| `CLOISTER_LEASE_TTL_S` | acquire 不带 ttl_s 时的租约时长，默认 1800 |
+
+## 设计要点
+
+- 命名空间：所有对象属于 org_token 里的 org_user_id。blob 按 sha256 只存一份，但一个用户只能读、引用自己上传过的 blob；上传时总会重新计算摘要，只知道哈希拿不到内容，也探测不到别人有没有这份内容。
+- 栅栏：修订提交、流追加都在一个事务里 `SELECT … FOR UPDATE` 锁住租约行并核对 lease_token，所以被转移、回收或过期的旧持有者写不进去，哪怕请求是在失去租约前发出的。租约放 Postgres 而不是 Redis，就是为了让核对和写入同事务。
+- 租约：acquire 只能给调用设备自己；transfer 由当前持有者发起，目标设备须是本人已批准设备；reclaim 是用户强制切换（写审计，带原因）；每次换手 generation +1。`lease.changed` 经 access 的设备事件流推给本人所有已批准设备，持有设备那一份带 lease_token。
+- 修订：parent 必须是最新修订，否则 409 `revision_conflict`（带 current）；引用的 blob 必须已上传。作者与租约 generation 写进修订。
+- 会话流：按 offset 追加，offset 必须等于当前长度（409 `offset_conflict`），每段 1 字节到 4 MiB；读取可从任意 offset 开始。
+- bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者只接受不可变表（trigger、decision、effect、outbox、memory），ticket/assignment 等原样退回到 `conflicts`，由 Alcove 写进 sync_conflicts。
+- 存储：blob 与分段首期写本地目录（`src/blobs.ts`，临时文件边写边算摘要，校验通过后原子改名到位）。接 MinIO/S3 只需换 `BlobStore` 实现。
+
+## 测试
+
+`npm run e2e:sync`（需要 `DATABASE_URL` 指向可建库的 Postgres）：真实 access + sync + 假企微，两台设备之间转移租约、旧令牌被栅栏挡住、过期与强制回收、bot 变更流合并与冲突、跨用户隔离、吊销后拒绝。报告写到 `e2e/report/sync.md`。

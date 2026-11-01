@@ -26,8 +26,13 @@ jobs:
         run: npm run e2e:c1
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Sync and leases (M2)
+        if: always()
+        run: npm run e2e:sync
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: e2e-report-c1
+          name: e2e-report
           path: e2e/report/

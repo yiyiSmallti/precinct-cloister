@@ -14,5 +14,11 @@
   },
   "devDependencies": {
     "@types/pg": "8.23.1"
+  },
+  "exports": {
+    "./crypto": "./src/crypto.ts",
+    "./db": "./src/db.ts",
+    "./events": "./src/events.ts",
+    "./audit": "./src/audit.ts"
   }
 }
