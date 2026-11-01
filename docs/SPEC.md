@@ -1,0 +1,92 @@
+# Cloister 首期执行 Spec
+
+版本 0.1 · 对应 PRD 0.1
+
+## 1. 技术栈
+
+- TS（Node 24 LTS）为主：接入层、同步、bot 宿主、组织层、企微通道、watchdog、控制台后端。Fastify 或 NestJS 之一（实现期定，倾向 Fastify + 明确分层）。
+- Go：云沙盒编排（containerd 客户端库、cgroup、快照）。
+- 存储：Postgres（业务与审计）、S3 兼容对象存储（MinIO 起步；文件对象、JSONL 分段、快照、SQLite 变更流）、Redis（分布式锁、每用户串行队列、长连接会话表）。
+- 控制台前端：轻量 SPA（Vue 或 React，实现期定），只做管理功能。
+- 部署：Docker Compose（单机）；Helm chart 二期。
+- 契约：`contracts/` 下 JSON Schema + 生成的 TS 类型；Go 侧用 schema 生成或手写对应结构。
+
+## 2. 服务划分（monorepo）
+
+```
+contracts/                 TaskSpec, Event, Snapshot, Policy, BotInstance, Lease, SyncObject, Trigger(入站), OutboxMessage 的 JSON Schema，版本化
+services/access            企微 OAuth/扫码、加入组织、设备注册与审批、org_token、工作区密钥、策略下发、客户端长连接入口
+services/sync              对象存储网关：内容寻址 put/get、JSONL 追加、快照元数据、SQLite 变更流、租约（Redis 锁 + TTL）
+services/bothost           Sources、程序化过滤、BotInstance、唤醒与交付、每用户串行、Outbox 补发、总 bot 实例
+services/orchestrator      Go；执行器接口、containerd 实现、任务与 daily 回合进程生命周期、快照、事件发射
+services/org               目录（企微通讯录同步）、策略三级合并与版本、投递、组织知识最小实现、审计写入与查询
+services/channel-wecom     企微回调校验与解密、消息入 Source、推送与卡片、确认落账、深链、群聊 Source（observe）、熔断与循环保护
+services/watchdog          独立进程：Ticket 停滞、沙盒打转、健康；只读各 bot 工作区 SQLite 副本
+services/gateway-policy    供 gatehouse-cloister 调用：Resolve(token) → 租户上下文；审计接收
+console/                   管理台前后端
+deploy/compose             单机部署；deploy/helm 二期
+e2e/                       假企微适配器、假模型服务、场景脚本、报告模板
+```
+
+## 3. 关键设计
+
+### 3.1 身份与令牌
+
+- org_token：JWT（Ed25519），15 min 有效 + refresh；claims：org_id、org_user_id、device_id、policy_version。撤销走 refresh 黑名单。
+- gateway_token：由 `services/gateway-policy` 按请求签发给 Gatehouse 侧校验（或 Gatehouse 回调 Resolve），范围含 allowed_groups、models、tokens、data_class，TTL ≤ 1 h。
+- business_token：按 scope 签发（calendar.read、docs.read:<space>、inbox.post:<user>），TTL ≤ 1 h，由 orchestrator 在容器启动时放入包装器可读的 tmpfs，不进 env。
+- 工作区密钥：每用户每组织一把 AES-256 key，随 org_token 刷新下发，版本化；撤销即停止下发。
+
+### 3.2 同步与租约
+
+- 对象：文件按 sha256 内容寻址，去重；会话 JSONL 按 4 MB 分段追加；快照 = 文件清单 + 分段指针 + dsh home 的 sessions 目录清单 + profile lock。
+- bot 工作区：`orchestrator.sqlite` 以 SQLite session extension 或触发器表产出记录级变更流（表名 + 主键 + 操作 + 行 JSON），同步传变更流而非整库；接收端重放。trigger/decision/effect/outbox 不可变可直接并集；ticket/assignment 按激活方为准，冲突记录写入 `sync_conflicts` 由 Alcove 呈现。
+- 租约：`lease:<workspace_id>` Redis key，持有者 + TTL（默认 30 min，持有方心跳续租）；转移需当前持有者确认或 TTL 过期/管理员强制。
+
+### 3.3 bot 宿主
+
+- Source 适配器接口：`ingest(raw) → Trigger[]`，`send(OutboxMessage)`；首期实现：client（长连接）、wecom、delivery（成员间投递）、task-events（orchestrator）、schedule（到点）、wecom-group（总 bot）。
+- 程序化过滤：按 Source 规则与策略 admission 表；到点提醒、确认落账、投递摘要在此直接 `send`，不唤醒引擎。
+- 唤醒与交付：对需要 Eval 的 Trigger，查 BotInstance：cloud 激活 → `orchestrator.ensureDailyRunner(user)` → JSON-RPC `source.deliver`；device 激活 → 经 access 的长连接转发 Alcove；离线 → 入队 + 企微提示切回。
+- 每用户串行：Redis 队列 `bot:<user>`，一个消费者持锁处理。
+- Outbox 补发：daily 回合进程退出后，bothost 读该用户 bot 工作区 SQLite 的 outbox 表未发记录并 `send`。
+- 总 bot：`org` 伪用户的 BotInstance（只有 cloud），Sources 为 wecom-group；Policy accept mode 固定 observe。
+
+### 3.4 云沙盒编排（Go）
+
+- 接口：`Executor.Create(spec) → id`、`Start`、`Pause → snapshot_id`、`Resume(snapshot_id)`、`Stop`、`Events(id) → stream`。
+- containerd 实现：每任务一个容器；镜像 = Node + dsh（版本锁）+ 同版本 bundle；卷：工作区副本（从 sync 拉取）、dsh home；网络命名空间只放通 Gatehouse 与 Cloister API；资源档位 cgroup；暂停 = 停进程 + 卷快照回写 sync + 释放容器；恢复 = 新容器 + 拉快照 + 同 session_id。
+- daily 档位：最小规格，cwd 为 bot 工作区副本，空闲由 bothost 通知退出。
+- 事件：dsh JSON-RPC 事件聚合为 Event（契约），发到 bothost 的 task-events Source；审批/提问类事件先到该用户 Router。
+- 凭据：容器 env 白名单；包装器 `gh`/`lark-cli`/`cloister-cli` 从 tmpfs 读 business_token；镜像构建期扫描无密钥。
+
+### 3.5 watchdog
+
+- 规则：Ticket 超过 N 分钟无 report；同一工具调用参数连续重复 ≥ 5 次；回合数超阈值无进展；沙盒 CPU 长期打满无事件；bothost/gatehouse 健康探测失败。
+- 动作：`orchestrator.Pause`，写 Trigger 到该用户 Source `watchdog`，审计记录。只读 SQLite 副本来自 sync 的最新变更流重放，不进引擎进程。
+
+### 3.6 策略
+
+- 三级：edition → department → user；合并规则"下级只能收紧"由 `services/org` 的合并函数实现，输出带版本号的策略快照；结构见架构文档 6.4。
+- 下发：Alcove `cloister` 插件轮询 + 长连接推送；Gatehouse 经 Resolve 拿到当前版本。
+
+## 4. 里程碑
+
+- M1 基础（2 周）：compose 骨架、Postgres/MinIO/Redis、contracts v1、access（企微登录、加入、设备、org_token、策略下发静态）、控制台登录。验收 C1。
+- M2 同步与租约（2 周）：sync 服务、变更流、租约。配合 Dovetail `cloister` 插件联调。
+- M3 编排（3 周）：Go orchestrator、containerd、镜像、生命周期、事件、凭据隔离。验收 C3、C5。
+- M4 bot 宿主与企微（3 周）：Sources、过滤、实例与切换、唤醒、Outbox、企微单聊与推送、总 bot observe。验收 C4、C6。
+- M5 组织层与审计（2 周）：目录同步、策略三级、投递、组织知识最小实现、审计查询、gateway-policy。验收 C2、C8。
+- M6 watchdog 与控制台补齐（1.5 周）。验收 C7。
+- 合计约 13.5 周；TS 与 Go 两人并行可压到 9 周。
+
+## 5. 测试策略
+
+端到端为唯一机制：`e2e/` 用 compose 起全套 + 假企微适配器 + 假模型服务 + Alcove 测试构建（或其 e2e 驱动），跑 C1–C8，产出事件序列、快照清单、审计导出、容器内 env dump 等工件到 `e2e/report/`。不写单元测试。
+
+## 6. 风险
+
+- SQLite 变更流的实现复杂度：若 session extension 不可用，退化为"整库快照 + 不可变表并集"，冲突策略不变。
+- containerd 直连的运维门槛：compose 内置 containerd 节点；K8s 客户走二期执行器。
+- 企微回调的签名与加解密细节、群消息权限范围：验证周第 7 项先走通。
+- bothost 与 Dovetail `cloister` 插件、`daily-tools` 引擎三方联调是首期最大的集成风险：先用 contracts 与假端点各自推进，M4 集中联调。

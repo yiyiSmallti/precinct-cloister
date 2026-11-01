@@ -25,6 +25,11 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 
 只通过插件和线协议关联，不共享代码库。总览与架构文档见 [Charter](https://github.com/yiyiSmallti/precinct-charter)。
 
+## 文档
+
+- [首期 PRD](docs/PRD.md)
+- [首期执行 Spec](docs/SPEC.md)
+
 ## 状态
 
 设计阶段。许可：商业许可，源码随私有化部署交付签约客户；正式许可文本待定（见 LICENSE）。
