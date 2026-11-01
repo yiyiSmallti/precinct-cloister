@@ -27,6 +27,9 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | `CLOISTER_SECRETS_ROOT` | 令牌文件目录，须在 tmpfs 上，默认 `/dev/shm/cloister` |
 | `GATEHOUSE_URL` / `CLOISTER_API_URL` | 出口网关转发的两个上游 |
 | `CLOISTER_SYNC_URL` | sync 服务 |
+| `SANDBOX_DAILY_CMD` | daily 回合进程入口，默认 `/usr/local/bin/dsh --profile daily` |
+| `CLOISTER_BOT_DIR` | 每用户 bot 工作区与 dsh home 的宿主目录（跨次保留），默认 `/var/lib/cloister/bots` |
+| `BOTHOST_DAILY_ADDR` | bothost 的 daily 宿主端口，默认 `bothost:8084` |
 | `HOST` / `PORT` | 默认 `0.0.0.0:8082` |
 
 ## 内部 API（Cloister 服务之间，`Authorization: Bearer $CLOISTER_SERVICE_TOKEN`）
@@ -41,6 +44,9 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | POST | `/internal/v1/tasks/{id}/cancel` | 停沙盒，不回写，交还租约 |
 | POST | `/internal/v1/tasks/{id}/input` | 一行 JSON 写到沙盒 stdin |
 | GET | `/internal/v1/snapshots/{id}` | 快照 |
+| POST | `/internal/v1/daily/{user}` | `{org_id, dsh_version, lease_token?}`；起该用户的 daily 回合进程，已在跑则原样返回（`started: false`） |
+| GET | `/internal/v1/daily/{user}` | `{state: running\|stopped, runner_id?}` |
+| DELETE | `/internal/v1/daily/{user}` | 停掉（bot 切到设备时） |
 | GET | `/internal/v1/health` | 健康 |
 
 对外的 `/v1/tasks`（contracts v1 api.md "云端任务"）由 bothost 用 org_token 鉴权后转到这里。
@@ -53,6 +59,10 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 - uid/gid 1000，no_new_privs，无 capability，cgroup 内存/CPU/pids 按档位（daily、standard、large）限制。
 - 事件协议：沙盒 stdout 每行一个 JSON 事件（`progress`、`waiting`、`blocked` 等）；生命周期事件（started、paused、finished…）只由编排器产生。
 
+## daily 回合进程
+
+每用户最多一个，daily 档位（512 MiB）。cwd 是 `CLOISTER_BOT_DIR/<user>/workspace`（引擎 SQLite 所在，跨次保留），HOME 是同目录的 `home`。沙盒没有网络：`DAILY_TOOLS_HOST=/run/cloister/gw/daily.sock`，编排器把每条连接原样转到 bothost 的 daily 宿主端口；`DAILY_TOOLS_HOST_TOKEN` 是用服务令牌 HMAC 签的 `{u: 用户, r: runner, o: 组织}`，bothost 据此认人。只有 bothost 让它退出（`engine.idle` 或 DELETE），进程退出后删沙盒、凭据和 socket。编排器重启时沙盒全部清掉，bothost 发现断线后按需再起。
+
 ## 测试
 
-`sudo -E node e2e/c5.ts`（仓库根目录，需要 containerd、Go 与 Postgres）：拼一个最小 rootfs，跑派发 → 等待 → 暂停快照 → 沙盒内凭据自查 → 恢复 → 完成 → 取消，报告写到 `e2e/report/c5.md`。
+`sudo -E node e2e/c5.ts`（仓库根目录，需要 containerd、Go 与 Postgres）：拼一个最小 rootfs，跑派发 → 等待 → 暂停快照 → 沙盒内凭据自查 → 恢复 → 完成 → 取消，报告写到 `e2e/report/c5.md`。daily 回合进程：`sudo -E node e2e/daily.ts`，报告 `e2e/report/daily.md`。

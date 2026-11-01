@@ -15,5 +15,6 @@ COPY services/access services/access
 COPY services/bothost services/bothost
 USER node
 ENV NODE_ENV=production PORT=8083
-EXPOSE 8083
+# 8084: daily host endpoint for the orchestrator's daily runners (internal network only).
+EXPOSE 8083 8084
 CMD ["node", "services/bothost/src/main.ts"]

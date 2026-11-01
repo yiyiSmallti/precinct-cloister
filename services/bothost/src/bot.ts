@@ -6,7 +6,8 @@
 //   device active → a bot.turn event on that device's stream; the device answers with POST /v1/bot/outbox, which
 //                   closes the turn. Offline devices get the turn when they reconnect (the stream catches up), and
 //                   the user is told once that the bot's primary environment is offline, with a switch-back link.
-//   cloud active  → the triggers wait for the cloud daily runner (next step; not in this service yet).
+//   cloud active  → the cloud daily runner (daily.ts): a notification on cloister_bot_wake makes the replica that
+//                   holds the user's engine connection deliver the pending triggers, or starts a runner.
 // Switching the active instance moves the bot-workspace lease (bot:<user>) and puts an unfinished turn's triggers
 // back in the queue for the new instance.
 import type { FastifyInstance, FastifyRequest } from 'fastify'
@@ -35,7 +36,11 @@ export interface BotDeps {
   bizAuth: (req: FastifyRequest, scopePrefix: string) => Promise<Caller & { scope: string }>
   syncAs: (user: string, method: string, path: string, b?: unknown) => Promise<any>
   syncAsDevice: (a: Caller, method: string, path: string, b?: unknown) => Promise<any>
+  /** Called after a switch away from the cloud instance commits (stops the cloud daily runner). */
+  onCloudLeft?: (user: string) => void
 }
+
+export type BotApi = ReturnType<typeof registerBot>
 
 const iso = (d: Date | string) => new Date(d).toISOString()
 const view = (r: InstanceRow) => ({
@@ -98,6 +103,11 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   /** Sends the pending triggers as one turn to the active device instance, unless a turn is still open. Caller holds the lock. */
   async function dispatch(c: pg.PoolClient, user: string) {
     const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
+    if (active?.kind === 'cloud') {
+      // Delivered on commit; the cloud runner side takes it from there.
+      if ((await c.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
+      return
+    }
     if (!active || active.kind !== 'device') return
     const pending = (await c.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
     if (!pending.length) return
@@ -145,7 +155,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     const a = await d.deviceAuth(req)
     const b = d.body(req, 'api#/$defs/bot_activate')
     const instanceId = (req.params as Record<string, string>).id
-    return tx(db, async c => {
+    let leftCloud = false
+    const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
       const all = await instances(c, a.user)
       const target = all.find(i => i.instance_id === instanceId)
@@ -178,8 +189,11 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       if (b.force) await audit(c, { origin: 'bothost', actor: a.user, action: 'bot.force_switch', resource: `bot:${a.user}`, reason: `to ${target.instance_id}${current ? ` from ${current.instance_id}` : ''}` })
       await toUser(c, a.user, { type: 'bot.instance', instance: view(row) })
       await dispatch(c, a.user)
+      leftCloud = current?.kind === 'cloud'
       return view(row)
     })
+    if (leftCloud) d.onCloudLeft?.(a.user)
+    return result
   })
 
   // ---------- sources ----------
@@ -267,4 +281,6 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     })
     return reply.code(204).send()
   })
+
+  return { route, fanOut, lockUser }
 }

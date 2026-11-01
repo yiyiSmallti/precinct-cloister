@@ -1,6 +1,6 @@
 # services/bothost
 
-Cloister bot host（SPEC 3.3）。已实现：云端任务（对外 `/v1/tasks`，任务事件作为 `task.event` 推到设备事件流）和日常 bot 的宿主部分（contracts v1 api.md "日常 bot"：BotInstance 注册与切换、客户端消息与成员间投递两个 Source、按激活实例串行交付回合、Outbox 分发、按钮落账）。还没做：云端 daily 回合进程（云端激活时回合在队列里等它）、日程到点、Outbox 补发、企微 Source、总 bot。
+Cloister bot host（SPEC 3.3）。已实现：云端任务（对外 `/v1/tasks`，任务事件作为 `task.event` 推到设备事件流）；日常 bot 的宿主部分（contracts v1 api.md "日常 bot"：BotInstance 注册与切换、客户端消息与成员间投递两个 Source、按激活实例串行交付回合、Outbox 分发、按钮落账）；云端 daily 回合进程的宿主端（Dovetail daily-tools 宿主接口 v1：唤醒、交付、Outbox、空闲退出）与宿主侧日程。还没做：企微 Source、总 bot、bot 工作区与设备之间的复制（sync 的 bot 变更流）。
 
 ## 运行
 
@@ -10,7 +10,7 @@ DATABASE_URL=postgres://... CLOISTER_SERVICE_TOKEN=... CLOISTER_SIGNING_PUBLIC_K
 CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync:8081 npm run bothost
 ```
 
-与 access、sync、orchestrator 共用一个 Postgres 库，迁移文件以 `300_` 开头。会读 orchestrator 的 `tasks`、`task_events`、`task_snapshots` 表（只读），写 access 的 `device_events` 和 `audit`。
+与 access、sync、orchestrator 共用一个 Postgres 库，迁移文件以 `300_` 开头。除 HTTP 端口外还监听 daily 宿主端口（只给 orchestrator 内网连，不对外）。会读 orchestrator 的 `tasks`、`task_events`、`task_snapshots` 表（只读），写 access 的 `device_events` 和 `audit`。
 
 | 变量 | 说明 |
 | --- | --- |
@@ -24,6 +24,10 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `CLOISTER_BIZ_TOKEN_TTL_S` | 任务申请的每个 business token 的时长，默认且最长 3600 |
 | `CLOISTER_PRESENCE_WINDOW_S` | 设备事件流在线判定窗口，默认 60（access 每次 ping 刷新，ping 间隔 `CLOISTER_STREAM_PING_MS` 默认 25 s） |
 | `HOST` / `PORT` | 默认 `0.0.0.0:8083` |
+| `CLOISTER_DAILY_HOST_PORT` | daily 宿主端口，默认 8084；orchestrator 的 `BOTHOST_DAILY_ADDR` 指向它 |
+| `CLOISTER_DAILY_IDLE_S` | 引擎无往来且无待交付 Trigger 这么久后发 `engine.idle`，默认 300 |
+| `CLOISTER_SCHEDULE_TICK_MS` | 查到点日程的间隔，默认 1000 |
+| `CLOISTER_SCHEDULE_LATE_S` | 晚于原定时间这么久才发出的提醒在文本前注明原定时间，默认 60 |
 
 ## 行为
 
@@ -37,12 +41,29 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 
 - 实例：每个用户第一次用到时自动有一个云端实例（`bi_cloud_<user>`，默认激活）；设备注册为 standby，同一设备重复注册返回同一实例。
 - 切换（架构文档 4.6）：目标是设备时须为已批准且在线；当前激活的是另一台不在线的设备时须带 `force`。bot 工作区租约（`bot:<user>`）随之移动：云端持有时用云端保存的令牌转交，否则以调用设备身份回收（`force` 另记审计 `bot.force_switch`）。未完成回合的 Trigger 放回队列，交给新实例。
-- 交付：每个 Trigger 只存一次（id 幂等），按到达顺序成批发出，每个用户同一时刻只有一个未完成回合（跨副本由 Postgres 按用户加锁）。设备激活时发 `bot.turn` 到该设备事件流，设备用 `POST /v1/bot/outbox`（带 `turn_id`）交回结果后关闭回合并发下一批。设备离线时回合照样写进它的事件流（回线后补收），并给用户其他设备发一条离线提示（每次离线只发一次，带切回云端的深链）。云端激活时 Trigger 在队列里等云端 daily 回合进程。
+- 交付：每个 Trigger 只存一次（id 幂等），按到达顺序成批发出，每个用户同一时刻只有一个未完成回合（跨副本由 Postgres 按用户加锁）。设备激活时发 `bot.turn` 到该设备事件流，设备用 `POST /v1/bot/outbox`（带 `turn_id`）交回结果后关闭回合并发下一批。设备离线时回合照样写进它的事件流（回线后补收），并给用户其他设备发一条离线提示（每次离线只发一次，带切回云端的深链）。云端激活时交给云端 daily 回合进程（见下节）。
 - Outbox：只接受当前激活设备的提交，按消息 id 幂等，发给该用户所有已批准设备（`outbox.message`）。
 - 按钮：confirm / reject / later 由宿主直接落账，每条消息只落一次（同一按钮重复返回 204，另一按钮 409），写审计；带 `ticketId` 的消息补发一个同 source 同线程的 Trigger（`meta.action`）。
 - 投递：`POST /v1/deliveries` 用 orchestrator 签的 `biz:inbox.post:<收件人>` 令牌，作为收件人的 `delivery` Trigger 进入队列。
 - 在线判定：access 在设备事件流打开期间每次 ping 刷新 `device_presence`；流关闭后不清空，等它过期（多个 access 副本时另一个副本可能还连着）。
 
+## 云端 daily 回合进程
+
+按 Dovetail daily-tools 宿主接口 v1（`bundles/daily-tools/HOST-INTERFACE.md`），本服务是宿主，引擎是客户端。
+
+- 连接：orchestrator 为每个用户起一个 daily 档位沙盒跑 `dsh --profile daily`，cwd 为该用户的 bot 工作区；沙盒没有网络，`DAILY_TOOLS_HOST` 是沙盒里的 unix socket，orchestrator 把每条连接原样转到本服务的 daily 宿主端口。`DAILY_TOOLS_HOST_TOKEN` 由 orchestrator 用服务令牌签（HMAC，含用户与 runner id），任一副本都能校验，不用存状态。每个用户同时只接受一条引擎连接（`-32010`）。宿主声明 `mode: org`、能力只有 `schedule`（本机任务归 Alcove，云端任务由引擎里的 platform-core 经网关派发，沙盒里有 `task.launch` 的 business_token）。
+- 唤醒：云端激活时，新 Trigger 在入库事务里发 `cloister_bot_wake` 通知。持有该用户引擎连接的副本按顺序 `source.deliver`，引擎应答即视为交付完成；没有副本持有时，由一个副本（`bot_daily_runners.wake_at` 抢占，20 s 内不重复）调 orchestrator 起沙盒，握手后再交付。每 10 s 扫一遍有待交付 Trigger 的云端用户，补漏掉的通知和没连上的沙盒。
+- Outbox：`channel.send` 按消息 id 幂等，发给该用户所有已批准设备，回 `sent`；临时失败回 `-32020`。未发出的消息由引擎在下次握手后重发（宿主接口规定宿主不读引擎 SQLite，这一点替代了 SPEC 原写的"宿主读 SQLite 补发"）。
+- 空闲退出：引擎连续 `CLOISTER_DAILY_IDLE_S` 无往来、没有待交付 Trigger 时发 `engine.idle`；引擎回 `quiescent` 后自行退出，沙盒随之删除。回 `quiescent: false` 时按 `retryAfterMs` 再问。连接断开后若还有待交付的，立刻起下一个。
+- 切换：bot 从云端切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
+
+## 日程
+
+- 引擎经 `schedule.sync`（全量替换）、`schedule.set`、`schedule.cancel` 把日程交给宿主，存 `bot_schedules`，带下一次时间 `next_at`。重复规则支持宿主接口规定的 RRULE 子集（`FREQ=DAILY|WEEKLY|MONTHLY`、`INTERVAL`、`BYDAY`（每周）、`UNTIL`、`COUNT`），按日程时区保持当地钟点（跨夏令时不变）；每月 31 号这类规则跳过没有这一天的月份。
+- 到点：不经模型、不需要引擎在跑。`notify` 直接作为 notice（`purpose: attention`）发给用户所有设备；`trigger` 生成一个 `source: schedule` 的 Trigger（actor 为日程创建者），走正常唤醒。每次发生只触发一次（`bot_schedule_fired` 记 `id@at`，引擎回显日程时从上次处理过的发生次之后算起）；错过多次只补最近一次，并在文本前注明原定时间。多副本靠 `FOR UPDATE SKIP LOCKED` 分摊。
+- 回执：触发后通知持有引擎的副本发 `schedule.fired`，引擎不在时下次握手后补发。
+- 设备激活时日程仍由云端触发并发到所有设备；设备侧 Alcove 宿主是否也触发、如何去重，在 D4 联调时定。
+
 ## 测试
 
-`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。
+`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。

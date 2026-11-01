@@ -229,13 +229,15 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     if (!c.scope?.startsWith(scopePrefix)) throw new HttpError(403, 'forbidden', `business token scope ${c.scope} does not cover ${scopePrefix}`)
     return { user: c.sub, scope: c.scope }
   }
-  registerBot(app, {
+  const bot = registerBot(app, {
     cfg, db, events, HttpError, body, deviceAuth, bizAuth, syncAs,
-    syncAsDevice: (a, method, path, b) => upstream(cfg.syncUrl, method, path, { bearer: a.bearer, body: b })
+    syncAsDevice: (a, method, path, b) => upstream(cfg.syncUrl, method, path, { bearer: a.bearer, body: b }),
+    // The bot moved to a device: end the cloud daily runner (best effort; the engine also stops getting triggers).
+    onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
   })
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return app
+  return { app, bot, orch }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

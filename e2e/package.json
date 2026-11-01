@@ -10,7 +10,8 @@
     "sync": "node sync.ts",
     "c5": "node c5.ts",
     "c3": "node c3.ts",
-    "bot": "node bot.ts"
+    "bot": "node bot.ts",
+    "daily": "node daily.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",

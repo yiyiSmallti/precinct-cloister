@@ -5,6 +5,7 @@ import { connect, migrate } from '@precinct/cloister-access/db'
 import { EventHub } from '@precinct/cloister-access/events'
 import { buildApp } from './app.ts'
 import { loadConfig } from './config.ts'
+import { DailyHost } from './daily.ts'
 import { TaskEventPusher } from './push.ts'
 
 const cfg = loadConfig()
@@ -16,10 +17,13 @@ await migrate(db, join(dirname(fileURLToPath(import.meta.url)), '..', 'migration
 const events = new EventHub(db, cfg.databaseUrl)
 const pusher = new TaskEventPusher(db, cfg.databaseUrl, events)
 await pusher.start()
-const app = buildApp({ cfg, db, events })
+const { app, bot, orch } = buildApp({ cfg, db, events })
 await app.listen({ port: cfg.port, host: cfg.host })
-console.log(`cloister bothost listening on ${cfg.host}:${cfg.port} (org ${cfg.orgId}, orchestrator ${cfg.orchestratorUrl})`)
+// Cloud daily runners connect here (through the orchestrator); also fires schedules.
+const daily = new DailyHost({ cfg, db, bot, orch })
+await daily.start()
+console.log(`cloister bothost listening on ${cfg.host}:${cfg.port}, daily host on ${cfg.dailyHostPort} (org ${cfg.orgId}, orchestrator ${cfg.orchestratorUrl})`)
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, async () => {
-  await app.close(); await pusher.stop(); await db.end(); process.exit(0)
+  await app.close(); await daily.stop(); await pusher.stop(); await db.end(); process.exit(0)
 })

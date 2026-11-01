@@ -1,0 +1,409 @@
+// Cloud daily runner, host side (SPEC 3.3 wake and delivery; Dovetail daily-tools host interface v1).
+//
+// The engine (`dsh --profile daily` in the orchestrator's daily-tier sandbox) connects to this host: the sandbox's
+// DAILY_TOOLS_HOST socket is piped by the orchestrator to the TCP port served here. Frames are JSON-RPC 2.0, one per
+// line, both ways. host.hello carries the token the orchestrator gave the runner (signed with the service token),
+// which names the user; one engine connection per user.
+//
+// While the cloud instance is active:
+//   - wake: routing a trigger notifies cloister_bot_wake (bot.ts). The replica holding the user's engine delivers
+//     the pending triggers with source.deliver (a trigger is done once the engine has stored it); when no replica
+//     holds one, one replica (wake_at claim) asks the orchestrator to start the runner, and delivery follows
+//     host.hello. A periodic rescan covers lost notifications and runners that never connected.
+//   - outbox: channel.send fans the message out like a device outbox (idempotent by id). Unsent messages are the
+//     engine's to resend after the next handshake (the host does not read the engine's SQLite).
+//   - idle: after dailyIdleS without traffic and with nothing pending the host sends engine.idle; the engine
+//     answers and exits, the sandbox goes away.
+// Schedules (schedule.sync/set/cancel) are kept by the host and fired here whether or not an engine runs: notify
+// reminders go straight to the user's devices, trigger schedules become a `schedule` Trigger. Each occurrence fires
+// once (bot_schedule_fired); the engine hears schedule.fired now or after its next handshake.
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import net from 'node:net'
+import pg from 'pg'
+import { loadContracts } from '@precinct/cloister-contracts'
+import { sha256 } from '@precinct/cloister-access/crypto'
+import { tx, type Db } from '@precinct/cloister-access/db'
+import type { BotApi } from './bot.ts'
+import type { Config } from './config.ts'
+import { latestDue, nextAfter, validate, type Sched } from './rrule.ts'
+
+export const PROTOCOL = 'daily-tools-host/1'
+const HOST = { name: 'cloister-bothost', version: '0.1.0' }
+const E = { parse: -32700, invalid: -32600, method: -32601, params: -32602, attached: -32010, protocol: -32011, unauthorized: -32012, notReady: -32013, retry: -32020, unsupported: -32021 }
+const WAKE_THROTTLE_S = 20
+const HEARTBEAT_MS = 5000
+const RESCAN_MS = 10000
+const MAX_LINE = 4 << 20
+
+interface Schedule extends Sched {
+  id: string
+  action: { kind: 'notify'; text: string; channel?: any } | { kind: 'trigger'; text: string }
+  createdBy: { source: string; id: string; name?: string }
+  note?: string
+}
+class RpcError extends Error {
+  code: number; data?: unknown
+  constructor(code: number, message: string, data?: unknown) { super(message); this.code = code; this.data = data }
+}
+
+/** Checks DAILY_TOOLS_HOST_TOKEN (orchestrator internal/daily HostToken). */
+export function verifyHostToken(key: string, token: string): { u: string; r: string; o: string } | null {
+  const [p, mac] = String(token).split('.')
+  if (!p || !mac) return null
+  const want = createHmac('sha256', key).update(`daily-host/1|${p}`).digest()
+  const got = Buffer.from(mac, 'base64url')
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return null
+  try { const c = JSON.parse(Buffer.from(p, 'base64url').toString()); return typeof c.u === 'string' && typeof c.r === 'string' ? c : null } catch { return null }
+}
+
+class EngineConn {
+  user = ''; runner = ''
+  hello = false; closed = false
+  lastActivity = Date.now()
+  idleAsked = false; retryAt = 0
+  private buf = ''
+  private nextId = 1
+  private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
+  sock: net.Socket
+  constructor(sock: net.Socket) { this.sock = sock }
+  get busy() { return this.waiting.size > 0 }
+  write(frame: unknown) { if (!this.closed) this.sock.write(JSON.stringify(frame) + '\n') }
+  request(method: string, params: unknown, timeoutMs = 60000): Promise<any> {
+    if (this.closed) return Promise.reject(new Error('engine disconnected'))
+    const id = this.nextId++
+    this.lastActivity = Date.now()
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error(`${method}: no answer in ${timeoutMs} ms`)) }, timeoutMs)
+      this.waiting.set(id, { resolve, reject, timer })
+      this.write({ jsonrpc: '2.0', id, method, params })
+    })
+  }
+  answer(id: number, frame: any) {
+    const w = this.waiting.get(id)
+    if (!w) return
+    this.waiting.delete(id); clearTimeout(w.timer)
+    if (frame.error) w.reject(new RpcError(frame.error.code, frame.error.message, frame.error.data)); else w.resolve(frame.result)
+  }
+  /** Splits incoming bytes into frames. */
+  feed(chunk: Buffer, onFrame: (line: string) => void) {
+    this.buf += chunk.toString('utf8')
+    if (this.buf.length > MAX_LINE && !this.buf.includes('\n')) { this.sock.destroy(); return }
+    let i
+    while ((i = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, i).trim(); this.buf = this.buf.slice(i + 1)
+      if (line) onFrame(line)
+    }
+  }
+  close() {
+    if (this.closed) return
+    this.closed = true
+    for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('engine disconnected')) }
+    this.waiting.clear()
+    this.sock.destroy()
+  }
+}
+
+export interface DailyDeps {
+  cfg: Config
+  db: Db
+  bot: BotApi
+  orch: (method: string, path: string, body?: unknown) => Promise<any>
+  log?: (msg: string) => void
+}
+
+export class DailyHost {
+  readonly replica = randomBytes(6).toString('hex')
+  private conns = new Map<string, EngineConn>()
+  private flushing = new Map<string, Promise<void>>()
+  private again = new Set<string>()
+  private server?: net.Server
+  private listener?: pg.Client
+  private timers: NodeJS.Timeout[] = []
+  private ticking = false
+  private stopped = false
+  private contracts = loadContracts()
+  private d: DailyDeps
+  private log: (msg: string) => void
+  constructor(d: DailyDeps) { this.d = d; this.log = d.log ?? (m => console.log(m)) }
+
+  get port() { return (this.server?.address() as net.AddressInfo | null)?.port }
+
+  async start() {
+    const { cfg } = this.d
+    this.server = net.createServer(sock => this.accept(sock))
+    await new Promise<void>((res, rej) => { this.server!.once('error', rej); this.server!.listen(cfg.dailyHostPort, cfg.host, () => res()) })
+    await this.listen()
+    const every = (ms: number, fn: () => Promise<void>) => { const t = setInterval(() => { fn().catch(e => this.log(`daily: ${(e as Error).message}`)) }, ms); t.unref(); this.timers.push(t) }
+    every(1000, () => this.idleCheck())
+    every(HEARTBEAT_MS, () => this.heartbeat())
+    every(RESCAN_MS, () => this.rescan())
+    every(cfg.scheduleTickMs, () => this.tick())
+    void this.rescan()
+  }
+  async stop() {
+    this.stopped = true
+    for (const t of this.timers) clearInterval(t)
+    for (const c of this.conns.values()) c.close()
+    await new Promise<void>(r => this.server ? this.server.close(() => r()) : r())
+    const l = this.listener; this.listener = undefined
+    if (l) { l.removeAllListeners('end'); await l.end().catch(() => {}) }
+    await Promise.allSettled([...this.flushing.values()])
+  }
+
+  // ---------- wake ----------
+  private async listen() {
+    const client = new pg.Client({ connectionString: this.d.cfg.databaseUrl })
+    const relisten = () => {
+      if (this.stopped || this.listener !== client) return
+      this.listener = undefined
+      client.removeAllListeners('end'); client.end().catch(() => {})
+      const retry = () => { if (!this.stopped) this.listen().then(() => this.rescan()).catch(() => setTimeout(retry, 1000)) }
+      retry()
+    }
+    client.on('error', relisten); client.on('end', relisten)
+    client.on('notification', msg => { if (msg.payload) this.wake(msg.payload) })
+    await client.connect()
+    await client.query('LISTEN cloister_bot_wake')
+    this.listener = client
+  }
+  /** Something is pending for the user: deliver it if the engine is attached here, otherwise start a runner. */
+  wake(user: string) {
+    if (this.conns.get(user)?.hello) this.flush(user)
+    else void this.maybeStart(user).catch(e => this.log(`daily: start runner for ${user}: ${(e as Error).message}`))
+  }
+  private async cloudActive(user: string) {
+    return (await this.d.db.query("SELECT 1 FROM bot_instances WHERE org_user_id = $1 AND state = 'active' AND kind = 'cloud'", [user])).rowCount! > 0
+  }
+  private async maybeStart(user: string) {
+    const { db, cfg } = this.d
+    if (!(await this.cloudActive(user))) return
+    if (!(await db.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [user])).rowCount) return
+    // One replica asks, and not again while an engine is attached (fresh heartbeat) or a start is under way.
+    const claim = await db.query(`INSERT INTO bot_daily_runners(org_user_id, wake_at) VALUES ($1, now())
+      ON CONFLICT (org_user_id) DO UPDATE SET wake_at = now()
+      WHERE NOT (bot_daily_runners.attached AND bot_daily_runners.seen_at > now() - make_interval(secs => $2))
+        AND (bot_daily_runners.wake_at IS NULL OR bot_daily_runners.wake_at < now() - make_interval(secs => $3))
+      RETURNING 1`, [user, (HEARTBEAT_MS * 3) / 1000, WAKE_THROTTLE_S])
+    if (!claim.rowCount) return
+    const lease = (await db.query('SELECT lease_token FROM bot_cloud_leases WHERE org_user_id = $1', [user])).rows[0]?.lease_token
+    const r = await this.d.orch('POST', `/internal/v1/daily/${encodeURIComponent(user)}`, { org_id: cfg.orgId, dsh_version: cfg.dshVersion, ...(lease ? { lease_token: lease } : {}) })
+    this.log(`daily: runner ${r?.runner_id} for ${user} ${r?.started ? 'started' : 'already running'}`)
+  }
+  /** Users with pending triggers on the cloud instance that no engine here is taking. */
+  private async rescan() {
+    const r = await this.d.db.query(`SELECT DISTINCT t.org_user_id FROM bot_triggers t
+      JOIN bot_instances i ON i.org_user_id = t.org_user_id AND i.state = 'active' AND i.kind = 'cloud' WHERE NOT t.done`)
+    for (const row of r.rows) this.wake(row.org_user_id)
+  }
+  private async heartbeat() {
+    const users = [...this.conns.values()].filter(c => c.hello).map(c => c.user)
+    if (users.length) await this.d.db.query('UPDATE bot_daily_runners SET seen_at = now() WHERE org_user_id = ANY($1) AND replica = $2', [users, this.replica])
+  }
+
+  // ---------- delivery ----------
+  /** Replays unacknowledged schedule.fired, then delivers pending triggers in order. One flush per user at a time. */
+  flush(user: string) {
+    if (this.flushing.has(user)) { this.again.add(user); return }
+    const p = (async () => {
+      do {
+        this.again.delete(user)
+        await this.flushOnce(user).catch(e => this.log(`daily: deliver to ${user}: ${(e as Error).message}`))
+      } while (this.again.has(user) && this.conns.get(user)?.hello)
+    })().finally(() => this.flushing.delete(user))
+    this.flushing.set(user, p)
+  }
+  private async flushOnce(user: string) {
+    const { db } = this.d
+    const fired = (await db.query('SELECT schedule_id, at FROM bot_schedule_fired WHERE org_user_id = $1 AND NOT acked ORDER BY at', [user])).rows
+    for (const f of fired) {
+      const conn = this.live(user); if (!conn) return
+      await conn.request('schedule.fired', { id: f.schedule_id, at: new Date(f.at).toISOString() })
+      await db.query('UPDATE bot_schedule_fired SET acked = true WHERE org_user_id = $1 AND schedule_id = $2 AND at = $3', [user, f.schedule_id, f.at])
+    }
+    for (;;) {
+      if (!this.live(user) || !(await this.cloudActive(user))) return
+      const pending = (await db.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done ORDER BY seq LIMIT 50', [user])).rows
+      if (!pending.length) return
+      for (const p of pending) {
+        const conn = this.live(user); if (!conn) return
+        // The answer means the engine stored it (accepted or refused by its Source rules); either way it is done here.
+        const res = await conn.request('source.deliver', { trigger: p.trigger })
+        await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2', [user, p.trigger_id])
+        if (res?.accepted === false) this.log(`daily: ${user} engine refused ${p.trigger_id}: ${res.reason ?? ''}`)
+      }
+    }
+  }
+  /** The user's engine connection, if it is attached and not being asked to go idle. */
+  private live(user: string) {
+    const c = this.conns.get(user)
+    return c && c.hello && !c.closed && !c.idleAsked ? c : undefined
+  }
+
+  private async idleCheck() {
+    const idleMs = this.d.cfg.dailyIdleS * 1000
+    for (const c of this.conns.values()) {
+      if (!c.hello || c.closed || c.idleAsked || c.busy || this.flushing.has(c.user)) continue
+      if (Date.now() - c.lastActivity < idleMs || Date.now() < c.retryAt) continue
+      if ((await this.d.db.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [c.user])).rowCount) continue
+      c.idleAsked = true
+      c.request('engine.idle', {}, 120000).then(res => {
+        if (res?.quiescent) this.log(`daily: ${c.user} engine idle, exiting (pending outbox ${res.pendingOutbox ?? 0})`)
+        else { c.idleAsked = false; c.retryAt = Date.now() + Math.max(1000, Number(res?.retryAfterMs) || 5000); c.lastActivity = Date.now() }
+      }, () => { c.idleAsked = false })
+    }
+  }
+
+  // ---------- connection ----------
+  private accept(sock: net.Socket) {
+    const c = new EngineConn(sock)
+    sock.setNoDelay(true)
+    sock.on('data', (chunk: Buffer) => c.feed(chunk, line => { void this.frame(c, line) }))
+    sock.on('error', () => {})
+    sock.on('close', () => this.detach(c))
+    // An engine that does not say hello is dropped.
+    setTimeout(() => { if (!c.hello) c.close() }, 30000).unref()
+  }
+  private async detach(c: EngineConn) {
+    c.close()
+    if (!c.user || this.conns.get(c.user) !== c) return
+    this.conns.delete(c.user)
+    this.log(`daily: ${c.user} engine ${c.runner} disconnected`)
+    await this.d.db.query('UPDATE bot_daily_runners SET attached = false, seen_at = now() WHERE org_user_id = $1 AND runner_id = $2', [c.user, c.runner]).catch(() => {})
+    // Whatever arrived while it was leaving starts the next runner.
+    if (!this.stopped) this.wake(c.user)
+  }
+
+  private async frame(c: EngineConn, line: string) {
+    c.lastActivity = Date.now()
+    let f: any
+    try { f = JSON.parse(line) } catch { return c.write({ jsonrpc: '2.0', id: null, error: { code: E.parse, message: 'parse error' } }) }
+    if (f && typeof f === 'object' && !f.method && f.id !== undefined) return c.answer(f.id, f)
+    if (!f || typeof f.method !== 'string') return c.write({ jsonrpc: '2.0', id: f?.id ?? null, error: { code: E.invalid, message: 'invalid request' } })
+    const reply = (result: unknown) => { if (f.id !== undefined) c.write({ jsonrpc: '2.0', id: f.id, result }) }
+    const fail = (e: RpcError) => { if (f.id !== undefined) c.write({ jsonrpc: '2.0', id: f.id, error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } }) }
+    try {
+      if (f.method === 'host.hello') return reply(await this.hello(c, f.params ?? {}))
+      if (!c.hello) throw new RpcError(E.notReady, 'host.hello first')
+      reply(await this.method(c, f.method, f.params ?? {}))
+    } catch (e) {
+      if (e instanceof RpcError) fail(e)
+      else { this.log(`daily: ${c.user} ${f.method}: ${(e as Error).message}`); fail(new RpcError(E.retry, 'temporary failure, retry later')) }
+      if (e instanceof RpcError && (e.code === E.unauthorized || e.code === E.protocol || e.code === E.attached)) setTimeout(() => c.close(), 50)
+    }
+  }
+
+  private async hello(c: EngineConn, p: any) {
+    if (c.hello) throw new RpcError(E.invalid, 'already said hello')
+    const major = /^daily-tools-host\/(\d+)$/.exec(String(p.protocol ?? ''))?.[1]
+    if (major !== '1') throw new RpcError(E.protocol, `protocol ${p.protocol} is not supported`, { supported: [PROTOCOL] })
+    const tok = verifyHostToken(this.d.cfg.serviceToken, p.token)
+    if (!tok || tok.o !== this.d.cfg.orgId) throw new RpcError(E.unauthorized, 'unknown host token')
+    const prev = this.conns.get(tok.u)
+    if (prev && !prev.closed) throw new RpcError(E.attached, `an engine is already attached for ${tok.u}`)
+    c.user = tok.u; c.runner = tok.r; c.hello = true
+    this.conns.set(c.user, c)
+    await this.d.db.query(`INSERT INTO bot_daily_runners(org_user_id, runner_id, attached, replica, seen_at) VALUES ($1, $2, true, $3, now())
+      ON CONFLICT (org_user_id) DO UPDATE SET runner_id = EXCLUDED.runner_id, attached = true, replica = EXCLUDED.replica, seen_at = now()`, [c.user, c.runner, this.replica])
+    this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
+    // Delivery starts after the hello result is on the wire.
+    setImmediate(() => this.flush(c.user))
+    return { host: HOST, mode: 'org', capabilities: ['schedule'], now: new Date().toISOString() }
+  }
+
+  private async method(c: EngineConn, method: string, p: any) {
+    switch (method) {
+      case 'channel.send': {
+        const m = p.message
+        const v = this.contracts.validate('outbox-message', m ?? {})
+        if (!v.ok) throw new RpcError(E.params, `message: ${v.errors.join('; ')}`)
+        await tx(this.d.db, async q => { await this.d.bot.lockUser(q, c.user); await this.d.bot.fanOut(q, c.user, [m]) })
+        return { status: 'sent' }
+      }
+      case 'schedule.sync': await this.replaceSchedules(c.user, Array.isArray(p.schedules) ? p.schedules : []); return null
+      case 'schedule.set': await this.upsertSchedules(c.user, [p.schedule]); return { ok: true }
+      case 'schedule.cancel':
+        if (typeof p.id !== 'string') throw new RpcError(E.params, 'id is required')
+        await this.d.db.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND schedule_id = $2', [c.user, p.id])
+        return { ok: true }
+      case 'task.launch': case 'task.input': case 'task.stop':
+        throw new RpcError(E.unsupported, 'this host has no task.local capability (cloud tasks go through platform-core)')
+      default: throw new RpcError(E.method, `method ${method} not found`)
+    }
+  }
+
+  // ---------- schedules ----------
+  private check(s: any): Schedule {
+    const ok = s && typeof s.id === 'string' && s.id && typeof s.at === 'string' && typeof s.timezone === 'string' && s.action &&
+      (s.action.kind === 'notify' || s.action.kind === 'trigger') && typeof s.action.text === 'string' && s.createdBy && typeof s.createdBy.id === 'string'
+    if (!ok) throw new RpcError(E.params, 'schedule needs id, at, timezone, action {kind notify|trigger, text} and createdBy')
+    try { validate(s) } catch (e) { throw new RpcError(E.params, (e as Error).message) }
+    return s
+  }
+  async upsertSchedules(user: string, list: unknown[], replace = false) {
+    const scheds = list.map(s => this.check(s))
+    await tx(this.d.db, async q => {
+      if (replace) await q.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND NOT (schedule_id = ANY($2))', [user, scheds.map(s => s.id)])
+      for (const s of scheds) {
+        // Resume after the last occurrence handled, so an echo of a fired schedule does not fire again.
+        const r = (await q.query(`SELECT GREATEST((SELECT last_at FROM bot_schedules WHERE org_user_id = $1 AND schedule_id = $2),
+          (SELECT max(at) FROM bot_schedule_fired WHERE org_user_id = $1 AND schedule_id = $2)) AS last`, [user, s.id])).rows[0]
+        const last = r.last ? new Date(r.last).getTime() : null
+        const next = nextAfter(s, last)
+        await q.query(`INSERT INTO bot_schedules(org_user_id, schedule_id, schedule, next_at, last_at) VALUES ($1, $2, $3, $4, $5)
+          ON CONFLICT (org_user_id, schedule_id) DO UPDATE SET schedule = EXCLUDED.schedule, next_at = EXCLUDED.next_at, last_at = EXCLUDED.last_at, updated_at = now()`,
+        [user, s.id, s, next === null ? null : new Date(next), last === null ? null : new Date(last)])
+      }
+    })
+  }
+  replaceSchedules(user: string, list: unknown[]) { return this.upsertSchedules(user, list, true) }
+
+  /** Fires due occurrences, one schedule per transaction. Several replicas share the work (SKIP LOCKED). */
+  async tick() {
+    if (this.ticking) return
+    this.ticking = true
+    try {
+      for (let i = 0; i < 100; i++) {
+        const fired = await tx(this.d.db, async q => {
+          const row = (await q.query(`SELECT org_user_id, schedule_id, schedule, last_at FROM bot_schedules WHERE next_at <= now()
+            ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED`)).rows[0]
+          if (!row) return undefined
+          const s = row.schedule as Schedule
+          const now = Date.now()
+          const last = row.last_at ? new Date(row.last_at).getTime() : null
+          const occ = latestDue(s, last, now)
+          let user: string | undefined
+          if (occ !== null) {
+            const ins = await q.query('INSERT INTO bot_schedule_fired(org_user_id, schedule_id, at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [row.org_user_id, s.id, new Date(occ)])
+            if (ins.rowCount) { await this.fire(q, row.org_user_id, s, occ, now); user = row.org_user_id }
+          }
+          const handled = occ ?? last
+          const next = nextAfter(s, handled ?? now)
+          await q.query('UPDATE bot_schedules SET last_at = $3, next_at = $4 WHERE org_user_id = $1 AND schedule_id = $2',
+            [row.org_user_id, s.id, handled === null ? null : new Date(handled), next === null ? null : new Date(next)])
+          return { user }
+        })
+        if (!fired) break
+        // The engine hears schedule.fired from whichever replica holds it.
+        if (fired.user) await this.d.db.query("SELECT pg_notify('cloister_bot_wake', $1)", [fired.user])
+      }
+    } finally { this.ticking = false }
+  }
+  private async fire(q: pg.PoolClient, user: string, s: Schedule, occ: number, now: number) {
+    const at = new Date(occ).toISOString()
+    const key = sha256(`${user}|${s.id}|${at}`).slice(0, 32)
+    const late = now - occ > this.d.cfg.scheduleLateS * 1000
+    await this.d.bot.lockUser(q, user)
+    if (s.action.kind === 'notify') {
+      const when = new Intl.DateTimeFormat('zh-CN', { timeZone: s.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(occ)
+      await this.d.bot.fanOut(q, user, [{
+        id: `out_sched_${key}`, channel: s.action.channel ?? { source: 'client', thread: 'main', address: {} }, kind: 'notice', purpose: 'attention',
+        at: new Date(now).toISOString(), text: late ? `（原定 ${when}）${s.action.text}` : s.action.text
+      }])
+    } else {
+      await this.d.bot.route(q, user, {
+        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
+        text: s.action.text, channel: { source: 'client', thread: 'main', address: {} }, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
+      })
+    }
+  }
+}

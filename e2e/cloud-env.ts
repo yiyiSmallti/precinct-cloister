@@ -94,6 +94,8 @@ export function openStream(access: string, token: string) {
 // ---------- environment ----------
 export interface CloudEnv {
   access: string; sync: string; orch: string; bothost?: string
+  /** The bot host's daily-host endpoint (host:port) and the orchestrator's bot workspace root. */
+  dailyHost: string; botDir: string
   serviceToken: string; adminToken: string; secretsRoot: string; namespace: string
   /** Requests the sandbox gateway forwarded to the fake upstream. */
   seen: { path: string; task?: string; auth?: boolean }[]
@@ -107,7 +109,7 @@ export interface CloudEnv {
 }
 
 /** sandbox: false runs without containerd, Go and root (no orchestrator); fast presence makes device online/offline quick to observe. */
-export async function startCloud(name: string, opts: { bothost?: boolean; sandbox?: boolean; fastPresence?: boolean } = {}): Promise<CloudEnv> {
+export async function startCloud(name: string, opts: { bothost?: boolean; sandbox?: boolean; fastPresence?: boolean; bothostEnv?: Record<string, string> } = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
   const baseUrl = process.env.DATABASE_URL
   if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
@@ -125,6 +127,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
   const bizKey = generateKeyPairSync('ed25519')
   const port = 20000 + Math.floor(Math.random() * 20000)
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
+  const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
   const secretsRoot = `/dev/shm/cloister-${name}-${randomBytes(3).toString('hex')}`
   const namespace = `cloister-e2e-${randomBytes(3).toString('hex')}`
@@ -205,7 +208,8 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
         CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
         CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
         SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
-        ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations')
+        ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations'),
+        SANDBOX_DAILY_CMD: '/usr/local/bin/node /opt/cloister/daily-engine.js', CLOISTER_BOT_DIR: botDir, BOTHOST_DAILY_ADDR: dailyHost
       }, orchDir)
       await ready(orch, orc, '/internal/v1/health')
     }
@@ -213,7 +217,8 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
       const bh = start('bothost', process.execPath, [join(here, '../services/bothost/src/main.ts')], {
         ...common, PORT: String(port + 3), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
-        CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e'
+        CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e', CLOISTER_DAILY_HOST_PORT: String(port + 4),
+        ...opts.bothostEnv
       })
       await ready(bothost, bh)
     }
@@ -225,7 +230,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
 
   const svc = (method: string, path: string, body?: unknown) => call(method, orch + path, { token: serviceToken, body })
   return {
-    access, sync, orch, bothost: opts.bothost ? bothost : undefined, serviceToken, adminToken, secretsRoot, namespace, seen, procs, svc, stop,
+    access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, secretsRoot, namespace, seen, procs, svc, stop,
     async enroll(userid, dname) {
       wecom.setLogin(userid)
       const a1 = await call('GET', `${access}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)

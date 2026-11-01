@@ -51,10 +51,12 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 程序化过滤：按 Source 规则与策略 admission 表；到点提醒、确认落账、投递摘要在此直接 `send`，不唤醒引擎。
 - 唤醒与交付：对需要 Eval 的 Trigger，查 BotInstance：cloud 激活 → `orchestrator.ensureDailyRunner(user)` → JSON-RPC `source.deliver`；device 激活 → 经 access 的长连接转发 Alcove；离线 → 入队 + 企微提示切回。
 - 每用户串行：Redis 队列 `bot:<user>`，一个消费者持锁处理。
-- Outbox 补发：daily 回合进程退出后，bothost 读该用户 bot 工作区 SQLite 的 outbox 表未发记录并 `send`。
+- Outbox 补发：daily 回合进程退出后，bothost 读该用户 bot 工作区 SQLite 的 outbox 表未发记录并 `send`。（已按 daily-tools 宿主接口 v1 改为：引擎每次握手后重发 pending 消息，宿主按 id 幂等，不读 SQLite。）
 - 总 bot：`org` 伪用户的 BotInstance（只有 cloud），Sources 为 wecom-group；Policy accept mode 固定 observe。
 
-实现说明（PR 5、6）：`services/bothost` 已有云端任务部分（对外 `/v1/tasks`、租约交接、`task.event` 推送）和日常 bot 宿主部分：BotInstance 与切换、client 与 delivery 两个 Source、按激活实例串行交付（设备激活发 `bot.turn`，离线时提示并可强制切回）、Outbox 分发、按钮落账。每用户串行用 Postgres 按用户加的事务锁，不用 Redis 队列（与租约同理，状态和锁在同一个库里）。云端 daily 回合进程、schedule、Outbox 补发、wecom 与 wecom-group 还没做。
+实现说明（PR 5、6）：`services/bothost` 已有云端任务部分（对外 `/v1/tasks`、租约交接、`task.event` 推送）和日常 bot 宿主部分：BotInstance 与切换、client 与 delivery 两个 Source、按激活实例串行交付（设备激活发 `bot.turn`，离线时提示并可强制切回）、Outbox 分发、按钮落账。每用户串行用 Postgres 按用户加的事务锁，不用 Redis 队列（与租约同理，状态和锁在同一个库里）。wecom 与 wecom-group 还没做。
+
+实现说明（PR 7）：云端 daily 回合进程与 schedule。orchestrator 的 `ensureDailyRunner` 为 `POST /internal/v1/daily/{user}`，每用户一个 daily 档位沙盒；引擎经沙盒里的 unix socket（orchestrator 转发到 bothost 的 daily 宿主端口）按 daily-tools 宿主接口 v1 连回 bothost，令牌由 orchestrator 用服务令牌 HMAC 签发。唤醒走 Postgres `NOTIFY cloister_bot_wake`，由持有连接的副本交付。日程由 bothost 保存并到点触发（RRULE 子集），引擎不在也照常提醒。bot 工作区目前只在 orchestrator 本地磁盘（`CLOISTER_BOT_DIR/<user>`）跨次保留，与设备之间经 sync 变更流复制还没做。
 
 ### 3.4 云沙盒编排（Go）
 
@@ -70,7 +72,8 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 网络：容器只有自己的 loopback，不放通任何地址；出口是每个任务一个 unix socket 反向代理（只转发 `/gatehouse/` 与 `/cloister/` 前缀，加 `X-Cloister-Task`，其余 403），socket 目录只读挂进沙盒。这样"只放通 Gatehouse 与 Cloister API"不依赖 iptables。
 - 凭据：business_token 是编排器用 Ed25519 签的短期 JWT（最长 1 小时），写在宿主 tmpfs（`/dev/shm/cloister/<task>`）上，只读挂到 `/run/cloister/secrets`，TTL 过 80% 时轮换；沙盒停止时先删凭据再拆容器。env 整体替换为白名单。
 - 工作区：启动时从 sync 拉指定 revision（或快照）物化到任务目录；暂停/结束时提交新 revision（author kind `task`），dsh session 文件追加到 `sessions/<file>` 流，然后把租约交回 `return_to` 设备。取消不回写。
-- 未做：工作区静态加密密钥、gVisor/Kata 运行时、daily 档位的空闲退出（PR 5 随 bothost 做）。
+- daily 档位（PR 7）：`/internal/v1/daily/{user}`（POST 起、GET 查、DELETE 停）。沙盒 cwd 为 `CLOISTER_BOT_DIR/<user>/workspace`，dsh home 为同目录下 `home`，都跨次保留；凭据只有网关令牌和 `task.launch` business_token；`DAILY_TOOLS_HOST` 指向沙盒里的 `daily.sock`，每条连接转发到 `BOTHOST_DAILY_ADDR`。引擎退出（bothost 发 `engine.idle` 后）即删沙盒；租约令牌给了就按期续约。
+- 未做：工作区静态加密密钥、gVisor/Kata 运行时。
 
 ### 3.5 watchdog
 

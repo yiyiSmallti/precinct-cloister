@@ -4,12 +4,14 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/daily"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/orch"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/store"
@@ -17,6 +19,7 @@ import (
 
 type API struct {
 	M            *orch.Manager
+	D            *daily.Manager
 	St           *store.Store
 	ServiceToken string
 }
@@ -156,6 +159,56 @@ func (a *API) Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, sn)
+	}))
+	// Daily runners (bothost wake and delivery): one per user, started on demand, ended by the bot host.
+	dailyUser := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+		u := r.PathValue("user")
+		if !store.ValidID(u) {
+			writeErr(w, &orch.Error{Status: 400, Code: "invalid_request", Msg: "org_user_id is not a valid id"})
+			return "", false
+		}
+		return u, true
+	}
+	mux.HandleFunc("GET /internal/v1/daily/{user}", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		if u, ok := dailyUser(w, r); ok {
+			writeJSON(w, 200, a.D.State(u))
+		}
+	}))
+	mux.HandleFunc("POST /internal/v1/daily/{user}", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := dailyUser(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			OrgID      string `json:"org_id"`
+			DshVersion string `json:"dsh_version"`
+			LeaseToken string `json:"lease_token"`
+		}
+		if err := decode(r, &body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !store.ValidID(body.OrgID) || body.DshVersion == "" {
+			writeErr(w, &orch.Error{Status: 400, Code: "invalid_request", Msg: "org_id and dsh_version are required"})
+			return
+		}
+		rn, err := a.D.Ensure(r.Context(), u, body.OrgID, body.DshVersion, body.LeaseToken)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 200, rn)
+	}))
+	mux.HandleFunc("DELETE /internal/v1/daily/{user}", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := dailyUser(w, r)
+		if !ok {
+			return
+		}
+		if err := a.D.Stop(context.Background(), u); err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.WriteHeader(204)
 	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "not_found", "message": "no route " + r.Method + " " + r.URL.Path})
