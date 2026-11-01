@@ -5,7 +5,7 @@
 // Needs root, a running containerd (CONTAINERD_ADDRESS, default /run/containerd/containerd.sock), Go (to build
 // the orchestrator) and DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from 'node:crypto'
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -101,13 +101,17 @@ export interface CloudEnv {
   enroll(userid: string, name: string): Promise<{ device: string; token: string }>
   svc(method: string, path: string, body?: unknown): ReturnType<typeof call>
   waitEvent(taskId: string, type: string, ms?: number): Promise<{ e: any; all: any[] }>
+  /** A business token signed like the orchestrator signs them (e.g. inbox.post:<user> for deliveries). */
+  bizToken(sub: string, scope: string, ttlS?: number): string
   stop(): Promise<void>
 }
 
-export async function startCloud(name: string, opts: { bothost?: boolean } = {}): Promise<CloudEnv> {
+/** sandbox: false runs without containerd, Go and root (no orchestrator); fast presence makes device online/offline quick to observe. */
+export async function startCloud(name: string, opts: { bothost?: boolean; sandbox?: boolean; fastPresence?: boolean } = {}): Promise<CloudEnv> {
+  const sandbox = opts.sandbox ?? true
   const baseUrl = process.env.DATABASE_URL
   if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
-  if (process.getuid?.() !== 0) { console.error(`${name} runs real containers and must run as root`); process.exit(2) }
+  if (sandbox && process.getuid?.() !== 0) { console.error(`${name} runs real containers and must run as root`); process.exit(2) }
 
   const work = mkdtempSync(join(tmpdir(), `cloister-${name}-`))
   const dbName = `cloister_e2e_${randomBytes(4).toString('hex')}`
@@ -176,7 +180,8 @@ export async function startCloud(name: string, opts: { bothost?: boolean } = {})
 
   try {
     const orgPub = orgKey.publicKey.export({ type: 'spki', format: 'pem' }).toString()
-    const common = { ...process.env, HOST: '127.0.0.1', DATABASE_URL: dbUrl.toString(), CLOISTER_ORG_ID: 'org_e2e' }
+    const common = { ...process.env, HOST: '127.0.0.1', DATABASE_URL: dbUrl.toString(), CLOISTER_ORG_ID: 'org_e2e',
+      ...(opts.fastPresence ? { CLOISTER_STREAM_PING_MS: '500', CLOISTER_PRESENCE_WINDOW_S: '2' } : {}) }
     const acc = start('access', process.execPath, [join(here, '../services/access/src/main.ts')], {
       ...common, PORT: String(port), CLOISTER_PUBLIC_URL: access,
       CLOISTER_SIGNING_KEY: orgKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
@@ -189,19 +194,21 @@ export async function startCloud(name: string, opts: { bothost?: boolean } = {})
       ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub
     })
     await ready(sync, syn)
-    const rootfs = execFileSync('sh', [join(here, 'sandbox/build-rootfs.sh'), join(work, 'rootfs')], { encoding: 'utf8' }).trim()
-    const orchDir = join(here, '../services/orchestrator')
-    const bin = join(work, 'orchestrator')
-    execFileSync('go', ['build', '-o', bin, './cmd/orchestrator'], { cwd: orchDir, stdio: 'inherit' })
-    const orc = start('orchestrator', bin, [], {
-      ...common, PORT: String(port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
-      CLOISTER_API_URL: upstreamUrl, GATEHOUSE_URL: upstreamUrl,
-      CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-      CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
-      SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
-      ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations')
-    }, orchDir)
-    await ready(orch, orc, '/internal/v1/health')
+    if (sandbox) {
+      const rootfs = execFileSync('sh', [join(here, 'sandbox/build-rootfs.sh'), join(work, 'rootfs')], { encoding: 'utf8' }).trim()
+      const orchDir = join(here, '../services/orchestrator')
+      const bin = join(work, 'orchestrator')
+      execFileSync('go', ['build', '-o', bin, './cmd/orchestrator'], { cwd: orchDir, stdio: 'inherit' })
+      const orc = start('orchestrator', bin, [], {
+        ...common, PORT: String(port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
+        CLOISTER_API_URL: upstreamUrl, GATEHOUSE_URL: upstreamUrl,
+        CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
+        SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
+        ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations')
+      }, orchDir)
+      await ready(orch, orc, '/internal/v1/health')
+    }
     if (opts.bothost) {
       const bh = start('bothost', process.execPath, [join(here, '../services/bothost/src/main.ts')], {
         ...common, PORT: String(port + 3), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
@@ -229,6 +236,12 @@ export async function startCloud(name: string, opts: { bothost?: boolean } = {})
       await call('POST', `${access}/v1/admin/devices/${j.json.device_id}/approve`, { token: adminToken })
       const g = await call('POST', `${access}/v1/access/refresh`, { body: { refresh_token: j.json.refresh_token } })
       return { device: j.json.device_id as string, token: g.json.org_token as string }
+    },
+    bizToken(sub, scope, ttlS = 600) {
+      const now = Math.floor(Date.now() / 1000)
+      const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
+      const signing = `${enc({ alg: 'EdDSA', typ: 'JWT' })}.${enc({ iss: 'cloister-orchestrator', sub, org_id: 'org_e2e', scope, iat: now, exp: now + ttlS, jti: randomBytes(8).toString('hex') })}`
+      return `${signing}.${sign(null, Buffer.from(signing), bizKey.privateKey).toString('base64url')}`
     },
     async waitEvent(taskId, type, ms = 60000) {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {

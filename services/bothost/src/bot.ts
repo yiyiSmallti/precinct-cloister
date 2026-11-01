@@ -1,0 +1,270 @@
+// Daily bot part of the bot host (contracts/v1/api.md: 日常 bot; SPEC 3.3; architecture 4.6).
+//
+// Sources here: client (POST /v1/bot/messages), delivery (POST /v1/deliveries) and the follow-up Trigger of a settled
+// action. Every Trigger is stored once and delivered in turns, one open turn per user at a time (per-user serial,
+// shared by all replicas through a per-user advisory lock). Where a turn goes depends on the active BotInstance:
+//   device active → a bot.turn event on that device's stream; the device answers with POST /v1/bot/outbox, which
+//                   closes the turn. Offline devices get the turn when they reconnect (the stream catches up), and
+//                   the user is told once that the bot's primary environment is offline, with a switch-back link.
+//   cloud active  → the triggers wait for the cloud daily runner (next step; not in this service yet).
+// Switching the active instance moves the bot-workspace lease (bot:<user>) and puts an unfinished turn's triggers
+// back in the queue for the new instance.
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type pg from 'pg'
+import { audit } from '@precinct/cloister-access/audit'
+import { id, sha256 } from '@precinct/cloister-access/crypto'
+import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
+import type { EventHub } from '@precinct/cloister-access/events'
+import type { Config } from './config.ts'
+
+const BOT_LOCK = 727006
+/** access's per-device publish lock (events.ts); taken here for all of a user's devices in sorted order. */
+const PUBLISH_LOCK = 727003
+
+type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
+interface Caller { user: string; device?: string; bearer?: string }
+interface InstanceRow { instance_id: string; org_user_id: string; kind: 'cloud' | 'device'; device_id: string | null; display_name: string | null; state: string; last_seen: Date; lease_generation: number | null; offline_noticed_at: Date | null }
+
+export interface BotDeps {
+  cfg: Config
+  db: Db
+  events: EventHub
+  HttpError: new (status: number, code: string, message: string, extra?: Record<string, unknown>) => Error
+  body: <T = any>(req: FastifyRequest, ref: string) => T
+  deviceAuth: (req: FastifyRequest) => Promise<Caller>
+  bizAuth: (req: FastifyRequest, scopePrefix: string) => Promise<Caller & { scope: string }>
+  syncAs: (user: string, method: string, path: string, b?: unknown) => Promise<any>
+  syncAsDevice: (a: Caller, method: string, path: string, b?: unknown) => Promise<any>
+}
+
+const iso = (d: Date | string) => new Date(d).toISOString()
+const view = (r: InstanceRow) => ({
+  instance_id: r.instance_id, org_user_id: r.org_user_id, kind: r.kind, ...(r.device_id ? { device_id: r.device_id } : {}),
+  ...(r.display_name ? { display_name: r.display_name } : {}), state: r.state, last_seen: iso(r.last_seen),
+  ...(r.lease_generation != null ? { lease_generation: r.lease_generation } : {})
+})
+
+export function registerBot(app: FastifyInstance, d: BotDeps) {
+  const { db, events, HttpError } = d
+  const cloudId = (user: string) => `bi_cloud_${user}`
+  const botLease = (user: string) => `/v1/leases/${encodeURIComponent(`bot:${user}`)}`
+
+  /** All bot state changes of one user run under this lock, so turns stay serial across replicas. */
+  const lockUser = (c: pg.PoolClient, user: string) => c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [BOT_LOCK, user])
+  async function online(q: Queryable, deviceId: string) {
+    const r = await q.query('SELECT seen_at > now() - make_interval(secs => $2) AS on FROM device_presence WHERE device_id = $1', [deviceId, d.cfg.presenceWindowS])
+    return !!r.rows[0]?.on
+  }
+  async function ensureCloud(c: pg.PoolClient, user: string) {
+    await c.query(`INSERT INTO bot_instances(instance_id, org_user_id, kind, state)
+      SELECT $1, $2, 'cloud', CASE WHEN EXISTS (SELECT 1 FROM bot_instances WHERE org_user_id = $2 AND state = 'active') THEN 'standby' ELSE 'active' END
+      ON CONFLICT (instance_id) DO NOTHING`, [cloudId(user), user])
+  }
+  const instances = async (q: Queryable, user: string) => (await q.query('SELECT * FROM bot_instances WHERE org_user_id = $1 ORDER BY kind, instance_id', [user])).rows as InstanceRow[]
+  const approvedDevices = async (q: Queryable, user: string) =>
+    (await q.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [user])).rows.map(r => r.device_id as string)
+  /**
+   * Takes the publish locks of all the user's devices, in device order, before this transaction publishes anything.
+   * Publishing to one device and then to others in a different order could deadlock with other publishers (task
+   * events, lease changes), which take them in device order too. Re-entrant within the transaction. Not held across
+   * calls to sync, whose lease.changed takes the same locks.
+   */
+  async function lockDevices(c: pg.PoolClient, user: string) {
+    for (const dev of await approvedDevices(c, user)) await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, dev])
+  }
+  async function toUser(c: pg.PoolClient, user: string, ev: Record<string, unknown>) {
+    await lockDevices(c, user)
+    for (const dev of await approvedDevices(c, user)) await events.publish(dev, ev, c)
+  }
+  /** Stores and fans out outbox messages (client channel: every approved device of the user). Returns how many were new. */
+  async function fanOut(c: pg.PoolClient, user: string, messages: any[], turnId?: string) {
+    let n = 0
+    for (const m of messages) {
+      const r = await c.query('INSERT INTO bot_outbox(org_user_id, message_id, message, turn_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, m.id, m, turnId ?? null])
+      if (!r.rowCount) continue
+      await toUser(c, user, { type: 'outbox.message', message: m }); n++
+    }
+    return n
+  }
+
+  /** Stores a Trigger once and delivers what is pending. Returns false when the id was already known. */
+  async function route(c: pg.PoolClient, user: string, trigger: any) {
+    await lockUser(c, user)
+    await ensureCloud(c, user)
+    const r = await c.query('INSERT INTO bot_triggers(org_user_id, trigger_id, trigger) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [user, trigger.id, trigger])
+    if (r.rowCount) await dispatch(c, user)
+    return !!r.rowCount
+  }
+  /** Sends the pending triggers as one turn to the active device instance, unless a turn is still open. Caller holds the lock. */
+  async function dispatch(c: pg.PoolClient, user: string) {
+    const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
+    if (!active || active.kind !== 'device') return
+    const pending = (await c.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
+    if (!pending.length) return
+    await lockDevices(c, user)
+    // A new turn goes out only when none is open (per-user serial).
+    if (!(await c.query("SELECT 1 FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rowCount) {
+      const turnId = id('turn')
+      await c.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state) VALUES ($1, $2, $3, 'open')", [turnId, user, active.instance_id])
+      await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, pending.map(p => p.trigger_id), turnId])
+      await events.publish(active.device_id!, { type: 'bot.turn', turn: { turn_id: turnId, triggers: pending.map(p => p.trigger) } }, c)
+    }
+    // Messages are waiting on an offline device, whether or not a turn is already out to it.
+    if (!(await online(c, active.device_id!)) && !active.offline_noticed_at) {
+      // Once per offline spell: the turn waits on the device's stream; tell the user and offer the switch back.
+      const name = active.display_name ?? (await c.query('SELECT name FROM devices WHERE device_id = $1', [active.device_id])).rows[0]?.name ?? active.device_id
+      await fanOut(c, user, [{
+        id: id('out_offline'), channel: { source: 'client', thread: 'main', address: {} }, kind: 'notice', at: new Date().toISOString(),
+        text: `你的 bot 主力环境在「${name}」上，目前离线。需要模型的消息已排队，设备回线后处理；也可以一键切回云端。`,
+        actions: [{ id: 'switch_to_cloud', kind: 'deeplink', label: '切回云端', url: `alcove://bot/activate?instance=${cloudId(user)}&force=1` }]
+      }])
+      await c.query('UPDATE bot_instances SET offline_noticed_at = now() WHERE instance_id = $1', [active.instance_id])
+    }
+  }
+
+  // ---------- instances ----------
+  app.get('/v1/bot/instances', async req => {
+    const a = await d.deviceAuth(req)
+    return tx(db, async c => { await lockUser(c, a.user); await ensureCloud(c, a.user); return (await instances(c, a.user)).map(view) })
+  })
+  app.post('/v1/bot/instances', async (req, reply) => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/bot_instance_register')
+    const dev = (await db.query('SELECT org_user_id, state, name FROM devices WHERE device_id = $1', [b.device_id])).rows[0]
+    if (!dev || dev.org_user_id !== a.user || dev.state !== 'approved') throw new HttpError(403, 'forbidden', 'device must be an approved device of the caller')
+    const row = await tx(db, async c => {
+      await lockUser(c, a.user); await ensureCloud(c, a.user)
+      await c.query(`INSERT INTO bot_instances(instance_id, org_user_id, kind, device_id, display_name, state) VALUES ($1, $2, 'device', $3, $4, 'standby')
+        ON CONFLICT (org_user_id, device_id) DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, bot_instances.display_name), last_seen = now()`,
+      [id('bi'), a.user, b.device_id, b.display_name ?? dev.name])
+      return (await c.query('SELECT * FROM bot_instances WHERE org_user_id = $1 AND device_id = $2', [a.user, b.device_id])).rows[0]
+    })
+    return reply.code(201).send(view(row))
+  })
+  app.post('/v1/bot/instances/:id/activate', async req => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/bot_activate')
+    const instanceId = (req.params as Record<string, string>).id
+    return tx(db, async c => {
+      await lockUser(c, a.user); await ensureCloud(c, a.user)
+      const all = await instances(c, a.user)
+      const target = all.find(i => i.instance_id === instanceId)
+      if (!target) throw new HttpError(404, 'not_found', 'instance not found')
+      const current = all.find(i => i.state === 'active')
+      if (current?.instance_id === target.instance_id) return view(target)
+      if (target.kind === 'device') {
+        const dev = (await c.query('SELECT state FROM devices WHERE device_id = $1', [target.device_id])).rows[0]
+        if (dev?.state !== 'approved') throw new HttpError(403, 'forbidden', 'the device is no longer approved')
+        if (target.device_id !== a.device && !(await online(c, target.device_id!))) throw new HttpError(403, 'forbidden', 'the target device must be online to take over the bot')
+      }
+      if (current?.kind === 'device' && current.device_id !== a.device && !b.force && !(await online(c, current.device_id!)))
+        throw new HttpError(409, 'lease_conflict', 'the active device instance is unreachable; retry with force to reclaim', { current: view(current) })
+      // Move the bot-workspace lease: hand it over with the cloud's token when the cloud holds it, otherwise the user
+      // takes it from the device side (a reclaim made from the caller's device, audited).
+      const to: Holder = target.kind === 'cloud' ? { kind: 'cloud_bot', id: target.instance_id } : { kind: 'device', id: target.device_id! }
+      const held = (await c.query('SELECT lease_token FROM bot_cloud_leases WHERE org_user_id = $1', [a.user])).rows[0]
+      let lease: any
+      if (held && current?.kind === 'cloud') lease = await d.syncAs(a.user, 'POST', `${botLease(a.user)}/transfer`, { lease_token: held.lease_token, to }).catch(() => undefined)
+      if (!lease) lease = await d.syncAsDevice(a, 'POST', `${botLease(a.user)}/reclaim`, { to, reason: b.force ? 'forced primary switch' : `primary switch to ${target.instance_id}` })
+      if (target.kind === 'cloud') {
+        await c.query(`INSERT INTO bot_cloud_leases(org_user_id, lease_token, generation) VALUES ($1, $2, $3)
+          ON CONFLICT (org_user_id) DO UPDATE SET lease_token = EXCLUDED.lease_token, generation = EXCLUDED.generation`, [a.user, lease.lease_token, lease.generation])
+      } else await c.query('DELETE FROM bot_cloud_leases WHERE org_user_id = $1', [a.user])
+      // An unfinished turn goes back in the queue for the new instance.
+      const open = (await c.query("UPDATE bot_turns SET state = 'cancelled', closed_at = now() WHERE org_user_id = $1 AND state = 'open' RETURNING turn_id", [a.user])).rows
+      if (open.length) await c.query('UPDATE bot_triggers SET turn_id = NULL WHERE org_user_id = $1 AND turn_id = ANY($2) AND NOT done', [a.user, open.map(r => r.turn_id)])
+      await c.query("UPDATE bot_instances SET state = 'standby', lease_generation = NULL WHERE org_user_id = $1 AND state = 'active'", [a.user])
+      const row = (await c.query("UPDATE bot_instances SET state = 'active', lease_generation = $2, last_seen = now(), offline_noticed_at = NULL WHERE instance_id = $1 RETURNING *", [target.instance_id, lease.generation])).rows[0]
+      if (b.force) await audit(c, { origin: 'bothost', actor: a.user, action: 'bot.force_switch', resource: `bot:${a.user}`, reason: `to ${target.instance_id}${current ? ` from ${current.instance_id}` : ''}` })
+      await toUser(c, a.user, { type: 'bot.instance', instance: view(row) })
+      await dispatch(c, a.user)
+      return view(row)
+    })
+  })
+
+  // ---------- sources ----------
+  app.post('/v1/bot/messages', async (req, reply) => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/client_message')
+    const thread = b.thread_id ?? 'main'
+    const trigger = {
+      id: `trg_client_${sha256(`${a.user}|${b.client_msg_id}`).slice(0, 32)}`, source: 'client', threads: [{ source: 'client', id: thread }],
+      actor: { source: 'client', id: a.user }, human: true, addressed: 'direct', at: new Date().toISOString(), text: b.text,
+      channel: { source: 'client', thread, address: { device: a.device } }, meta: { client_msg_id: b.client_msg_id }
+    }
+    const stored = await tx(db, async c => {
+      if (await route(c, a.user, trigger)) return trigger
+      return (await c.query('SELECT trigger FROM bot_triggers WHERE org_user_id = $1 AND trigger_id = $2', [a.user, trigger.id])).rows[0].trigger
+    })
+    return reply.code(202).send(stored)
+  })
+  app.post('/v1/deliveries', async (req, reply) => {
+    const a = await d.bizAuth(req, 'inbox.post:')
+    const b = d.body(req, 'api#/$defs/delivery_request')
+    if (a.scope !== `inbox.post:${b.to_org_user_id}`) throw new HttpError(403, 'forbidden', `scope ${a.scope} does not cover ${b.to_org_user_id}`)
+    if (!(await db.query('SELECT 1 FROM users WHERE org_user_id = $1', [b.to_org_user_id])).rowCount) throw new HttpError(404, 'not_found', 'no such member')
+    const trigger = {
+      id: id('trg_delivery'), source: 'delivery', threads: [{ source: 'delivery', id: a.user }], actor: { source: 'delivery', id: a.user },
+      human: false, at: new Date().toISOString(), text: b.text, meta: { kind: b.kind ?? 'info', ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}) }
+    }
+    await tx(db, async c => {
+      await route(c, b.to_org_user_id, trigger)
+      await audit(c, { origin: 'delivery', actor: a.user, action: 'delivery.post', resource: `user:${b.to_org_user_id}` })
+    })
+    return reply.code(202).send(trigger)
+  })
+
+  // ---------- outbox and quick actions ----------
+  app.post('/v1/bot/outbox', async req => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/outbox_post')
+    return tx(db, async c => {
+      await lockUser(c, a.user)
+      const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [a.user])).rows[0] as InstanceRow | undefined
+      if (active?.kind !== 'device' || active.device_id !== a.device) throw new HttpError(403, 'forbidden', 'only the active device instance may post outbox messages')
+      if (b.turn_id) {
+        // The answer to a turn this instance was given and that is still open (or a retry of one it closed); a turn
+        // cancelled by a switch was requeued and its answer must not go out.
+        const turn = (await c.query('SELECT instance_id, state FROM bot_turns WHERE turn_id = $1 AND org_user_id = $2', [b.turn_id, a.user])).rows[0]
+        if (!turn || turn.instance_id !== active.instance_id || turn.state === 'cancelled')
+          throw new HttpError(409, 'conflict', `turn ${b.turn_id} is not an open turn of this instance`)
+      }
+      const n = await fanOut(c, a.user, b.messages, b.turn_id)
+      if (b.turn_id) {
+        const closed = await c.query("UPDATE bot_turns SET state = 'done', closed_at = now() WHERE turn_id = $1 AND org_user_id = $2 AND state = 'open'", [b.turn_id, a.user])
+        if (closed.rowCount) await c.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND turn_id = $2', [a.user, b.turn_id])
+      }
+      await c.query('UPDATE bot_instances SET last_seen = now(), offline_noticed_at = NULL WHERE instance_id = $1', [active.instance_id])
+      await dispatch(c, a.user)
+      return { accepted: n }
+    })
+  })
+  app.post('/v1/bot/actions/:id', async (req, reply) => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/action_response')
+    const actionId = (req.params as Record<string, string>).id
+    await tx(db, async c => {
+      const msg = (await c.query('SELECT message FROM bot_outbox WHERE org_user_id = $1 AND message_id = $2', [a.user, b.message_id])).rows[0]?.message
+      if (!msg) throw new HttpError(404, 'not_found', 'message not found')
+      const action = (msg.actions ?? []).find((x: any) => x.id === actionId && x.kind === b.kind)
+      if (!action) throw new HttpError(400, 'invalid_request', `message has no ${b.kind} action ${actionId}`)
+      // Settled here, once, without waking the engine.
+      const ins = await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [a.user, b.message_id, actionId, b.kind])
+      if (!ins.rowCount) {
+        const prev = (await c.query('SELECT action_id FROM bot_actions WHERE org_user_id = $1 AND message_id = $2', [a.user, b.message_id])).rows[0]
+        if (prev.action_id !== actionId) throw new HttpError(409, 'conflict', `message ${b.message_id} was already settled with ${prev.action_id}`)
+        return
+      }
+      await audit(c, { origin: 'bothost', actor: a.user, action: `bot.action_${b.kind}`, resource: `message:${b.message_id}/${actionId}` })
+      // A ticket-bound message gets a follow-up Trigger on the same source and thread (daily-tools host interface).
+      if (msg.ticketId) {
+        await route(c, a.user, {
+          id: `trg_action_${sha256(`${b.message_id}|${actionId}`).slice(0, 32)}`, source: msg.channel.source,
+          threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: a.user }, human: true,
+          at: new Date().toISOString(), text: action.label, channel: msg.channel, meta: { action: { messageId: b.message_id, actionId, kind: b.kind } }
+        })
+      }
+    })
+    return reply.code(204).send()
+  })
+}

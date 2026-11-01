@@ -31,6 +31,11 @@ jobs:
         run: npm run e2e:sync
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Daily bot host (C4 without the cloud runner)
+        if: always()
+        run: npm run e2e:bot
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:
