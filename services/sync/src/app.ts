@@ -38,7 +38,10 @@ interface Caller { user: string; device: string }
 export interface AppDeps { cfg: Config; db: Db; events: EventHub; blobs: BlobStore }
 
 export function buildApp({ cfg, db, events, blobs }: AppDeps) {
-  const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 16 << 20 })
+  const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 16 << 20,
+    // Workspace ids go up to 128 characters (plus the `workspace:` prefix in lease routes) and stream paths up to 512,
+    // URL-encoded; the router's default 100-character parameter limit would 404 them before validation.
+    routerOptions: { maxParamLength: 8192 } })
   const contracts = loadContracts()
   const tokenKey: KeyObject = orgTokenPublicKey(cfg.tokenKeyPem)
 

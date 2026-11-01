@@ -216,6 +216,12 @@ try {
   const tail = await call('GET', `${sync}/v1/sync/workspaces/${ws}/streams/${stream}/data?offset=5`, { token: B.token })
   step('stream data from an offset returns exactly the remaining bytes', tail.status === 200 && tail.bytes.equals(Buffer.concat([seg1, seg2]).subarray(5)), tail.bytes.toString())
 
+  const longWs = 'w' + 'x'.repeat(127)
+  const longStream = encodeURIComponent(`sessions/${'会话'.repeat(100)}.jsonl`)
+  const lLease = await call('POST', `${sync}/v1/leases/${encodeURIComponent(`workspace:${longWs}`)}/acquire`, { token: A.token, body: { holder: { kind: 'device', id: A.device } } })
+  const lAppend = await call('POST', `${sync}/v1/sync/workspaces/${longWs}/streams/${longStream}?offset=0&lease_token=${encodeURIComponent(lLease.json?.lease_token ?? '')}`, { token: A.token, raw: seg1 })
+  step('128-character workspace ids and long (URL-encoded) stream paths are routed', lLease.status === 200 && lAppend.status === 200, [lLease.status, lAppend.status, lAppend.json])
+
   // ---------- hand-over A → B (fencing) ----------
   const tr = await call('POST', `${sync}/v1/leases/${wsRes}/transfer`, { token: A.token, body: { lease_token: tokA, to: { kind: 'device', id: B.device } } })
   step('A transfers the lease to B (generation 2)', tr.status === 200 && conforms('lease', tr.json) && tr.json.generation === 2 && tr.json.holder.id === B.device, tr.json)
