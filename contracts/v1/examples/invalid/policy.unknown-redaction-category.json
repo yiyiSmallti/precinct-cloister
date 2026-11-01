@@ -1,0 +1,12 @@
+{
+  "policy_version": 1,
+  "org_id": "o",
+  "issued_at": "2026-11-01T08:00:00.000Z",
+  "rules": {
+    "redaction": {
+      "categories": {
+        "passport": "mask"
+      }
+    }
+  }
+}

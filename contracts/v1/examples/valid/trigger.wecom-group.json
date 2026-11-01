@@ -1,0 +1,21 @@
+{
+  "id": "trg_01JBX0GROUP001",
+  "source": "wecom-group",
+  "threads": [
+    {
+      "source": "wecom-group",
+      "id": "wrOgQhDgAAc"
+    }
+  ],
+  "actor": {
+    "source": "wecom",
+    "id": "lisi"
+  },
+  "human": true,
+  "addressed": "mention",
+  "at": "2026-11-01T09:10:00.000Z",
+  "text": "@总助理 这周五前把报价单发给客户",
+  "meta": {
+    "chat_id": "wrOgQhDgAAc"
+  }
+}

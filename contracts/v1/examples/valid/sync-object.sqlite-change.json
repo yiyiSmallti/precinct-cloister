@@ -1,0 +1,15 @@
+{
+  "kind": "sqlite_change",
+  "bot_user_id": "zhangsan",
+  "seq": 1042,
+  "table": "schedule",
+  "pk": "sch_01",
+  "op": "insert",
+  "row": {
+    "id": "sch_01",
+    "at": "2026-11-02T02:00:00.000Z",
+    "text": "交周报"
+  },
+  "origin_instance": "bi_cloud_zhangsan",
+  "at": "2026-11-01T08:30:05.000Z"
+}

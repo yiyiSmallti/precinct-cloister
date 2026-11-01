@@ -1,0 +1,13 @@
+{
+  "id": "t1",
+  "source": "wecom",
+  "threads": [],
+  "actor": {
+    "source": "wecom",
+    "id": "a"
+  },
+  "human": true,
+  "at": "2026-11-01T08:30:00.000Z",
+  "text": "x",
+  "meta": {}
+}

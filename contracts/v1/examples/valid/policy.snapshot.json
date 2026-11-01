@@ -1,0 +1,136 @@
+{
+  "policy_version": 3,
+  "org_id": "org_acme",
+  "org_user_id": "zhangsan",
+  "department": "finance",
+  "issued_at": "2026-11-01T08:00:00.000Z",
+  "layers": [
+    {
+      "level": "edition",
+      "target": "enterprise",
+      "version": 1
+    },
+    {
+      "level": "department",
+      "target": "finance",
+      "version": 2
+    }
+  ],
+  "rules": {
+    "models": {
+      "allowed_groups": [
+        "local-daily",
+        "local-general",
+        "external-strong"
+      ],
+      "data_class_routing": {
+        "confidential": [
+          "local-*"
+        ]
+      }
+    },
+    "redaction": {
+      "mode_by_target": {
+        "local": "audit",
+        "external": "mask",
+        "byo_api": "mask"
+      },
+      "block_if_confidential_external": true,
+      "categories": {
+        "phone": "mask",
+        "id_card": "mask",
+        "bank_card": "block",
+        "secret": "block"
+      },
+      "never_mask": [
+        "ops@acme.example"
+      ],
+      "ner": {
+        "enabled": false
+      },
+      "fail_closed": true,
+      "record_retention_days": 30,
+      "images_external": "block",
+      "vault_ttl": "session"
+    },
+    "byo_api": {
+      "enabled": false
+    },
+    "workspaces": {
+      "local_org_workspace": {
+        "enabled": true,
+        "offline_grace_days": 7
+      },
+      "migrate_org_to_personal": {
+        "enabled": false
+      },
+      "cross_scope_copy": "confirm"
+    },
+    "executors": {
+      "cloud": {
+        "tiers": [
+          "standard",
+          "large",
+          "daily"
+        ]
+      },
+      "local": {
+        "enabled": true,
+        "platforms": [
+          "windows"
+        ],
+        "max_concurrent_runtimes": 2,
+        "idle_timeout_min": 15
+      }
+    },
+    "devices": {
+      "require_admin_approval": true,
+      "max_devices_per_user": 3
+    },
+    "channels": {
+      "enabled": [
+        "client",
+        "wecom"
+      ],
+      "proactive_push": true
+    },
+    "memory": {
+      "admin_access": "none",
+      "retention_days": 365,
+      "on_leave": "export_then_destroy"
+    },
+    "daily_bot": {
+      "allow_local_primary": true,
+      "default_primary": "cloud",
+      "max_device_instances": 2,
+      "wecom_conversation": true,
+      "proactive_push_hours": "08:00-21:00",
+      "cloud_turn_idle_timeout_min": 10,
+      "accept_mode": "observe"
+    },
+    "alcove_plugins": {
+      "registry": "dovetail",
+      "allowed": [],
+      "required": [
+        {
+          "name": "@precinct/alcove-cloister",
+          "version_range": "^0.1.0"
+        }
+      ],
+      "require_signature": true
+    },
+    "dsh_bundles": {
+      "org_workspace_allowed": [
+        {
+          "name": "@precinct/platform-core",
+          "version_range": "^0.1.0"
+        },
+        {
+          "name": "@precinct/org-tools",
+          "version_range": "^0.1.0"
+        }
+      ],
+      "personal_workspace": "unrestricted"
+    }
+  }
+}

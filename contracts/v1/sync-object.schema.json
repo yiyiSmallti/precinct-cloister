@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/sync-object.schema.json",
+  "title": "SyncObject",
+  "description": "Objects held in a user's sync namespace, discriminated by kind: content-addressed blob, workspace revision (file manifest), session JSONL segment, bot-workspace SQLite change. Architecture 4.5, SPEC 3.2.",
+  "x-version": "1.0.0",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/blob"
+    },
+    {
+      "$ref": "#/$defs/revision"
+    },
+    {
+      "$ref": "#/$defs/segment"
+    },
+    {
+      "$ref": "#/$defs/sqlite_change"
+    }
+  ],
+  "$defs": {
+    "blob": {
+      "description": "File content, addressed by sha256 and deduplicated within the namespace. Bytes travel separately (PUT/GET /v1/sync/blobs/{sha256}). Org workspace content is encrypted client-side with the workspace key; sha256 is of the stored (encrypted) bytes.",
+      "type": "object",
+      "required": [
+        "kind",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "kind": {
+          "const": "blob"
+        },
+        "sha256": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "key_version": {
+          "description": "Workspace key version used to encrypt; absent means plaintext.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "manifest_entry": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "path": {
+          "description": "POSIX path relative to workspace root; no .. segments.",
+          "type": "string",
+          "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+        },
+        "sha256": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mode": {
+          "description": "POSIX mode bits, e.g. 420 (0644) or 493 (0755).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "mtime": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
+    "revision": {
+      "description": "Full file manifest of a workspace at one revision. A revision is committed with the current lease_token; parent must equal the latest revision.",
+      "type": "object",
+      "required": [
+        "kind",
+        "workspace_id",
+        "revision",
+        "parent",
+        "created_at",
+        "author",
+        "entries"
+      ],
+      "properties": {
+        "kind": {
+          "const": "revision"
+        },
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "parent": {
+          "description": "0 for the first revision.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "author": {
+          "$ref": "lease.schema.json#/properties/holder"
+        },
+        "lease_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/manifest_entry"
+          }
+        }
+      }
+    },
+    "segment": {
+      "description": "A segment of an append-only stream (session JSONL), at most 4 MiB. Segments of a stream are contiguous: offset equals the previous segment's offset + length.",
+      "type": "object",
+      "required": [
+        "kind",
+        "workspace_id",
+        "stream",
+        "index",
+        "offset",
+        "length",
+        "sha256"
+      ],
+      "properties": {
+        "kind": {
+          "const": "segment"
+        },
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "stream": {
+          "description": "Stream path, e.g. sessions/<session_id>.jsonl.",
+          "type": "string",
+          "minLength": 1
+        },
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4194304
+        },
+        "sha256": {
+          "$ref": "common.schema.json#/$defs/sha256"
+        }
+      }
+    },
+    "sqlite_change": {
+      "description": "Record-level change of the bot workspace orchestrator.sqlite. trigger/decision/effect/outbox/memory are immutable and merge by union; ticket/assignment follow the active instance, conflicts land in sync_conflicts.",
+      "type": "object",
+      "required": [
+        "kind",
+        "bot_user_id",
+        "seq",
+        "table",
+        "pk",
+        "op",
+        "origin_instance",
+        "at"
+      ],
+      "properties": {
+        "kind": {
+          "const": "sqlite_change"
+        },
+        "bot_user_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "seq": {
+          "description": "Server-assigned, strictly increasing per bot workspace.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "table": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_]*$"
+        },
+        "pk": {
+          "description": "Primary key as a JSON string or object of key columns.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "additionalProperties": true
+            }
+          ]
+        },
+        "op": {
+          "enum": [
+            "insert",
+            "update",
+            "delete"
+          ]
+        },
+        "row": {
+          "description": "Full row after the change; absent for delete.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "origin_instance": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      },
+      "if": {
+        "properties": {
+          "op": {
+            "enum": [
+              "insert",
+              "update"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "row"
+        ]
+      }
+    }
+  }
+}

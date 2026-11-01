@@ -1,0 +1,17 @@
+{
+  "lease_token": "lt_bot_77",
+  "changes": [
+    {
+      "table": "memory",
+      "pk": "mem_01",
+      "op": "insert",
+      "row": {
+        "id": "mem_01",
+        "kind": "preference",
+        "content": "周报用表格"
+      },
+      "origin_instance": "bi_cloud_zhangsan",
+      "at": "2026-11-01T08:31:00.000Z"
+    }
+  ]
+}

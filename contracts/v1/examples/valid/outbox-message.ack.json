@@ -1,0 +1,14 @@
+{
+  "id": "out_01JBX0ACK0001",
+  "channel": {
+    "source": "client",
+    "thread": "main",
+    "address": {
+      "device": "dev_01"
+    }
+  },
+  "text": "好的，已开始。",
+  "kind": "acknowledgement",
+  "ticketId": "tkt_01",
+  "at": "2026-11-01T08:30:02.000Z"
+}

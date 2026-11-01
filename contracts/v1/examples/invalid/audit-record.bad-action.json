@@ -1,0 +1,9 @@
+{
+  "id": "a",
+  "origin": "gateway",
+  "actor": "u",
+  "action": "call",
+  "resource": "r",
+  "ts": "2026-11-01T08:45:00.000Z",
+  "result": "ok"
+}

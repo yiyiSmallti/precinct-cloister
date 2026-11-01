@@ -1,0 +1,8 @@
+{
+  "instance_id": "bi_cloud_zhangsan",
+  "org_user_id": "zhangsan",
+  "kind": "cloud",
+  "state": "active",
+  "last_seen": "2026-11-01T09:00:00.000Z",
+  "lease_generation": 4
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/task-spec.schema.json",
+  "title": "TaskSpec",
+  "description": "A work task (a Ticket's Assignment) dispatched to an executor. Architecture 6.1.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["task_id", "org_id", "org_user_id", "workspace_id", "lease_token", "executor", "profile", "dsh_version", "workspace_source", "prompt", "mandate_ref", "env_policy", "tokens", "limits", "data_class"],
+  "properties": {
+    "task_id": { "$ref": "common.schema.json#/$defs/id" },
+    "ticket_id": { "$ref": "common.schema.json#/$defs/id" },
+    "org_id": { "$ref": "common.schema.json#/$defs/id" },
+    "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
+    "workspace_id": { "description": "Must be an organization workspace (or the user's bot workspace for profile daily).", "$ref": "common.schema.json#/$defs/id" },
+    "lease_token": { "description": "Lease held for workspace_id; see lease.schema.json.", "type": "string", "minLength": 1 },
+    "executor": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["cloud", "local"] },
+        "tier": { "$ref": "common.schema.json#/$defs/tier" },
+        "executor_id": { "$ref": "common.schema.json#/$defs/id" }
+      },
+      "if": { "properties": { "kind": { "const": "cloud" } } },
+      "then": { "required": ["tier"] }
+    },
+    "profile": { "enum": ["worker", "daily"] },
+    "dsh_version": { "type": "string", "minLength": 1 },
+    "workspace_source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "workspace_id", "revision"],
+          "properties": {
+            "kind": { "const": "sync" },
+            "workspace_id": { "$ref": "common.schema.json#/$defs/id" },
+            "revision": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "snapshot_id"],
+          "properties": {
+            "kind": { "const": "snapshot" },
+            "snapshot_id": { "$ref": "common.schema.json#/$defs/id" }
+          }
+        }
+      ]
+    },
+    "session_id": { "description": "dsh session to continue; absent starts a new session.", "type": "string" },
+    "prompt": { "type": "string" },
+    "attachments": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/file_ref" } },
+    "mandate_ref": {
+      "description": "The Ticket's immutable Mandate.",
+      "type": "object",
+      "required": ["mandate_id", "policy_version", "strength"],
+      "properties": {
+        "mandate_id": { "$ref": "common.schema.json#/$defs/id" },
+        "policy_version": { "type": "integer", "minimum": 1 },
+        "scope": { "type": "string" },
+        "strength": { "enum": ["explicit", "inferred"] },
+        "rule": { "type": "string" }
+      }
+    },
+    "env_policy": { "description": "Environment carries no credentials; business CLIs pick credentials through wrappers.", "const": "strip_secrets" },
+    "tokens": {
+      "type": "object",
+      "required": ["gateway_key_ref", "business_tokens"],
+      "properties": {
+        "gateway_key_ref": { "description": "Reference resolved by the orchestrator; never the token itself.", "type": "string", "minLength": 1 },
+        "business_tokens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["scope", "ttl_s"],
+            "properties": {
+              "scope": { "description": "e.g. calendar.read, docs.read:<space>, inbox.post:<user>", "type": "string", "pattern": "^[a-z][a-z0-9_.-]*(:[^\\s]+)?$" },
+              "ttl_s": { "type": "integer", "minimum": 1, "maximum": 3600 }
+            }
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "wall_clock_s": { "$ref": "common.schema.json#/$defs/seconds" },
+        "idle_timeout_s": { "$ref": "common.schema.json#/$defs/seconds" },
+        "tokens": { "type": "integer", "minimum": 0 },
+        "cost": { "description": "Budget in the organization's accounting unit.", "type": "number", "minimum": 0 }
+      }
+    },
+    "data_class": { "$ref": "common.schema.json#/$defs/data_class" },
+    "created_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+  }
+}

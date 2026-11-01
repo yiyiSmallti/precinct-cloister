@@ -1,0 +1,53 @@
+{
+  "task_id": "task_01JBX0TASK",
+  "ticket_id": "tkt_01",
+  "org_id": "org_acme",
+  "org_user_id": "zhangsan",
+  "workspace_id": "ws_01JBX0REPORT",
+  "lease_token": "lt_9f2c",
+  "executor": {
+    "kind": "cloud"
+  },
+  "profile": "worker",
+  "dsh_version": "0.2.1-rc.3",
+  "workspace_source": {
+    "kind": "sync",
+    "workspace_id": "ws_01JBX0REPORT",
+    "revision": 12
+  },
+  "prompt": "把 data/ 下的季度数据整理成报告草稿",
+  "attachments": [
+    {
+      "path": "brief.md",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1024
+    }
+  ],
+  "mandate_ref": {
+    "mandate_id": "mdt_01",
+    "policy_version": 3,
+    "scope": "ws_01JBX0REPORT",
+    "strength": "explicit"
+  },
+  "env_policy": "strip_secrets",
+  "tokens": {
+    "gateway_key_ref": "vault:gw/task_01JBX0TASK",
+    "business_tokens": [
+      {
+        "scope": "docs.read:finance",
+        "ttl_s": 3600
+      },
+      {
+        "scope": "inbox.post:zhangsan",
+        "ttl_s": 1800
+      }
+    ]
+  },
+  "limits": {
+    "wall_clock_s": 7200,
+    "idle_timeout_s": 900,
+    "tokens": 2000000
+  },
+  "data_class": "internal",
+  "created_at": "2026-11-01T08:40:00.000Z"
+}

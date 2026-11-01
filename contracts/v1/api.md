@@ -1,0 +1,96 @@
+# Cloister API v1
+
+版本 1.0.0 · 2026-11-01 · 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+
+## 通用约定
+
+- 基础路径 `/v1`；JSON 正文 `Content-Type: application/json`，字段 snake_case。例外：`Trigger` 与 `OutboxMessage` 沿用 dsh-superagent 引擎的字段名（如 `ticketId`），因为 bot 宿主把它们原样交给 `daily-tools`。
+- 鉴权：`Authorization: Bearer <token>`。下表 "令牌" 一列：`org` = org_token（Alcove `cloister` 插件）；`biz:<scope>` = business_token（`org-tools`、云沙盒包装器）；`gw` = 服务间令牌（`gatehouse-cloister` 插件，部署时配置）；`none` = 无需令牌。
+- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`invalid_request`(400)。
+- 幂等：带 id 的写入（审计记录 id、`client_msg_id`、OutboxMessage id）重复提交只生效一次。
+- 兼容：同一主版本内只增字段、只增枚举值；消费方必须忽略未知字段。破坏性变更进 `/v2`。
+
+## 接入（services/access）
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页，回跳 `redirect_uri?code=&state=` |
+| POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant` |
+| POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
+| POST | `/v1/access/leave` | org | — | 204；撤销本设备与 refresh，按策略处理云端数据 |
+| GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
+| GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
+| GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
+
+## 同步（services/sync）
+
+`{ws}` 为组织工作区 id。blob 字节可为客户端加密后的密文，sha256 按存储字节计算。
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/sync/blobs/missing` | org | `api#/$defs/blobs_missing_request` | `api#/$defs/blobs_missing_response` |
+| PUT | `/v1/sync/blobs/{sha256}` | org | 原始字节（`application/octet-stream`） | `sync-object#/$defs/blob`；摘要不符 400 |
+| GET | `/v1/sync/blobs/{sha256}` | org | — | 原始字节 |
+| POST | `/v1/sync/workspaces/{ws}/revisions` | org | `api#/$defs/revision_commit` | 201 `sync-object#/$defs/revision`；`parent` 不是最新 409 `revision_conflict`；租约不符 409 `lease_conflict` |
+| GET | `/v1/sync/workspaces/{ws}/revisions/{n\|latest}` | org | — | `sync-object#/$defs/revision` |
+| POST | `/v1/sync/workspaces/{ws}/streams/{stream}?offset=&lease_token=` | org | 原始字节（JSONL，≤ 4 MiB） | `sync-object#/$defs/segment`；`offset` 不等于当前长度 409 |
+| GET | `/v1/sync/workspaces/{ws}/streams/{stream}` | org | — | `api#/$defs/stream_info` |
+| GET | `/v1/sync/workspaces/{ws}/streams/{stream}/data?offset=` | org | — | 从 offset 起的原始字节 |
+| POST | `/v1/sync/bot/changes` | org | `api#/$defs/bot_changes_push` | `api#/$defs/bot_changes_page`（含服务端分配的 seq 与冲突） |
+| GET | `/v1/sync/bot/changes?after=<seq>&limit=` | org | — | `api#/$defs/bot_changes_page` |
+
+`{stream}` 需 URL 编码（如 `sessions%2F<session_id>.jsonl`）。
+
+## 租约（services/sync）
+
+`{resource}` 为 `workspace:<id>` 或 `bot:<org_user_id>`（URL 编码）。
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/leases/{resource}` | org | — | `lease.schema.json`（不含 lease_token）；无租约 404 |
+| POST | `/v1/leases/{resource}/acquire` | org | `api#/$defs/lease_acquire` | `lease.schema.json`（含 lease_token）；他人持有 409 `lease_conflict` |
+| POST | `/v1/leases/{resource}/renew` | org | `api#/$defs/lease_token_body` | `lease.schema.json` |
+| POST | `/v1/leases/{resource}/release` | org | `api#/$defs/lease_token_body` | `lease.schema.json`（state released） |
+| POST | `/v1/leases/{resource}/transfer` | org | `api#/$defs/lease_transfer` | `lease.schema.json`（新持有者的 lease_token，generation +1） |
+| POST | `/v1/leases/{resource}/reclaim` | org | `api#/$defs/lease_reclaim` | `lease.schema.json`（state reclaimed 后新租约，generation +1） |
+
+## 云端任务（services/orchestrator，经 bothost 对外）
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/tasks` | org 或 biz:`task.launch` | `api#/$defs/task_request` | 201 `api#/$defs/task_state`；租约随之转给任务 |
+| GET | `/v1/tasks/{task_id}` | org | — | `api#/$defs/task_state` |
+| GET | `/v1/tasks/{task_id}/events?after=<seq>` | org | — | `event.schema.json` 数组，按 seq 升序 |
+| POST | `/v1/tasks/{task_id}/pause` | org | — | `snapshot.schema.json`；租约归还发起设备 |
+| POST | `/v1/tasks/{task_id}/resume` | org | `api#/$defs/task_resume` | `api#/$defs/task_state` |
+| POST | `/v1/tasks/{task_id}/cancel` | org | — | `api#/$defs/task_state` |
+| POST | `/v1/tasks/{task_id}/approve` | org | `api#/$defs/task_approve` | `api#/$defs/task_state` |
+| POST | `/v1/tasks/{task_id}/answer` | org | `api#/$defs/task_answer` | `api#/$defs/task_state` |
+| GET | `/v1/snapshots/{snapshot_id}` | org | — | `snapshot.schema.json` |
+
+`TaskSpec`（`task-spec.schema.json`）是 bothost → orchestrator 的内部契约，由 Cloister 根据 `task_request` 补齐令牌引用、执行器与 dsh 版本后生成；客户端不直接提交 TaskSpec。
+
+## 日常 bot（services/bothost）
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/bot/instances` | org | — | `bot-instance.schema.json` 数组 |
+| POST | `/v1/bot/instances` | org | `api#/$defs/bot_instance_register` | 201 `bot-instance.schema.json`（standby） |
+| POST | `/v1/bot/instances/{instance_id}/activate` | org | `api#/$defs/bot_activate` | `bot-instance.schema.json`；切换流程按架构文档 4.6 |
+| POST | `/v1/bot/messages` | org | `api#/$defs/client_message` | 202 `trigger.schema.json`（source `client`） |
+| POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎 |
+| POST | `/v1/bot/outbox` | org | `api#/$defs/outbox_post` | `api#/$defs/accepted`；仅本机激活实例可调用 |
+| POST | `/v1/deliveries` | biz:`inbox.post:<user>` | `api#/$defs/delivery_request` | 202 `trigger.schema.json`（对方的 source `delivery`） |
+
+## 网关策略（services/gateway-policy，供 `gatehouse-cloister`）
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403 |
+| POST | `/v1/gateway/audit` | gw | `api#/$defs/audit_ingest` | `api#/$defs/accepted` |
+
+## 健康
+
+| 方法 | 路径 | 令牌 | 响应 |
+| --- | --- | --- | --- |
+| GET | `/v1/health` | none | `{"status":"ok","version":"<api 版本>"}` |

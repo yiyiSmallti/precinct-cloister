@@ -1,0 +1,17 @@
+{
+  "level": "department",
+  "target": "finance",
+  "version": 2,
+  "updated_at": "2026-10-30T02:00:00.000Z",
+  "updated_by": "admin_wang",
+  "rules": {
+    "redaction": {
+      "categories": {
+        "bank_card": "block"
+      }
+    },
+    "byo_api": {
+      "enabled": false
+    }
+  }
+}

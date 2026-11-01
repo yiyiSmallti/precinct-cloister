@@ -1,0 +1,8 @@
+{
+  "task_id": "task_01JBX0TASK",
+  "seq": 9,
+  "ts": "2026-11-01T09:30:00.000Z",
+  "type": "paused",
+  "summary": "已暂停并保存快照",
+  "snapshot_id": "snap_01"
+}

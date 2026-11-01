@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/outbox-message.schema.json",
+  "title": "OutboxMessage",
+  "description": "A message the engine hands to the host via channel.send. id, channel, text, kind, ticketId, at are field-for-field identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. purpose and actions are Cloister host extensions (optional; hosts and engines that do not know them ignore them).",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": [
+    "id",
+    "channel",
+    "text",
+    "kind",
+    "at"
+  ],
+  "properties": {
+    "id": {
+      "description": "Idempotency key: a message id sent twice is delivered once.",
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "channel": {
+      "$ref": "common.schema.json#/$defs/channel_ref"
+    },
+    "text": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "acknowledgement",
+        "reply",
+        "notice"
+      ]
+    },
+    "ticketId": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "purpose": {
+      "description": "Architecture 5.2 rate-limit class. Absent means derived from kind.",
+      "enum": [
+        "acknowledgement",
+        "answer",
+        "result",
+        "attention"
+      ]
+    },
+    "actions": {
+      "description": "Quick actions. confirm/reject/later are settled by bot host without waking the engine (PRD F8); deeplink opens Alcove.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "common.schema.json#/$defs/id"
+          },
+          "kind": {
+            "enum": [
+              "confirm",
+              "reject",
+              "later",
+              "deeplink"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "deeplink"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "url"
+          ]
+        }
+      }
+    }
+  }
+}

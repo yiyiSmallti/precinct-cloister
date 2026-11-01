@@ -1,0 +1,27 @@
+{
+  "id": "aud_gw_0001",
+  "origin": "gateway",
+  "actor": "zhangsan",
+  "on_behalf_of": "zhangsan",
+  "action": "model.call",
+  "resource": "route:external-strong",
+  "workspace_id": "ws_01JBX0REPORT",
+  "data_class": "internal",
+  "instance_id": "task_01JBX0TASK",
+  "task_id": "task_01JBX0TASK",
+  "policy_version": 3,
+  "ts": "2026-11-01T08:45:00.000Z",
+  "result": "ok",
+  "gateway": {
+    "route_group": "external-strong",
+    "model": "deepseek-chat",
+    "target": "external",
+    "redaction_mode": "mask",
+    "redaction_counts": {
+      "phone": 2,
+      "org_term": 1
+    },
+    "tokens_in": 5230,
+    "tokens_out": 812
+  }
+}

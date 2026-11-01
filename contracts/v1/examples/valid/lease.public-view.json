@@ -1,0 +1,12 @@
+{
+  "resource": "bot:zhangsan",
+  "generation": 4,
+  "holder": {
+    "kind": "cloud_bot",
+    "id": "bi_cloud_zhangsan"
+  },
+  "state": "held",
+  "acquired_at": "2026-11-01T07:00:00.000Z",
+  "expires_at": "2026-11-01T07:30:00.000Z",
+  "ttl_s": 1800
+}

@@ -1,0 +1,20 @@
+{
+  "org_id": "org_acme",
+  "org_user_id": "zhangsan",
+  "display_name": "张三",
+  "department": "finance",
+  "device_id": "dev_01",
+  "device_state": "approved",
+  "org_token": "eyJhbGciOiJFZERTQSJ9.e30.sig",
+  "expires_at": "2026-11-01T08:15:00.000Z",
+  "refresh_token": "rt_02",
+  "policy_version": 3,
+  "workspace_keys": [
+    {
+      "key_version": 2,
+      "alg": "AES-256-GCM",
+      "key_b64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+      "not_after": "2026-11-08T08:00:00.000Z"
+    }
+  ]
+}

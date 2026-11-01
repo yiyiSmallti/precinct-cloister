@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/lease.schema.json",
+  "title": "Lease",
+  "description": "Single-writer lease on an organization workspace or a bot workspace (same mechanism). Writes to sync carry lease_token; sync rejects a token whose generation is not current (fencing). Architecture 4.5, SPEC 3.2.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": [
+    "resource",
+    "generation",
+    "holder",
+    "state",
+    "acquired_at",
+    "expires_at",
+    "ttl_s"
+  ],
+  "properties": {
+    "resource": {
+      "description": "workspace:<workspace_id> or bot:<org_user_id>.",
+      "type": "string",
+      "pattern": "^(workspace|bot):[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "lease_token": {
+      "description": "Opaque; returned only to the holder (acquire, renew, transfer target).",
+      "type": "string",
+      "minLength": 1
+    },
+    "generation": {
+      "description": "Increments on every acquire, transfer, or forced reclaim.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "holder": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "device",
+            "task",
+            "cloud_bot"
+          ]
+        },
+        "id": {
+          "description": "device_id, task_id, or the cloud BotInstance id.",
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      }
+    },
+    "state": {
+      "enum": [
+        "held",
+        "released",
+        "expired",
+        "reclaimed"
+      ]
+    },
+    "acquired_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "ttl_s": {
+      "description": "Default 1800; the holder renews by heartbeat.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "reclaimed_by": {
+      "description": "Set when state is reclaimed: who forced it (admin or user).",
+      "type": "string"
+    }
+  }
+}

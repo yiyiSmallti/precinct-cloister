@@ -1,0 +1,15 @@
+{
+  "name": "@precinct/cloister-fake",
+  "version": "1.0.0",
+  "description": "In-memory fake of the Cloister API v1 with a fake WeCom, for Gatehouse and Dovetail to develop against",
+  "private": true,
+  "type": "module",
+  "bin": { "cloister-fake": "./server.ts" },
+  "scripts": {
+    "start": "node server.ts",
+    "smoke": "node smoke.ts"
+  },
+  "dependencies": {
+    "@precinct/cloister-contracts": "1.0.0"
+  }
+}

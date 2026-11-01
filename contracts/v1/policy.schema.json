@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/policy.schema.json",
+  "title": "PolicySnapshot",
+  "description": "Effective policy for one user, merged edition -> department -> user (a lower level may only tighten) and versioned. Delivered to Alcove's cloister plugin and to Gatehouse. Rule structure: architecture 6.4. An admin-edited level is $defs.layer.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["policy_version", "org_id", "issued_at", "rules"],
+  "properties": {
+    "policy_version": { "description": "Monotonic per org; any layer change produces a new version.", "type": "integer", "minimum": 1 },
+    "org_id": { "$ref": "common.schema.json#/$defs/id" },
+    "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
+    "department": { "type": "string" },
+    "issued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "layers": {
+      "description": "Which layer versions this snapshot was merged from.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["level", "target", "version"],
+        "properties": {
+          "level": { "enum": ["edition", "department", "user"] },
+          "target": { "type": "string" },
+          "version": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "rules": { "$ref": "#/$defs/rules" }
+  },
+  "$defs": {
+    "layer": {
+      "description": "One admin-edited policy level. Only fields present override the level above, and only toward stricter values.",
+      "type": "object",
+      "required": ["level", "target", "version", "rules"],
+      "properties": {
+        "level": { "enum": ["edition", "department", "user"] },
+        "target": { "description": "Edition name, department id, or org_user_id.", "type": "string", "minLength": 1 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updated_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "updated_by": { "type": "string" },
+        "rules": { "$ref": "#/$defs/rules" }
+      }
+    },
+    "redaction_action": { "enum": ["keep", "mask", "warn", "block"] },
+    "redaction": {
+      "type": "object",
+      "properties": {
+        "mode_by_target": {
+          "type": "object",
+          "properties": {
+            "local": { "enum": ["off", "audit", "mask"] },
+            "external": { "enum": ["audit", "mask", "block"] },
+            "byo_api": { "enum": ["audit", "mask", "block"] }
+          }
+        },
+        "block_if_confidential_external": { "type": "boolean" },
+        "categories": {
+          "type": "object",
+          "propertyNames": { "enum": ["phone", "id_card", "bank_card", "uscc", "plate", "email", "internal_host", "secret", "person", "address", "org_term"] },
+          "additionalProperties": { "$ref": "#/$defs/redaction_action" }
+        },
+        "org_dictionary": { "description": "Reference to the org/department dictionary.", "type": "string" },
+        "never_mask": { "type": "array", "items": { "type": "string" } },
+        "ner": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "model": { "type": "string" },
+            "threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+            "timeout_ms": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "fail_closed": { "type": "boolean" },
+        "record_retention_days": { "type": "integer", "minimum": 0 },
+        "images_external": { "enum": ["block", "allow_internal"] },
+        "vault_ttl": { "enum": ["session"] }
+      }
+    },
+    "rules": {
+      "type": "object",
+      "properties": {
+        "models": {
+          "type": "object",
+          "properties": {
+            "allowed_groups": { "type": "array", "items": { "type": "string" } },
+            "data_class_routing": {
+              "description": "data_class -> allowed route group patterns, e.g. confidential: [local-*].",
+              "type": "object",
+              "propertyNames": { "enum": ["public", "internal", "confidential"] },
+              "additionalProperties": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        "redaction": { "$ref": "#/$defs/redaction" },
+        "byo_api": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "max_data_class": { "enum": ["public", "internal"] },
+            "allowed_providers": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "workspaces": {
+          "type": "object",
+          "properties": {
+            "local_org_workspace": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "offline_grace_days": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "migrate_org_to_personal": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "max_data_class": { "$ref": "common.schema.json#/$defs/data_class" }
+              }
+            },
+            "cross_scope_copy": { "enum": ["deny", "confirm", "allow"] }
+          }
+        },
+        "executors": {
+          "type": "object",
+          "properties": {
+            "cloud": {
+              "type": "object",
+              "properties": {
+                "tiers": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/tier" } },
+                "budget": { "type": "number", "minimum": 0 }
+              }
+            },
+            "local": {
+              "type": "object",
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "platforms": { "type": "array", "items": { "type": "string" } },
+                "max_concurrent_runtimes": { "type": "integer", "minimum": 0 },
+                "idle_timeout_min": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        },
+        "devices": {
+          "type": "object",
+          "properties": {
+            "require_admin_approval": { "type": "boolean" },
+            "max_devices_per_user": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "channels": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "array", "items": { "enum": ["client", "wecom"] } },
+            "proactive_push": { "type": "boolean" }
+          }
+        },
+        "memory": {
+          "type": "object",
+          "properties": {
+            "admin_access": { "enum": ["none", "audit_only", "read"] },
+            "retention_days": { "type": "integer", "minimum": 0 },
+            "on_leave": { "enum": ["destroy", "export_then_destroy"] }
+          }
+        },
+        "daily_bot": {
+          "type": "object",
+          "properties": {
+            "allow_local_primary": { "type": "boolean" },
+            "default_primary": { "enum": ["cloud", "device"] },
+            "max_device_instances": { "type": "integer", "minimum": 0 },
+            "wecom_conversation": { "type": "boolean" },
+            "proactive_push_hours": { "description": "Local time window, e.g. 08:00-21:00.", "type": "string", "pattern": "^\\d{2}:\\d{2}-\\d{2}:\\d{2}$" },
+            "cloud_turn_idle_timeout_min": { "type": "integer", "minimum": 1 },
+            "accept_mode": { "description": "Engine accept mode (architecture 5.2); org bot is fixed to observe.", "enum": ["off", "observe", "auto"] }
+          }
+        },
+        "alcove_plugins": {
+          "type": "object",
+          "properties": {
+            "registry": { "description": "dovetail, or an org mirror URL.", "type": "string" },
+            "allowed": { "description": "Allowlist; empty means unrestricted.", "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_ref" } },
+            "required": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_ref" } },
+            "require_signature": { "type": "boolean" },
+            "org_public_keys": { "description": "Ed25519 public keys (base64) trusted for org-signed packages (Dovetail SPEC 2).", "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "dsh_bundles": {
+          "type": "object",
+          "properties": {
+            "org_workspace_allowed": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_ref" } },
+            "personal_workspace": { "enum": ["unrestricted", "allowed_only"] },
+            "registry": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

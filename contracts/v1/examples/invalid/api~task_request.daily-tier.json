@@ -1,0 +1,17 @@
+{
+  "workspace_id": "ws_01JBX0REPORT",
+  "revision": 12,
+  "lease_token": "lt_dev_4",
+  "ticket_id": "tkt_01",
+  "prompt": "把 data/ 下的季度数据整理成报告草稿",
+  "tier": "daily",
+  "mandate_ref": {
+    "mandate_id": "mdt_01",
+    "policy_version": 3,
+    "strength": "explicit"
+  },
+  "business_scopes": [
+    "docs.read:finance"
+  ],
+  "data_class": "internal"
+}

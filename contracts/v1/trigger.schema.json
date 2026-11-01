@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/trigger.schema.json",
+  "title": "Trigger",
+  "description": "One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. url is from the prototype and pending in the host interface. text and meta are untrusted external data.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": [
+    "id",
+    "source",
+    "threads",
+    "actor",
+    "human",
+    "at",
+    "text",
+    "meta"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "common.schema.json#/$defs/id"
+    },
+    "source": {
+      "description": "Source instance name. Cloister sources: client, wecom, delivery, task-events, schedule, watchdog (per user) and wecom-group (org bot).",
+      "type": "string",
+      "minLength": 1
+    },
+    "threads": {
+      "description": "Every thread the trigger belongs to; threads[0] is the primary thread that hosts its evaluation.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "common.schema.json#/$defs/thread_ref"
+      }
+    },
+    "actor": {
+      "$ref": "common.schema.json#/$defs/actor_ref"
+    },
+    "human": {
+      "description": "Source-declared: written by a person, not a bot, CI, or this agent.",
+      "type": "boolean"
+    },
+    "addressed": {
+      "description": "Source-declared: the sender mentioned the agent or sent a direct message.",
+      "enum": [
+        "mention",
+        "direct"
+      ]
+    },
+    "at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "text": {
+      "type": "string"
+    },
+    "channel": {
+      "$ref": "common.schema.json#/$defs/channel_ref"
+    },
+    "attachments": {
+      "description": "Files the trigger carries. path is a local path inside the engine's bot workspace (host-interface Attachment).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "mime",
+          "path"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "mime": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "meta": {
+      "description": "Source-native details; the engine never interprets them.",
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

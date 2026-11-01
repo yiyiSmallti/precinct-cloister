@@ -1,0 +1,7 @@
+{
+  "org_id": "org_acme",
+  "org_user_id": "zhangsan",
+  "device_id": "dev_01",
+  "device_state": "pending",
+  "refresh_token": "rt_01"
+}
