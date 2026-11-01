@@ -309,54 +309,16 @@ func chownTree(root string, uid, gid int) error {
 // rewriting them before they expire, until the run ends.
 func (m *Manager) writeTokens(ctx context.Context, t *store.Task, r *run) error {
 	sp := t.Spec
-	type item struct {
-		scope, file string
-		ttl         time.Duration
-	}
 	ttl := tokens.MaxTTL
 	if s := sp.Limits.WallClockS; s > 0 && time.Duration(s)*time.Second < ttl {
 		ttl = time.Duration(s) * time.Second
 	}
-	items := []item{{"gateway", "gateway.token", ttl}}
+	items := []tokens.Item{{Scope: "gateway", File: "gateway.token", TTL: ttl}}
 	for _, bt := range sp.Tokens.BusinessTokens {
-		items = append(items, item{bt.Scope, tokens.FileName(bt.Scope), time.Duration(bt.TTLs) * time.Second})
+		items = append(items, tokens.Item{Scope: bt.Scope, File: tokens.FileName(bt.Scope), TTL: time.Duration(bt.TTLs) * time.Second})
 	}
-	// write issues and stores a token and returns when to replace it: at 80% of the lifetime actually
-	// encoded in the token (exp is whole seconds), so a reader never finds an expired token in the file.
-	write := func(it item) (time.Duration, error) {
-		now := time.Now()
-		tok, exp := m.iss.Issue(tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID, Scope: it.scope}, it.ttl)
-		next := time.Unix(exp.Unix(), 0).Sub(now) * 8 / 10
-		if next < 100*time.Millisecond {
-			next = 100 * time.Millisecond
-		}
-		if err := tokens.WriteFile(r.secrets, it.file, tok+"\n"); err != nil {
-			return time.Second, err
-		}
-		full := filepath.Join(r.secrets, it.file)
-		_ = os.Chown(filepath.Dir(full), 0, int(m.cfg.GID))
-		return next, os.Chown(full, 0, int(m.cfg.GID))
-	}
-	for _, it := range items {
-		next, err := write(it)
-		if err != nil {
-			return err
-		}
-		go func(it item, next time.Duration) {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(next):
-					var err error
-					if next, err = write(it); err != nil {
-						log.Printf("task %s: refresh %s: %v", t.TaskID, it.scope, err)
-					}
-				}
-			}
-		}(it, next)
-	}
-	return nil
+	return tokens.Keep(ctx, m.iss, r.secrets, int(m.cfg.GID), tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID}, items,
+		func(f string, a ...any) { log.Printf("task %s: "+f, append([]any{t.TaskID}, a...)...) })
 }
 
 // renewLease keeps the task's workspace lease alive while it runs.

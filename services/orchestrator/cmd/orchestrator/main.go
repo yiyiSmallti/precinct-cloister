@@ -16,6 +16,7 @@ import (
 
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/api"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/ctrexec"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/daily"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/gateway"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/orch"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/store"
@@ -79,17 +80,27 @@ func main() {
 	uid, _ := strconv.Atoi(env("SANDBOX_UID", "1000"))
 	gid, _ := strconv.Atoi(env("SANDBOX_GID", "1000"))
 	serviceToken := need("CLOISTER_SERVICE_TOKEN")
+	upstreams := gateway.Upstreams{"gatehouse": mustURL("GATEHOUSE_URL"), "cloister": mustURL("CLOISTER_API_URL")}
+	sc := &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken}
 	m := orch.New(orch.Config{
 		TaskDir:     env("CLOISTER_TASK_DIR", "/var/lib/cloister/tasks"),
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
 		Args:        strings.Fields(env("SANDBOX_CMD", "/usr/local/bin/node /opt/cloister/runner.js")),
 		UID:         uint32(uid), GID: uint32(gid),
-		Upstreams: gateway.Upstreams{"gatehouse": mustURL("GATEHOUSE_URL"), "cloister": mustURL("CLOISTER_API_URL")},
-	}, st, &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken}, ex, iss)
+		Upstreams: upstreams,
+	}, st, sc, ex, iss)
+	dm := daily.New(daily.Config{
+		BotDir:      env("CLOISTER_BOT_DIR", "/var/lib/cloister/bots"),
+		RunDir:      env("CLOISTER_DAILY_RUN_DIR", "/run/cloister/daily"),
+		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
+		Args:        strings.Fields(env("SANDBOX_DAILY_CMD", "/usr/local/bin/dsh --profile daily")),
+		UID:         uint32(uid), GID: uint32(gid), Upstreams: upstreams,
+		HostAddr: env("BOTHOST_DAILY_ADDR", "bothost:8084"), HostKey: serviceToken,
+	}, ex, iss, sc)
 	if err := m.Recover(ctx); err != nil {
 		log.Fatalf("recover: %v", err)
 	}
-	a := &api.API{M: m, St: st, ServiceToken: serviceToken}
+	a := &api.API{M: m, D: dm, St: st, ServiceToken: serviceToken}
 	addr := env("HOST", "0.0.0.0") + ":" + env("PORT", "8082")
 	srv := &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {

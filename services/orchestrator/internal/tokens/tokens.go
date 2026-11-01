@@ -6,6 +6,7 @@
 package tokens
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -120,4 +121,51 @@ func WriteFile(dir, name, content string) error {
 		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return os.Rename(tmp, full)
+}
+
+// Item is one token file a run keeps fresh: the gateway token or a business token for one scope.
+type Item struct {
+	Scope, File string
+	TTL         time.Duration
+}
+
+// Keep issues each item into dir (root-owned, readable by gid) and rewrites it at 80% of the lifetime actually
+// encoded in the token (exp is whole seconds), so a reader never finds an expired token, until ctx ends.
+func Keep(ctx context.Context, iss *Issuer, dir string, gid int, base Claims, items []Item, logf func(string, ...any)) error {
+	write := func(it Item) (time.Duration, error) {
+		now := time.Now()
+		c := base
+		c.Scope = it.Scope
+		tok, exp := iss.Issue(c, it.TTL)
+		next := time.Unix(exp.Unix(), 0).Sub(now) * 8 / 10
+		if next < 100*time.Millisecond {
+			next = 100 * time.Millisecond
+		}
+		if err := WriteFile(dir, it.File, tok+"\n"); err != nil {
+			return time.Second, err
+		}
+		full := filepath.Join(dir, it.File)
+		_ = os.Chown(filepath.Dir(full), 0, gid)
+		return next, os.Chown(full, 0, gid)
+	}
+	for _, it := range items {
+		next, err := write(it)
+		if err != nil {
+			return err
+		}
+		go func(it Item, next time.Duration) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(next):
+					var err error
+					if next, err = write(it); err != nil {
+						logf("refresh %s: %v", it.Scope, err)
+					}
+				}
+			}
+		}(it, next)
+	}
+	return nil
 }

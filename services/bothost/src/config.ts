@@ -20,6 +20,14 @@ export interface Config {
   businessTokenTtlS: number
   /** A device counts as online while its event-stream presence is younger than this (access refreshes it on each ping). */
   presenceWindowS: number
+  /** Port of the daily-tools host endpoint the cloud daily runners connect to (through the orchestrator). Internal only. */
+  dailyHostPort: number
+  /** An attached engine is asked to exit (engine.idle) after this long without traffic and with nothing pending. */
+  dailyIdleS: number
+  /** How often the host looks for due schedules. */
+  scheduleTickMs: number
+  /** A reminder fired later than this after its time says when it was due. */
+  scheduleLateS: number
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -44,6 +52,10 @@ export function loadConfig(env = process.env): Config {
     syncUrl: need(env, 'CLOISTER_SYNC_URL').replace(/\/$/, ''),
     dshVersion: env.DSH_VERSION ?? '0.2.1',
     businessTokenTtlS: Math.min(Number(env.CLOISTER_BIZ_TOKEN_TTL_S ?? 3600), 3600),
-    presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60)
+    presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60),
+    dailyHostPort: Number(env.CLOISTER_DAILY_HOST_PORT ?? 8084),
+    dailyIdleS: Number(env.CLOISTER_DAILY_IDLE_S ?? 300),
+    scheduleTickMs: Number(env.CLOISTER_SCHEDULE_TICK_MS ?? 1000),
+    scheduleLateS: Number(env.CLOISTER_SCHEDULE_LATE_S ?? 60)
   }
 }

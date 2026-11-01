@@ -31,6 +31,9 @@ jobs:
         run: npm run e2e:sync
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Schedule recurrence rules
+        if: always()
+        run: node --test services/bothost/test/rrule.test.ts
       - name: Daily bot host (C4 without the cloud runner)
         if: always()
         run: npm run e2e:bot
@@ -73,6 +76,12 @@ jobs:
       - name: C3 cloud task full chain
         if: always()
         run: sudo -E env "PATH=$PATH" node e2e/c3.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - name: C4 cloud daily runner
+        if: always()
+        run: sudo -E env "PATH=$PATH" node e2e/daily.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
