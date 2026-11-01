@@ -1,0 +1,65 @@
+// Package executor is the boundary between the orchestrator and whatever runs a sandbox.
+// The orchestrator (internal/orch) implements the task lifecycle of SPEC 3.4 — Create/Start, Pause →
+// snapshot, Resume(snapshot), Stop, Events — on top of this smaller interface: run one sandbox process,
+// read its stdout lines, write to its stdin, stop it. internal/ctrexec runs it in a containerd container.
+package executor
+
+import (
+	"context"
+	"time"
+)
+
+// Tier resource limits (SPEC 3.4 resource tiers, via cgroups).
+type Resources struct {
+	MemoryBytes int64
+	CPUShares   uint64
+	Pids        int64
+}
+
+var Tiers = map[string]Resources{
+	"daily":    {MemoryBytes: 512 << 20, CPUShares: 256, Pids: 256},
+	"standard": {MemoryBytes: 2 << 30, CPUShares: 1024, Pids: 1024},
+	"large":    {MemoryBytes: 8 << 30, CPUShares: 4096, Pids: 4096},
+}
+
+// RunSpec describes one sandbox run.
+type RunSpec struct {
+	ID   string   // unique per run (a resumed task gets a new run id)
+	Args []string // process inside the sandbox
+	Env  []string // the complete environment (already filtered: no credentials)
+	// Host directories mounted into the sandbox.
+	WorkspaceDir string // → /workspace (rw, cwd)
+	HomeDir      string // → /home/dsh (rw, dsh home)
+	SecretsDir   string // → /run/cloister/secrets (ro, on a tmpfs)
+	SocketDir    string // → /run/cloister/gw (ro, holds the gateway socket)
+	Resources    Resources
+	UID, GID     uint32
+}
+
+// Handle is a running sandbox.
+type Handle interface {
+	ID() string
+	// Lines delivers stdout line by line; it is closed when the process's stdout closes.
+	Lines() <-chan string
+	// Send writes one line to the process's stdin.
+	Send(line []byte) error
+	// Exited is closed when the process has exited; ExitCode is valid afterwards.
+	Exited() <-chan struct{}
+	ExitCode() int
+	// Stop asks the process to end (SIGTERM), kills it after grace, and removes the sandbox.
+	Stop(ctx context.Context, grace time.Duration) error
+}
+
+type Executor interface {
+	Run(ctx context.Context, s RunSpec) (Handle, error)
+	// Cleanup removes sandboxes left over from a previous orchestrator process.
+	Cleanup(ctx context.Context) error
+}
+
+// Mount points inside the sandbox.
+const (
+	WorkspaceMount = "/workspace"
+	HomeMount      = "/home/dsh"
+	SecretsMount   = "/run/cloister/secrets"
+	SocketMount    = "/run/cloister/gw"
+)

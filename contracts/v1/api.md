@@ -69,6 +69,8 @@
 | POST | `/v1/tasks/{task_id}/answer` | org | `api#/$defs/task_answer` | `api#/$defs/task_state` |
 | GET | `/v1/snapshots/{snapshot_id}` | org | — | `snapshot.schema.json` |
 
+Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 端点与 sync 的服务令牌（`CLOISTER_SERVICE_TOKEN` 加 `X-Cloister-On-Behalf-Of` 头）只在 Cloister 服务之间使用，不属于对外契约，见 `services/orchestrator/README.md`。
+
 `TaskSpec`（`task-spec.schema.json`）是 bothost → orchestrator 的内部契约，由 Cloister 根据 `task_request` 补齐令牌引用、执行器与 dsh 版本后生成；客户端不直接提交 TaskSpec。
 
 ## 日常 bot（services/bothost）

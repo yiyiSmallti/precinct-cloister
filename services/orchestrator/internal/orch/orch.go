@@ -1,0 +1,633 @@
+// Package orch is the task lifecycle of SPEC 3.4: create and start a sandbox from a TaskSpec, turn its
+// output into Events, pause it into a snapshot written back to sync, resume a snapshot in a new sandbox
+// with the same session, stop it. Credentials reach the sandbox only as short-lived token files.
+package orch
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/executor"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/gateway"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/store"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/syncclient"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/tokens"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/workspace"
+)
+
+type Config struct {
+	TaskDir     string   // per-run workspace and dsh home (persistent disk)
+	SecretsRoot string   // per-run token files; must be on a tmpfs (e.g. /dev/shm/cloister)
+	Args        []string // sandbox entry point (the runner that starts dsh)
+	UID, GID    uint32   // unprivileged user inside the sandbox
+	Upstreams   gateway.Upstreams
+	StopGrace   time.Duration
+	LeaseRenew  time.Duration
+	Bundles     []spec.PackagePin // recorded in snapshot profile_lock
+}
+
+// Error carries an HTTP status and a contracts error code.
+type Error struct {
+	Status int
+	Code   string
+	Msg    string
+}
+
+func (e *Error) Error() string { return e.Msg }
+
+func bad(msg string, a ...any) error { return &Error{400, "invalid_request", fmt.Sprintf(msg, a...)} }
+
+type Manager struct {
+	cfg  Config
+	st   *store.Store
+	sync *syncclient.Client
+	ex   executor.Executor
+	iss  *tokens.Issuer
+	// OnEvent, when set, receives every event after it is stored (bothost task-events Source, device stream).
+	OnEvent func(e spec.Event, t *store.Task)
+
+	mu    sync.Mutex
+	runs  map[string]*run
+	locks map[string]*sync.Mutex
+}
+
+type run struct {
+	id        string
+	h         executor.Handle
+	gw        *gateway.Gateway
+	dir       string // TaskDir/<run id>
+	secrets   string // SecretsRoot/<run id>
+	cancel    context.CancelFunc
+	stopping  bool
+	wallTimer *time.Timer
+}
+
+func New(cfg Config, st *store.Store, sc *syncclient.Client, ex executor.Executor, iss *tokens.Issuer) *Manager {
+	if cfg.StopGrace == 0 {
+		cfg.StopGrace = 10 * time.Second
+	}
+	if cfg.LeaseRenew == 0 {
+		cfg.LeaseRenew = 5 * time.Minute
+	}
+	return &Manager{cfg: cfg, st: st, sync: sc, ex: ex, iss: iss, runs: map[string]*run{}, locks: map[string]*sync.Mutex{}}
+}
+
+func (m *Manager) lock(id string) func() {
+	m.mu.Lock()
+	l, ok := m.locks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		m.locks[id] = l
+	}
+	m.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (m *Manager) getRun(id string) *run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runs[id]
+}
+
+func (m *Manager) setRun(id string, r *run) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r == nil {
+		delete(m.runs, id)
+	} else {
+		m.runs[id] = r
+	}
+}
+
+func newID(prefix string) string {
+	b := make([]byte, 10)
+	_, _ = rand.Read(b)
+	return prefix + "_" + hex.EncodeToString(b)
+}
+
+var scopeRE = regexp.MustCompile(`^[a-z][a-z0-9_.-]*(:[^\s]+)?$`)
+
+func validate(sp *spec.TaskSpec) error {
+	for name, v := range map[string]string{"task_id": sp.TaskID, "org_id": sp.OrgID, "org_user_id": sp.OrgUserID, "workspace_id": sp.WorkspaceID} {
+		if !store.ValidID(v) {
+			return bad("%s is not a valid id", name)
+		}
+	}
+	switch {
+	case sp.LeaseToken == "":
+		return bad("lease_token is required: the task writes the workspace back with it")
+	case sp.EnvPolicy != "strip_secrets":
+		return bad("env_policy must be strip_secrets")
+	case sp.Profile != "worker" && sp.Profile != "daily":
+		return bad("profile must be worker or daily")
+	case sp.Executor.Kind != "cloud":
+		return bad("this orchestrator runs executor.kind cloud only")
+	case sp.DshVersion == "" || sp.Tokens.GatewayKeyRef == "":
+		return bad("dsh_version and tokens.gateway_key_ref are required")
+	}
+	if _, ok := executor.Tiers[sp.Executor.Tier]; !ok {
+		return bad("executor.tier must be standard, large or daily")
+	}
+	if sp.WorkspaceSource.Kind != "sync" || sp.WorkspaceSource.WorkspaceID != sp.WorkspaceID || sp.WorkspaceSource.Revision < 0 {
+		return bad("workspace_source must be {kind: sync} for the task's own workspace (snapshots are resumed with resume)")
+	}
+	files := map[string]string{}
+	for _, bt := range sp.Tokens.BusinessTokens {
+		if !scopeRE.MatchString(bt.Scope) || bt.TTLs < 1 || bt.TTLs > 3600 {
+			return bad("business token %q: scope pattern and ttl_s 1..3600", bt.Scope)
+		}
+		// Scopes map to file names; two scopes sharing one file would overwrite each other's token.
+		f := tokens.FileName(bt.Scope)
+		if prev, ok := files[f]; ok {
+			return bad("business tokens %q and %q would share the file %s", prev, bt.Scope, f)
+		}
+		files[f] = bt.Scope
+	}
+	return nil
+}
+
+// Launch creates the task and starts its first run (SPEC Create + Start).
+func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.Holder) (*store.Task, error) {
+	if err := validate(&sp); err != nil {
+		return nil, err
+	}
+	if returnTo != nil && (returnTo.Kind != "device" || !store.ValidID(returnTo.ID)) {
+		return nil, bad("return_to must be a device holder")
+	}
+	defer m.lock(sp.TaskID)()
+	if _, err := m.st.GetTask(ctx, sp.TaskID); err == nil {
+		return nil, &Error{409, "conflict", "task " + sp.TaskID + " exists"}
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	sess := sp.SessionID
+	if sess == "" {
+		sess = "s_" + sp.TaskID
+	}
+	t := &store.Task{TaskID: sp.TaskID, Spec: sp, ReturnTo: returnTo, State: "pending", SessionID: sess}
+	if err := m.st.PutTask(ctx, t); err != nil {
+		return nil, err
+	}
+	if err := m.start(ctx, t, nil); err != nil {
+		t.State = "failed"
+		_ = m.st.PutTask(context.Background(), t)
+		m.emit(t, spec.Event{Type: "failed", Summary: "sandbox did not start", Error: &spec.EventError{Code: "start_failed", Message: err.Error()}})
+		return nil, err
+	}
+	return t, nil
+}
+
+// start prepares a run (workspace, session, tokens, gateway) and starts the sandbox. Caller holds the task lock.
+func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot) (err error) {
+	sp := &t.Spec
+	t.Run++
+	r := &run{id: fmt.Sprintf("%s-r%d", t.TaskID, t.Run)}
+	r.dir = filepath.Join(m.cfg.TaskDir, r.id)
+	r.secrets = filepath.Join(m.cfg.SecretsRoot, r.id)
+	ws, home, sock := filepath.Join(r.dir, "workspace"), filepath.Join(r.dir, "home"), filepath.Join(r.dir, "gw")
+	defer func() {
+		if err != nil {
+			// A sandbox that was created but not registered would otherwise keep running unreachable.
+			if r.h != nil {
+				_ = r.h.Stop(context.Background(), 0)
+			}
+			m.teardown(r, true)
+		}
+	}()
+	for _, d := range []string{home, sock, filepath.Join(home, ".cloister"), filepath.Join(home, "sessions")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(r.secrets, 0o750); err != nil {
+		return err
+	}
+	user := sp.OrgUserID
+	if snap == nil {
+		if _, err := workspace.Materialize(ctx, m.sync, user, sp.WorkspaceID, sp.WorkspaceSource.Revision, ws); err != nil {
+			return fmt.Errorf("materialize workspace: %w", err)
+		}
+		t.BaseRev = sp.WorkspaceSource.Revision
+	} else {
+		if _, err := workspace.Materialize(ctx, m.sync, user, sp.WorkspaceID, snap.Revision, ws); err != nil {
+			return fmt.Errorf("materialize snapshot: %w", err)
+		}
+		if err := workspace.RestoreSessions(ctx, m.sync, user, snap.SessionFiles, home); err != nil {
+			return fmt.Errorf("restore sessions: %w", err)
+		}
+		t.BaseRev, t.SessionID = snap.Revision, snap.SessionID
+	}
+	taskFile, _ := json.MarshalIndent(map[string]any{
+		"task_id": t.TaskID, "ticket_id": sp.TicketID, "session_id": t.SessionID, "prompt": sp.Prompt, "attachments": sp.Attachments,
+		"profile": sp.Profile, "dsh_version": sp.DshVersion, "resumed": snap != nil, "data_class": sp.DataClass,
+	}, "", "  ")
+	if err := os.WriteFile(filepath.Join(home, ".cloister", "task.json"), taskFile, 0o644); err != nil {
+		return err
+	}
+	// The sandbox user owns its workspace and home; token files stay root-owned, group-readable.
+	if err := chownTree(r.dir, int(m.cfg.UID), int(m.cfg.GID)); err != nil {
+		return err
+	}
+	if err := os.Chown(r.secrets, 0, int(m.cfg.GID)); err != nil {
+		return err
+	}
+	rctx, cancel := context.WithCancel(context.Background())
+	r.cancel = cancel
+	if err := m.writeTokens(rctx, t, r); err != nil {
+		return err
+	}
+	go m.renewLease(rctx, t.TaskID)
+	if r.gw, err = gateway.Start(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams); err != nil {
+		return fmt.Errorf("gateway: %w", err)
+	}
+	env := []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + executor.HomeMount, "LANG=C.UTF-8", "TZ=Asia/Shanghai",
+		"CLOISTER_TASK_ID=" + t.TaskID, "CLOISTER_SESSION_ID=" + t.SessionID,
+		"CLOISTER_TASK_FILE=" + executor.HomeMount + "/.cloister/task.json",
+		"CLOISTER_SECRETS_DIR=" + executor.SecretsMount, "CLOISTER_GATEWAY_SOCKET=" + executor.SocketMount + "/api.sock",
+		"DSH_PROFILE=" + sp.Profile, "DSH_VERSION=" + sp.DshVersion,
+	}
+	r.h, err = m.ex.Run(ctx, executor.RunSpec{
+		ID: r.id, Args: m.cfg.Args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock,
+		Resources: executor.Tiers[sp.Executor.Tier], UID: m.cfg.UID, GID: m.cfg.GID,
+	})
+	if err != nil {
+		return err
+	}
+	t.State, t.SnapshotID = "running", ""
+	if err := m.st.PutTask(ctx, t); err != nil {
+		return err
+	}
+	m.setRun(t.TaskID, r)
+	if snap == nil {
+		m.emit(t, spec.Event{Type: "started", Summary: fmt.Sprintf("sandbox started on revision %d (%s)", t.BaseRev, sp.Executor.Tier)})
+	} else {
+		m.emit(t, spec.Event{Type: "resumed", Summary: fmt.Sprintf("resumed from snapshot %s", snap.SnapshotID), SnapshotID: snap.SnapshotID})
+	}
+	if s := sp.Limits.WallClockS; s > 0 {
+		r.wallTimer = time.AfterFunc(time.Duration(s)*time.Second, func() {
+			m.endRun(t.TaskID, r, "failed", &spec.EventError{Code: "wall_clock", Message: fmt.Sprintf("ran longer than %d s", s)})
+		})
+	}
+	go m.pump(t.TaskID, r)
+	return nil
+}
+
+func chownTree(root string, uid, gid int) error {
+	return filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	})
+}
+
+// writeTokens issues the gateway token and each business token into the run's secrets directory and keeps
+// rewriting them before they expire, until the run ends.
+func (m *Manager) writeTokens(ctx context.Context, t *store.Task, r *run) error {
+	sp := t.Spec
+	type item struct {
+		scope, file string
+		ttl         time.Duration
+	}
+	ttl := tokens.MaxTTL
+	if s := sp.Limits.WallClockS; s > 0 && time.Duration(s)*time.Second < ttl {
+		ttl = time.Duration(s) * time.Second
+	}
+	items := []item{{"gateway", "gateway.token", ttl}}
+	for _, bt := range sp.Tokens.BusinessTokens {
+		items = append(items, item{bt.Scope, tokens.FileName(bt.Scope), time.Duration(bt.TTLs) * time.Second})
+	}
+	// write issues and stores a token and returns when to replace it: at 80% of the lifetime actually
+	// encoded in the token (exp is whole seconds), so a reader never finds an expired token in the file.
+	write := func(it item) (time.Duration, error) {
+		now := time.Now()
+		tok, exp := m.iss.Issue(tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID, Scope: it.scope}, it.ttl)
+		next := time.Unix(exp.Unix(), 0).Sub(now) * 8 / 10
+		if next < 100*time.Millisecond {
+			next = 100 * time.Millisecond
+		}
+		if err := tokens.WriteFile(r.secrets, it.file, tok+"\n"); err != nil {
+			return time.Second, err
+		}
+		full := filepath.Join(r.secrets, it.file)
+		_ = os.Chown(filepath.Dir(full), 0, int(m.cfg.GID))
+		return next, os.Chown(full, 0, int(m.cfg.GID))
+	}
+	for _, it := range items {
+		next, err := write(it)
+		if err != nil {
+			return err
+		}
+		go func(it item, next time.Duration) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(next):
+					var err error
+					if next, err = write(it); err != nil {
+						log.Printf("task %s: refresh %s: %v", t.TaskID, it.scope, err)
+					}
+				}
+			}
+		}(it, next)
+	}
+	return nil
+}
+
+// renewLease keeps the task's workspace lease alive while it runs.
+func (m *Manager) renewLease(ctx context.Context, taskID string) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(m.cfg.LeaseRenew):
+			t, err := m.st.GetTask(ctx, taskID)
+			if err != nil {
+				continue
+			}
+			if _, err := m.sync.Renew(ctx, t.Spec.OrgUserID, "workspace:"+t.Spec.WorkspaceID, t.Spec.LeaseToken); err != nil {
+				log.Printf("task %s: lease renew: %v", taskID, err)
+			}
+		}
+	}
+}
+
+// pump turns the sandbox's stdout into Events: one JSON object per line with a type event.schema.json allows.
+// Anything else is the process's own log output and is ignored.
+func (m *Manager) pump(taskID string, r *run) {
+	for line := range r.h.Lines() {
+		var e spec.Event
+		if json.Unmarshal([]byte(line), &e) != nil || !spec.EventTypes[e.Type] {
+			continue
+		}
+		switch e.Type {
+		case "started", "paused", "resumed", "finished", "failed", "dropped":
+			// Lifecycle events come from the orchestrator, not from inside the sandbox.
+			continue
+		}
+		t, err := m.st.GetTask(context.Background(), taskID)
+		if err != nil {
+			continue
+		}
+		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Error: e.Error})
+	}
+	<-r.h.Exited()
+	if code := r.h.ExitCode(); code == 0 {
+		m.endRun(taskID, r, "finished", nil)
+	} else {
+		m.endRun(taskID, r, "failed", &spec.EventError{Code: "exit", Message: fmt.Sprintf("sandbox exited with status %d", code)})
+	}
+}
+
+func (m *Manager) emit(t *store.Task, e spec.Event) {
+	e.TaskID, e.TicketID, e.TS = t.TaskID, t.Spec.TicketID, spec.Now()
+	if e.Summary == "" {
+		e.Summary = e.Type
+	}
+	if err := m.st.AppendEvent(context.Background(), &e); err != nil {
+		log.Printf("task %s: store event: %v", t.TaskID, err)
+		return
+	}
+	t.LastSeq = e.Seq
+	if m.OnEvent != nil {
+		m.OnEvent(e, t)
+	}
+}
+
+// endRun finishes a run that ended on its own (exit or wall clock): write back, then finished/failed.
+func (m *Manager) endRun(taskID string, r *run, state string, why *spec.EventError) {
+	defer m.lock(taskID)()
+	if m.getRun(taskID) != r || r.stopping {
+		return // paused or cancelled meanwhile; that path finishes the run
+	}
+	r.stopping = true
+	t, err := m.st.GetTask(context.Background(), taskID)
+	if err != nil {
+		return
+	}
+	_ = r.h.Stop(context.Background(), m.cfg.StopGrace)
+	if _, err := m.finish(context.Background(), t, r, state, why); err != nil {
+		log.Printf("task %s: %v", taskID, err)
+	}
+}
+
+// finish writes the run's workspace and session back to sync as a snapshot, hands the lease back,
+// tears the run down and records the end state. The sandbox must already be stopped.
+func (m *Manager) finish(ctx context.Context, t *store.Task, r *run, state string, why *spec.EventError) (*spec.Snapshot, error) {
+	sp := t.Spec
+	user := sp.OrgUserID
+	ws, home := filepath.Join(r.dir, "workspace"), filepath.Join(r.dir, "home")
+	snap, err := func() (*spec.Snapshot, error) {
+		rev, err := workspace.Commit(ctx, m.sync, user, sp.WorkspaceID, sp.LeaseToken, t.BaseRev, ws)
+		if err != nil {
+			return nil, fmt.Errorf("write back workspace: %w", err)
+		}
+		files, err := workspace.SaveSessions(ctx, m.sync, user, sp.WorkspaceID, sp.LeaseToken, home)
+		if err != nil {
+			return nil, fmt.Errorf("write back session: %w", err)
+		}
+		sn := &spec.Snapshot{
+			SnapshotID: newID("snap"), TaskID: t.TaskID, WorkspaceID: sp.WorkspaceID, Revision: rev.Revision, SessionID: t.SessionID,
+			CreatedAt: spec.Now(), SessionFiles: files,
+			ProfileLock: spec.ProfileLock{Profile: sp.Profile, DshVersion: sp.DshVersion, Bundles: m.cfg.Bundles},
+			Metadata:    spec.SnapMeta{LastEventSeq: t.LastSeq},
+		}
+		if sn.ProfileLock.Bundles == nil {
+			sn.ProfileLock.Bundles = []spec.PackagePin{}
+		}
+		return sn, m.st.PutSnapshot(ctx, sn, user)
+	}()
+	if err != nil {
+		// Keep the run directory: the work is still on disk and can be recovered by hand.
+		m.teardown(r, false)
+		m.setRun(t.TaskID, nil)
+		t.State = "failed"
+		_ = m.st.PutTask(ctx, t)
+		m.emit(t, spec.Event{Type: "failed", Summary: "could not write the workspace back", Error: &spec.EventError{Code: "writeback", Message: err.Error()}})
+		return nil, err
+	}
+	m.handBack(ctx, t)
+	m.teardown(r, true)
+	m.setRun(t.TaskID, nil)
+	t.State, t.SnapshotID = state, snap.SnapshotID
+	if err := m.st.PutTask(ctx, t); err != nil {
+		return nil, err
+	}
+	switch state {
+	case "paused":
+		m.emit(t, spec.Event{Type: "paused", Summary: fmt.Sprintf("paused; workspace revision %d and session saved", snap.Revision), SnapshotID: snap.SnapshotID})
+	case "finished":
+		m.emit(t, spec.Event{Type: "finished", Summary: fmt.Sprintf("finished; workspace revision %d", snap.Revision), SnapshotID: snap.SnapshotID})
+	default:
+		m.emit(t, spec.Event{Type: "failed", Summary: why.Message, SnapshotID: snap.SnapshotID, Error: why})
+	}
+	return snap, nil
+}
+
+// handBack transfers the workspace lease to the dispatching device (if any).
+func (m *Manager) handBack(ctx context.Context, t *store.Task) {
+	if t.ReturnTo == nil {
+		return
+	}
+	if _, err := m.sync.Transfer(ctx, t.Spec.OrgUserID, "workspace:"+t.Spec.WorkspaceID, t.Spec.LeaseToken, map[string]string{"kind": t.ReturnTo.Kind, "id": t.ReturnTo.ID}); err != nil {
+		log.Printf("task %s: hand lease back to %s: %v", t.TaskID, t.ReturnTo.ID, err)
+	}
+}
+
+func (m *Manager) teardown(r *run, removeDir bool) {
+	if r.wallTimer != nil {
+		r.wallTimer.Stop()
+	}
+	if r.cancel != nil {
+		r.cancel()
+	}
+	if r.gw != nil {
+		_ = r.gw.Close()
+	}
+	// Tokens go first and always; they must not outlive the run.
+	_ = os.RemoveAll(r.secrets)
+	if removeDir {
+		_ = os.RemoveAll(r.dir)
+	}
+}
+
+func (m *Manager) runningRun(t *store.Task) (*run, error) {
+	r := m.getRun(t.TaskID)
+	if r == nil || t.State != "running" || r.stopping {
+		return nil, &Error{409, "invalid_state", fmt.Sprintf("task %s is %s", t.TaskID, t.State)}
+	}
+	return r, nil
+}
+
+// Pause stops the sandbox and writes a snapshot (SPEC Pause → snapshot_id); the lease goes back to the device.
+func (m *Manager) Pause(ctx context.Context, taskID string) (*spec.Snapshot, error) {
+	defer m.lock(taskID)()
+	t, err := m.task(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	r, err := m.runningRun(t)
+	if err != nil {
+		return nil, err
+	}
+	r.stopping = true
+	// Stopping must not depend on the caller's request staying open.
+	if err := r.h.Stop(context.Background(), m.cfg.StopGrace); err != nil {
+		r.stopping = false
+		return nil, err
+	}
+	return m.finish(context.Background(), t, r, "paused", nil)
+}
+
+// Resume starts a new sandbox from a snapshot with the same session (SPEC Resume(snapshot_id)).
+// The device hands the workspace lease to the task again and passes the new token.
+func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken string) (*store.Task, error) {
+	defer m.lock(taskID)()
+	t, err := m.task(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if t.State != "paused" && t.State != "failed" && t.State != "finished" {
+		return nil, &Error{409, "invalid_state", fmt.Sprintf("task %s is %s", taskID, t.State)}
+	}
+	if snapshotID == "" {
+		snapshotID = t.SnapshotID
+	}
+	if leaseToken == "" {
+		return nil, bad("lease_token is required: hand the workspace lease to the task first")
+	}
+	snap, _, err := m.st.GetSnapshot(ctx, snapshotID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && snap.TaskID != taskID) {
+		return nil, &Error{404, "not_found", "snapshot not found for this task"}
+	} else if err != nil {
+		return nil, err
+	}
+	// Write-back commits on top of the snapshot's revision, so the workspace must not have moved on.
+	if head, err := m.sync.Latest(ctx, t.Spec.OrgUserID, t.Spec.WorkspaceID); err != nil {
+		return nil, err
+	} else if head != snap.Revision {
+		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, snapshot %s is revision %d; launch a new task from the current revision", head, snap.SnapshotID, snap.Revision)}
+	}
+	t.Spec.LeaseToken = leaseToken
+	if err := m.start(ctx, t, snap); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// Cancel stops the sandbox without writing back; the lease goes back to the device.
+func (m *Manager) Cancel(ctx context.Context, taskID string) (*store.Task, error) {
+	defer m.lock(taskID)()
+	t, err := m.task(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if r := m.getRun(taskID); r != nil && !r.stopping {
+		r.stopping = true
+		_ = r.h.Stop(context.Background(), m.cfg.StopGrace)
+		m.teardown(r, true)
+		m.setRun(taskID, nil)
+		m.handBack(ctx, t)
+	} else if t.State != "paused" {
+		return nil, &Error{409, "invalid_state", fmt.Sprintf("task %s is %s", taskID, t.State)}
+	}
+	t.State = "cancelled"
+	if err := m.st.PutTask(ctx, t); err != nil {
+		return nil, err
+	}
+	m.emit(t, spec.Event{Type: "dropped", Summary: "cancelled"})
+	return t, nil
+}
+
+// Send writes one JSON line to the sandbox's stdin (approvals and answers for the runner).
+func (m *Manager) Send(ctx context.Context, taskID string, msg json.RawMessage) error {
+	t, err := m.task(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	r, err := m.runningRun(t)
+	if err != nil {
+		return err
+	}
+	return r.h.Send([]byte(strings.ReplaceAll(string(msg), "\n", " ")))
+}
+
+func (m *Manager) task(ctx context.Context, id string) (*store.Task, error) {
+	t, err := m.st.GetTask(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, &Error{404, "not_found", "task not found"}
+	}
+	return t, err
+}
+
+func (m *Manager) Task(ctx context.Context, id string) (*store.Task, error) { return m.task(ctx, id) }
+
+// Recover cleans up after a previous process: sandboxes are removed and their tasks marked failed.
+func (m *Manager) Recover(ctx context.Context) error {
+	if err := m.ex.Cleanup(ctx); err != nil {
+		return err
+	}
+	ids, err := m.st.FailRunning(ctx)
+	for _, id := range ids {
+		if t, err := m.st.GetTask(ctx, id); err == nil {
+			m.emit(t, spec.Event{Type: "failed", Summary: "orchestrator restarted while the task ran", Error: &spec.EventError{Code: "orchestrator_restart", Message: "the sandbox was lost; resume from the last snapshot"}})
+		}
+	}
+	_ = os.RemoveAll(m.cfg.SecretsRoot)
+	return err
+}

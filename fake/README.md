@@ -33,7 +33,7 @@ npm run fake:smoke   # 跑一遍 C1/C3/C4/C8 的切片与 Gatehouse 两个端点
 | GET | `/_fake/state` | 用户、设备、策略版本、任务、租约总览 |
 | POST | `/_fake/devices/{device_id}/approve\|reject\|revoke` | 模拟管理员审批；revoke 会推 `wipe` |
 | PUT | `/_fake/policy` | 正文是 `rules` 的顶层段落（浅合并），策略版本 +1 并推 `policy.updated` |
-| POST | `/_fake/gateway-tokens` | `{org_user_id, data_class?, ttl_s?, instance_id?, workspace_id?}` → `{token}`，给 Gatehouse 测 resolve；`request_meta.model = "forbidden-model"` 会得到 403 |
+| POST | `/_fake/gateway-tokens` | `{org_user_id, data_class?, ttl_s?, instance_id?, workspace_id?, department?}` → `{token}`，给 Gatehouse 测 resolve；给了 `department` 时 resolve 按它返回部门（默认 `default`）；`request_meta.model = "forbidden-model"` 会得到 403 |
 | POST | `/_fake/business-tokens` | `{org_user_id, scope, ttl_s?}` → `{token}`，给 `org-tools` 测 `/v1/deliveries`、`/v1/tasks` |
 | POST | `/_fake/tasks/{task_id}/emit` | 注入一条 Event（`type`、`summary` 等，seq/ts 自动补）；`finished`/`failed`/`dropped` 会结束任务并归还租约 |
 | POST | `/_fake/triggers` | `{org_user_id, ...Trigger}`，模拟企微等 Source 来消息 |

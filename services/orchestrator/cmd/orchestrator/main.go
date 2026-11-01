@@ -1,0 +1,105 @@
+// Command orchestrator runs Cloister cloud sandboxes (SPEC 3.4) on containerd.
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/api"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/ctrexec"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/gateway"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/orch"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/store"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/syncclient"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/tokens"
+)
+
+func env(name, dflt string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return dflt
+}
+
+func need(name string) string {
+	v := os.Getenv(name)
+	if v == "" {
+		log.Fatalf("missing required environment variable %s", name)
+	}
+	return v
+}
+
+func mustURL(name string) *url.URL {
+	u, err := url.Parse(need(name))
+	if err != nil || u.Scheme == "" {
+		log.Fatalf("%s must be an absolute URL", name)
+	}
+	return u
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Open(ctx, need("DATABASE_URL"))
+	if err != nil {
+		log.Fatalf("database: %v", err)
+	}
+	if err := st.Migrate(ctx, env("ORCHESTRATOR_MIGRATIONS", "migrations")); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+	keyPEM := os.Getenv("CLOISTER_BIZ_SIGNING_KEY")
+	if f := os.Getenv("CLOISTER_BIZ_SIGNING_KEY_FILE"); f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			log.Fatal(err)
+		}
+		keyPEM = string(b)
+	}
+	if keyPEM == "" {
+		log.Fatal("missing CLOISTER_BIZ_SIGNING_KEY or CLOISTER_BIZ_SIGNING_KEY_FILE")
+	}
+	iss, err := tokens.LoadIssuer(keyPEM)
+	if err != nil {
+		log.Fatalf("business token key: %v", err)
+	}
+	ex, err := ctrexec.New(env("CONTAINERD_ADDRESS", "/run/containerd/containerd.sock"), env("CONTAINERD_NAMESPACE", "cloister"), need("SANDBOX_ROOTFS"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	uid, _ := strconv.Atoi(env("SANDBOX_UID", "1000"))
+	gid, _ := strconv.Atoi(env("SANDBOX_GID", "1000"))
+	serviceToken := need("CLOISTER_SERVICE_TOKEN")
+	m := orch.New(orch.Config{
+		TaskDir:     env("CLOISTER_TASK_DIR", "/var/lib/cloister/tasks"),
+		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
+		Args:        strings.Fields(env("SANDBOX_CMD", "/usr/local/bin/node /opt/cloister/runner.js")),
+		UID:         uint32(uid), GID: uint32(gid),
+		Upstreams: gateway.Upstreams{"gatehouse": mustURL("GATEHOUSE_URL"), "cloister": mustURL("CLOISTER_API_URL")},
+	}, st, &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken}, ex, iss)
+	if err := m.Recover(ctx); err != nil {
+		log.Fatalf("recover: %v", err)
+	}
+	a := &api.API{M: m, St: st, ServiceToken: serviceToken}
+	addr := env("HOST", "0.0.0.0") + ":" + env("PORT", "8082")
+	srv := &http.Server{Addr: addr, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	log.Printf("cloister orchestrator listening on %s", addr)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
