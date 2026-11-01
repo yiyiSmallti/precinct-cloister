@@ -19,11 +19,11 @@ Precinct 系列 · 组织云平台：接入层、bot 宿主、云沙盒编排、
 
 版本化 HTTP API 与事件流。TaskSpec、事件、策略等契约以 schema 在本仓库发布并版本化。
 
-Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehouse 插件）不在本仓库，由 [Dovetail](https://github.com/yiyiSmallti/dovetail) 实现。
+Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehouse 插件）不在本仓库，由 [Dovetail](https://github.com/yiyiSmallti/precinct-dovetail) 实现。
 
 ## 与系列其它项目的关系
 
-只通过插件和线协议关联，不共享代码库。总览与架构文档见 [Charter](https://github.com/yiyiSmallti/charter)。
+只通过插件和线协议关联，不共享代码库。总览与架构文档见 [Charter](https://github.com/yiyiSmallti/precinct-charter)。
 
 ## 状态
 
