@@ -1,0 +1,16 @@
+{
+  "name": "@precinct/cloister-e2e",
+  "version": "0.1.0",
+  "description": "End-to-end scenarios (PRD 7) against real Cloister services, a fake WeCom, and Postgres",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "c1": "node c1.ts",
+    "fake-wecom": "node fake-wecom.ts"
+  },
+  "dependencies": {
+    "@precinct/cloister-contracts": "1.0.0",
+    "@precinct/cloister-access": "0.1.0",
+    "pg": "8.23.1"
+  }
+}

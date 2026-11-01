@@ -1,0 +1,48 @@
+// Policy layers and the snapshot delivered to devices.
+// C1 serves the edition layer only; the three-level merge (edition → department → user, lower levels
+// may only tighten) arrives with services/org (PRD 3.5, milestone M5) and will plug in at snapshot().
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { V1_DIR } from '@precinct/cloister-contracts'
+import type { Db } from './db.ts'
+
+export interface Layer { level: string; target: string; version: number; rules: any; updated_at: string; updated_by: string }
+
+export async function ensureEdition(db: Db, file?: string) {
+  const has = await db.query("SELECT 1 FROM policy_layers WHERE level = 'edition'")
+  if (has.rowCount) return
+  const rules = file
+    ? JSON.parse(readFileSync(file, 'utf8'))
+    : JSON.parse(readFileSync(join(V1_DIR, 'examples/valid/policy.snapshot.json'), 'utf8')).rules
+  const v = (await db.query("SELECT nextval('policy_version_seq') AS v")).rows[0].v
+  await db.query("INSERT INTO policy_layers(level, target, version, rules, updated_by) VALUES ('edition', 'default', $1, $2, 'bootstrap') ON CONFLICT DO NOTHING", [v, rules])
+}
+
+export async function layers(db: Db): Promise<Layer[]> {
+  const r = await db.query('SELECT level, target, version, rules, updated_at, updated_by FROM policy_layers ORDER BY level, target')
+  return r.rows.map(x => ({ ...x, version: Number(x.version), updated_at: new Date(x.updated_at).toISOString() }))
+}
+
+export async function currentVersion(db: Db): Promise<number> {
+  const r = await db.query('SELECT max(version) AS v FROM policy_layers')
+  return Number(r.rows[0].v ?? 1)
+}
+
+export async function snapshot(db: Db, orgId: string, user: { org_user_id: string; department: string }) {
+  const edition = (await layers(db)).find(l => l.level === 'edition')!
+  const version = await currentVersion(db)
+  return {
+    policy_version: version, org_id: orgId, org_user_id: user.org_user_id, ...(user.department ? { department: user.department } : {}),
+    issued_at: new Date().toISOString(),
+    layers: [{ level: 'edition', target: edition.target, version: edition.version }],
+    rules: edition.rules
+  }
+}
+
+/** Replaces one layer's rules and bumps the org policy version. Returns the new version. */
+export async function putLayer(db: Db, level: string, target: string, rules: any, by: string): Promise<number> {
+  const v = Number((await db.query("SELECT nextval('policy_version_seq') AS v")).rows[0].v)
+  await db.query(`INSERT INTO policy_layers(level, target, version, rules, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, now())
+    ON CONFLICT (level, target) DO UPDATE SET version = EXCLUDED.version, rules = EXCLUDED.rules, updated_by = EXCLUDED.updated_by, updated_at = now()`, [level, target, v, rules, by])
+  return v
+}

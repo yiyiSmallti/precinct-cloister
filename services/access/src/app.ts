@@ -1,0 +1,258 @@
+// Access layer HTTP API (contracts/v1/api.md: 接入, 控制台).
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
+import { loadContracts } from '@precinct/cloister-contracts'
+import { audit } from './audit.ts'
+import type { Config } from './config.ts'
+import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
+import { type Db, tx } from './db.ts'
+import type { EventHub } from './events.ts'
+import { currentVersion, layers, putLayer, snapshot } from './policy.ts'
+import { Wecom, WecomError } from './wecom.ts'
+
+const ORG_TOKEN_TTL_S = 15 * 60
+const OAUTH_STATE_TTL_S = 10 * 60
+const DEFAULT_GRACE_DAYS = 7
+
+export class HttpError extends Error {
+  status: number; code: string; extra: Record<string, unknown>
+  constructor(status: number, code: string, message: string, extra: Record<string, unknown> = {}) { super(message); this.status = status; this.code = code; this.extra = extra }
+}
+
+export interface AppDeps { cfg: Config; db: Db; events: EventHub; wecom?: Wecom }
+
+export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppDeps) {
+  const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 1 << 20 })
+  const contracts = loadContracts()
+  const signer = new TokenSigner(cfg.signingKeyPem)
+
+  const body = <T = any>(req: FastifyRequest, ref: string): T => {
+    const r = contracts.validate(ref, req.body ?? {})
+    if (!r.ok) throw new HttpError(400, 'invalid_request', `${ref}: ${r.errors.join('; ')}`)
+    return req.body as T
+  }
+
+  app.setErrorHandler((err: any, _req, reply) => {
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code, message: err.message, ...err.extra })
+    if (err.validation || err.statusCode === 400 || err.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') return reply.code(400).send({ error: 'invalid_request', message: err.message })
+    if (err instanceof WecomError) return reply.code(401).send({ error: 'unauthorized', message: `WeCom login failed: ${err.message}` })
+    app.log.error(err)
+    return reply.code(500).send({ error: 'internal', message: 'internal error' })
+  })
+  app.setNotFoundHandler((req, reply) => reply.code(404).send({ error: 'not_found', message: `no route ${req.method} ${req.url.split('?')[0]}` }))
+
+  // ---------- helpers ----------
+  const bearer = (req: FastifyRequest) => (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+
+  async function orgAuth(req: FastifyRequest) {
+    const claims = signer.verify(bearer(req))
+    if (!claims || claims.org_id !== cfg.orgId) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired org_token')
+    const r = await db.query('SELECT d.state, u.org_user_id, u.department, u.display_name FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [claims.device_id])
+    const row = r.rows[0]
+    if (!row) throw new HttpError(401, 'unauthorized', 'unknown device')
+    if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+    return { claims, user: row.org_user_id as string, department: row.department as string, device: claims.device_id }
+  }
+
+  function adminAuth(req: FastifyRequest) {
+    const t = bearer(req)
+    const a = Buffer.from(t), b = Buffer.from(cfg.adminToken)
+    if (!t || a.length !== b.length || !timingSafeEqual(a, b)) throw new HttpError(401, 'unauthorized', 'admin token required')
+    return 'admin'
+  }
+
+  const deviceView = (d: any) => ({
+    device_id: d.device_id, org_user_id: d.org_user_id, name: d.name, platform: d.platform, state: d.state,
+    registered_at: new Date(d.registered_at).toISOString(), ...(d.approved_at ? { approved_at: new Date(d.approved_at).toISOString() } : {})
+  })
+
+  async function workspaceKey(orgUserId: string, graceDays: number) {
+    const r = await db.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])
+    let row = r.rows[0]
+    if (!row) {
+      const enc = seal(cfg.kek, randomBytes(32))
+      await db.query('INSERT INTO workspace_keys(org_user_id, key_version, key_enc) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING', [orgUserId, enc])
+      row = (await db.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])).rows[0]
+    }
+    return { key_version: row.key_version, alg: 'AES-256-GCM', key_b64: unseal(cfg.kek, row.key_enc).toString('base64'), not_after: new Date(Date.now() + graceDays * 86400e3).toISOString() }
+  }
+
+  /** Issues a new refresh token (and, once approved, an org_token and keys) for a device. */
+  async function grant(deviceId: string) {
+    const r = await db.query('SELECT d.*, u.display_name, u.department FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [deviceId])
+    const d = r.rows[0]
+    const refresh = secret('rt')
+    await db.query('INSERT INTO refresh_tokens(token_hash, device_id) VALUES ($1, $2)', [sha256(refresh), deviceId])
+    const out: Record<string, unknown> = {
+      org_id: cfg.orgId, org_user_id: d.org_user_id, display_name: d.display_name, ...(d.department ? { department: d.department } : {}),
+      device_id: deviceId, device_state: d.state === 'approved' ? 'approved' : 'pending', refresh_token: refresh
+    }
+    if (d.state === 'approved') {
+      const version = await currentVersion(db)
+      const snap = await snapshot(db, cfg.orgId, { org_user_id: d.org_user_id, department: d.department })
+      const grace = snap.rules?.workspaces?.local_org_workspace?.offline_grace_days ?? DEFAULT_GRACE_DAYS
+      const now = Math.floor(Date.now() / 1000)
+      out.org_token = signer.sign({ iss: 'cloister', sub: d.org_user_id, org_id: cfg.orgId, device_id: deviceId, policy_version: version, iat: now, exp: now + ORG_TOKEN_TTL_S, jti: id('jti') })
+      out.expires_at = new Date((now + ORG_TOKEN_TTL_S) * 1000).toISOString()
+      out.policy_version = version
+      out.workspace_keys = [await workspaceKey(d.org_user_id, grace)]
+    }
+    return out
+  }
+
+  // ---------- health ----------
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+
+  // ---------- WeCom round trip ----------
+  app.get('/v1/access/wecom/authorize', async (req, reply) => {
+    const q = req.query as Record<string, string>
+    const redirect = q.redirect_uri
+    if (!redirect || !cfg.clientRedirectAllow.test(redirect)) throw new HttpError(400, 'invalid_request', 'redirect_uri must be a loopback or alcove:// address')
+    const mode = q.mode === 'web' ? 'web' : 'qr'
+    const state = randomBytes(16).toString('hex')
+    await db.query("DELETE FROM oauth_states WHERE created_at < now() - make_interval(secs => $1)", [OAUTH_STATE_TTL_S])
+    await db.query('INSERT INTO oauth_states(state, client_redirect, client_state) VALUES ($1, $2, $3)', [state, redirect, q.state ?? ''])
+    const callback = new URL('/v1/access/wecom/callback', cfg.publicUrl).toString()
+    return reply.redirect(wecom.authorizeUrl(mode, callback, state), 302)
+  })
+
+  // WeCom redirects here (the app's trusted domain); we forward the code to the client's loopback/alcove:// address.
+  app.get('/v1/access/wecom/callback', async (req, reply) => {
+    const q = req.query as Record<string, string>
+    const r = await db.query('DELETE FROM oauth_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING client_redirect, client_state', [q.state ?? '', OAUTH_STATE_TTL_S])
+    const row = r.rows[0]
+    if (!row || !q.code) throw new HttpError(400, 'invalid_request', 'unknown or expired state, or missing code')
+    const to = new URL(row.client_redirect)
+    to.searchParams.set('code', q.code)
+    to.searchParams.set('state', row.client_state)
+    return reply.redirect(to.toString(), 302)
+  })
+
+  // ---------- join / refresh / leave ----------
+  app.post('/v1/access/join', async req => {
+    const b = body(req, 'api#/$defs/join_request')
+    const member = await wecom.memberFromCode(b.code)
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: member.userid, department: member.department })
+    const needApproval = snap.rules?.devices?.require_admin_approval !== false
+    const maxDevices = snap.rules?.devices?.max_devices_per_user
+    const deviceId = id('dev')
+    await tx(db, async c => {
+      await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
+        ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
+      await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
+      if (typeof maxDevices === 'number') {
+        const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
+        if (n >= maxDevices) {
+          await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${maxDevices}` })
+          throw new HttpError(403, 'forbidden', `device limit reached (${maxDevices})`)
+        }
+      }
+      await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
+        needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : 'policy'])
+      await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`, reason: needApproval ? 'pending admin approval' : 'auto-approved by policy' })
+    })
+    return grant(deviceId)
+  })
+
+  app.post('/v1/access/refresh', async req => {
+    const b = body(req, 'api#/$defs/refresh_request')
+    const r = await db.query('SELECT rt.device_id, rt.used_at, d.state FROM refresh_tokens rt JOIN devices d USING (device_id) WHERE rt.token_hash = $1', [sha256(b.refresh_token)])
+    const row = r.rows[0]
+    if (!row) throw new HttpError(401, 'unauthorized', 'unknown refresh_token')
+    if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+    if (row.state === 'pending') throw new HttpError(403, 'device_pending', 'waiting for admin approval')
+    // Single use: only the first concurrent refresh with this token wins.
+    const used = await db.query('UPDATE refresh_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL', [sha256(b.refresh_token)])
+    if (!used.rowCount) throw new HttpError(401, 'unauthorized', 'refresh_token already used')
+    return grant(row.device_id)
+  })
+
+  app.post('/v1/access/leave', async (req, reply) => {
+    const a = await orgAuth(req)
+    await db.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE device_id = $1", [a.device, a.user])
+    await audit(db, { origin: 'access', actor: a.user, action: 'org.leave', resource: `device:${a.device}` })
+    events.close(a.device)
+    return reply.code(204).send()
+  })
+
+  app.get('/v1/access/devices/self', async req => {
+    const a = await orgAuth(req)
+    return deviceView((await db.query('SELECT * FROM devices WHERE device_id = $1', [a.device])).rows[0])
+  })
+
+  app.get('/v1/access/policy', async (req, reply) => {
+    const a = await orgAuth(req)
+    const version = await currentVersion(db)
+    reply.header('etag', `"${version}"`)
+    if (req.headers['if-none-match'] === `"${version}"`) return reply.code(304).send()
+    return snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
+  })
+
+  app.get('/v1/access/stream', async (req, reply) => {
+    const a = await orgAuth(req)
+    reply.hijack()
+    await events.attach(a.device, reply.raw, Number(req.headers['last-event-id'] ?? 0) || 0)
+  })
+
+  // ---------- console (admin) ----------
+  app.get('/v1/admin/devices', async req => {
+    adminAuth(req)
+    const q = req.query as Record<string, string>
+    const r = q.state
+      ? await db.query('SELECT * FROM devices WHERE state = $1 ORDER BY registered_at', [q.state])
+      : await db.query('SELECT * FROM devices ORDER BY registered_at')
+    return r.rows.map(deviceView)
+  })
+
+  app.post('/v1/admin/devices/:id/:action', async req => {
+    const admin = adminAuth(req)
+    const { id: deviceId, action } = req.params as { id: string; action: string }
+    const next = ({ approve: 'approved', reject: 'rejected', revoke: 'revoked' } as Record<string, string>)[action]
+    if (!next) throw new HttpError(400, 'invalid_request', 'action must be approve, reject or revoke')
+    const r = await db.query(`UPDATE devices SET state = $2, decided_by = $3, approved_at = CASE WHEN $2 = 'approved' THEN now() ELSE approved_at END
+      WHERE device_id = $1 AND (state = 'pending' OR ($2 = 'revoked' AND state = 'approved')) RETURNING *`, [deviceId, next, admin])
+    const d = r.rows[0]
+    if (!d) throw new HttpError(409, 'invalid_state', `device not found or cannot ${action} from its current state`)
+    await audit(db, { origin: 'console', actor: admin, action: `device.${action}`, resource: `device:${deviceId}`, on_behalf_of: d.org_user_id })
+    await events.publish(deviceId, { type: 'device.state', device_state: next })
+    if (next === 'revoked') { await events.publish(deviceId, { type: 'wipe' }); events.close(deviceId) }
+    return deviceView(d)
+  })
+
+  app.get('/v1/admin/audit', async req => {
+    adminAuth(req)
+    const q = req.query as Record<string, string>
+    const where: string[] = []; const args: unknown[] = []
+    if (q.actor) { args.push(q.actor); where.push(`actor = $${args.length}`) }
+    if (q.action) { args.push(q.action); where.push(`action = $${args.length}`) }
+    if (q.since) { args.push(q.since); where.push(`ts >= $${args.length}`) }
+    args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
+    const r = await db.query(`SELECT record FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`, args)
+    return r.rows.map(x => x.record)
+  })
+
+  app.get('/v1/admin/policy/layers', async req => {
+    adminAuth(req)
+    return (await layers(db)).map(l => ({ level: l.level, target: l.target, version: l.version, updated_at: l.updated_at, updated_by: l.updated_by, rules: l.rules }))
+  })
+
+  app.put('/v1/admin/policy/layers/:level/:target', async req => {
+    const admin = adminAuth(req)
+    const { level, target } = req.params as { level: string; target: string }
+    const rules = (req.body as any)?.rules
+    const probe = { level, target, version: 1, rules }
+    const r = contracts.validate('policy#/$defs/layer', probe)
+    if (!r.ok) throw new HttpError(400, 'invalid_request', `policy layer: ${r.errors.join('; ')}`)
+    if (level !== 'edition') throw new HttpError(400, 'invalid_request', 'only the edition layer is served before services/org lands (M5)')
+    const version = await putLayer(db, level, target, rules, admin)
+    await audit(db, { origin: 'policy', actor: admin, action: 'policy.update', resource: `policy:${level}:${target}`, policy_version: version })
+    await events.publishAll({ type: 'policy.updated', policy_version: version })
+    return { policy_version: version }
+  })
+
+  return app
+}
+
+export type App = ReturnType<typeof buildApp>
+export type { FastifyReply }

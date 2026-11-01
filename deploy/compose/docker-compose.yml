@@ -1,0 +1,50 @@
+# Single-machine deployment (PRD 5). This revision runs Postgres and the access service;
+# sync, bothost, orchestrator and the rest join as they land.
+# Secrets come from .env next to this file (see .env.example). `--profile fake-wecom` adds the
+# fake WeCom for trials without a real self-built app.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cloister
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: cloister
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cloister"]
+      interval: 5s
+      retries: 20
+
+  access:
+    build: { context: ../.., dockerfile: services/access/Dockerfile }
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://cloister:${POSTGRES_PASSWORD}@postgres:5432/cloister
+      CLOISTER_PUBLIC_URL: ${CLOISTER_PUBLIC_URL:?set CLOISTER_PUBLIC_URL in .env}
+      CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
+      CLOISTER_SIGNING_KEY_FILE: /run/secrets/signing_key
+      CLOISTER_KEK: ${CLOISTER_KEK:?set CLOISTER_KEK in .env}
+      CLOISTER_ADMIN_TOKEN: ${CLOISTER_ADMIN_TOKEN:?set CLOISTER_ADMIN_TOKEN in .env}
+      WECOM_CORP_ID: ${WECOM_CORP_ID:?set WECOM_CORP_ID in .env}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:?set WECOM_AGENT_ID in .env}
+      WECOM_SECRET: ${WECOM_SECRET:?set WECOM_SECRET in .env}
+      WECOM_API_BASE: ${WECOM_API_BASE:-https://qyapi.weixin.qq.com}
+      WECOM_OPEN_BASE: ${WECOM_OPEN_BASE:-https://open.weixin.qq.com}
+      WECOM_LOGIN_BASE: ${WECOM_LOGIN_BASE:-https://login.work.weixin.qq.com}
+    secrets: [signing_key]
+    ports: ["8080:8080"]
+
+  fake-wecom:
+    profiles: [fake-wecom]
+    build: { context: ../.., dockerfile: services/access/Dockerfile }
+    command: ["node", "e2e/fake-wecom.ts"]
+    volumes: [../../e2e:/app/e2e:ro]
+    environment: { PORT: "8790" }
+    ports: ["8790:8790"]
+
+secrets:
+  signing_key:
+    file: ./secrets/signing_key.pem
+
+volumes:
+  pgdata:
