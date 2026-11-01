@@ -538,7 +538,8 @@ func (m *Manager) Pause(ctx context.Context, taskID string) (*spec.Snapshot, err
 
 // Resume starts a new sandbox from a snapshot with the same session (SPEC Resume(snapshot_id)).
 // The device hands the workspace lease to the task again and passes the new token.
-func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken string) (*store.Task, error) {
+// tier, when set, changes the resource tier for this and later runs (e.g. standard → large).
+func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken, tier string) (*store.Task, error) {
 	defer m.lock(taskID)()
 	t, err := m.task(ctx, taskID)
 	if err != nil {
@@ -558,6 +559,12 @@ func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken str
 		return nil, &Error{404, "not_found", "snapshot not found for this task"}
 	} else if err != nil {
 		return nil, err
+	}
+	if tier != "" {
+		if _, ok := executor.Tiers[tier]; !ok || tier == "daily" {
+			return nil, bad("tier must be standard or large")
+		}
+		t.Spec.Executor.Tier = tier
 	}
 	t.Spec.LeaseToken = leaseToken
 	// The device handed the lease to the task for this resume; any failure from here gives it back.

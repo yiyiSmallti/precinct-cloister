@@ -12,6 +12,7 @@ import { id, orgTokenPublicKey, verifyOrgToken } from '@precinct/cloister-access
 import type { Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 
+const HANDOVER_LOCK = 727005
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
 
 export class HttpError extends Error {
@@ -102,6 +103,18 @@ export function buildApp({ cfg, db }: AppDeps) {
     if (!taskToken) return
     await syncAs(user, 'POST', `${leasePath(ws)}/transfer`, { lease_token: taskToken, to }).catch(() => {})
   }
+  /**
+   * Runs a lease check-then-take under a per-workspace lock (shared by all bothost replicas through Postgres), so two
+   * overlapping dispatches or resumes cannot both see the device as holder and then both take the lease.
+   */
+  async function handover<T>(user: string, ws: string, fn: () => Promise<T>): Promise<T> {
+    const c = await db.connect()
+    try {
+      await c.query('SELECT pg_advisory_lock($1, hashtext($2))', [HANDOVER_LOCK, `${user}|${ws}`])
+      try { return await fn() } finally { await c.query('SELECT pg_advisory_unlock($1, hashtext($2))', [HANDOVER_LOCK, `${user}|${ws}`]).catch(() => {}) }
+    } finally { c.release() }
+  }
+  const getLease = (user: string, ws: string) => syncAs(user, 'GET', leasePath(ws)).catch(e => { if (e instanceof HttpError && e.status === 404) return undefined; throw e })
   /** Takes the lease for a task from the caller's own device (no lease_token given): a reclaim made as that device. */
   async function takeFromDevice(a: Caller, ws: string, taskId: string, reason: string) {
     return upstream(cfg.syncUrl, 'POST', `${leasePath(ws)}/reclaim`, { bearer: a.bearer, body: { to: { kind: 'task', id: taskId }, reason } })
@@ -117,16 +130,14 @@ export function buildApp({ cfg, db }: AppDeps) {
       if (e instanceof HttpError && e.status === 404) throw new HttpError(409, 'revision_conflict', `revision ${b.revision} of ${ws} is not synced`)
       throw e
     })
-    const current = await syncAs(a.user, 'GET', leasePath(ws)).catch(e => { if (e instanceof HttpError && e.status === 404) return undefined; throw e })
     const taskId = id('task')
-    let lease: any
-    if (b.lease_token) {
-      lease = await syncAs(a.user, 'POST', `${leasePath(ws)}/transfer`, { lease_token: b.lease_token, to: { kind: 'task', id: taskId } })
-    } else {
+    const { current, lease } = await handover(a.user, ws, async () => {
+      const current = await getLease(a.user, ws)
+      if (b.lease_token) return { current, lease: await syncAs(a.user, 'POST', `${leasePath(ws)}/transfer`, { lease_token: b.lease_token, to: { kind: 'task', id: taskId } }) }
       const mine = a.device && current?.state === 'held' && current.holder.kind === 'device' && current.holder.id === a.device
       if (!mine) throw new HttpError(409, 'lease_conflict', 'hold the workspace lease (or pass its lease_token) before dispatching', current ? { current } : {})
-      lease = await takeFromDevice(a, ws, taskId, `dispatch to ${taskId}`)
-    }
+      return { current, lease: await takeFromDevice(a, ws, taskId, `dispatch to ${taskId}`) }
+    })
     // The device that held the lease gets it back on pause and end, also when a sandbox launched the task.
     const returnTo: Holder | undefined = current?.holder?.kind === 'device' ? current.holder : a.device ? { kind: 'device', id: a.device } : undefined
     const spec = {
@@ -169,13 +180,15 @@ export function buildApp({ cfg, db }: AppDeps) {
     const t = await ownTask(req, a)
     const b = body(req, 'api#/$defs/task_resume')
     // The lease must be with the device the task returns to (or nobody); the resume takes it from there.
-    const current = await syncAs(a.user, 'GET', leasePath(t.workspace_id)).catch(e => { if (e instanceof HttpError && e.status === 404) return undefined; throw e })
     const back = t.return_to ?? { kind: 'device', id: a.device! }
-    if (current?.state === 'held' && !(current.holder.kind === back.kind && current.holder.id === back.id))
-      throw new HttpError(409, 'lease_conflict', 'the workspace lease is held elsewhere', { current })
-    const lease = await takeFromDevice(a, t.workspace_id, t.task_id, `resume ${t.task_id}`)
+    const lease = await handover(a.user, t.workspace_id, async () => {
+      const current = await getLease(a.user, t.workspace_id)
+      if (current?.state === 'held' && !(current.holder.kind === back.kind && current.holder.id === back.id))
+        throw new HttpError(409, 'lease_conflict', 'the workspace lease is held elsewhere', { current })
+      return takeFromDevice(a, t.workspace_id, t.task_id, `resume ${t.task_id}`)
+    })
     try {
-      return await orch('POST', `/internal/v1/tasks/${t.task_id}/resume`, { ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), lease_token: lease.lease_token })
+      return await orch('POST', `/internal/v1/tasks/${t.task_id}/resume`, { ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), ...(b.tier ? { tier: b.tier } : {}), lease_token: lease.lease_token })
     } catch (e) {
       await giveBack(a.user, t.workspace_id, lease.lease_token, back)
       throw e

@@ -10,11 +10,14 @@ import type { EventHub } from '@precinct/cloister-access/events'
 
 const RECONNECT_MS = 1000
 const PAGE = 500
+/** A push that failed (e.g. a dropped pool connection) is retried by this periodic rescan; cursors make it idempotent. */
+const RESCAN_MS = 30000
 
 export class TaskEventPusher {
   private listener?: pg.Client
   private stopped = false
   private queue: Promise<void> = Promise.resolve()
+  private timer?: NodeJS.Timeout
   private db: Db
   private url: string
   private events: EventHub
@@ -24,9 +27,12 @@ export class TaskEventPusher {
     this.stopped = false
     await this.listen()
     this.enqueue(() => this.rescan())
+    this.timer = setInterval(() => this.enqueue(() => this.rescan()), RESCAN_MS)
+    this.timer.unref()
   }
   async stop() {
     this.stopped = true
+    if (this.timer) clearInterval(this.timer)
     const l = this.listener; this.listener = undefined
     if (l) { l.removeAllListeners('end'); await l.end().catch(() => {}) }
     await this.queue

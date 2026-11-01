@@ -60,7 +60,10 @@ try {
   await call('POST', `${sync}/v1/leases/${bRes}/release`, { token: B.token, body: { lease_token: bl.json.lease_token } })
   const notHolder = await pub('POST', '/v1/tasks', { ...req, workspace_id: 'ws_b' }, B.token)
   step('dispatch without the workspace lease → 409 lease_conflict', notHolder.status === 409 && notHolder.json?.error === 'lease_conflict', notHolder.json)
-  const t1 = await pub('POST', '/v1/tasks', req)
+  // Two overlapping tokenless dispatches: only one may take the lease.
+  const both = await Promise.all([pub('POST', '/v1/tasks', req), pub('POST', '/v1/tasks', req)])
+  step('two overlapping dispatches: one 201, the other 409 lease_conflict', both.map(r => r.status).sort().join() === '201,409' && both.some(r => r.json?.error === 'lease_conflict'), both.map(r => [r.status, r.json?.error]))
+  const t1 = both.find(r => r.status === 201) ?? both[0]
   const task1 = t1.json?.task_id
   step('POST /v1/tasks → 201 task_state running', t1.status === 201 && conforms('api#/$defs/task_state', t1.json) && t1.json.state === 'running', t1.json)
   const l1 = await leaseNow()
@@ -90,8 +93,8 @@ try {
   step('device pulls revision 2 and the session JSONL (local takeover)', rev2.json?.author?.kind === 'task' && sess.status === 200 && sess.bytes.toString().includes('C3 quarterly report'), [rev2.json?.author, sess.bytes.toString().slice(0, 200)])
 
   // ---------- resume in the cloud, same session ----------
-  const resumed = await pub('POST', `/v1/tasks/${task1}/resume`, { snapshot_id: paused.json?.snapshot_id })
-  step('resume → running, same session', resumed.status === 200 && resumed.json?.state === 'running' && resumed.json.session_id === paused.json?.session_id, resumed.json)
+  const resumed = await pub('POST', `/v1/tasks/${task1}/resume`, { snapshot_id: paused.json?.snapshot_id, tier: 'large' })
+  step('resume → running, same session, on the requested tier', resumed.status === 200 && resumed.json?.state === 'running' && resumed.json.session_id === paused.json?.session_id && resumed.json.tier === 'large', resumed.json)
   const fin1 = await waitPushed(task1, 'finished')
   timeline[task1] = taskEvents(task1)
   const seq1 = timeline[task1].map(e => e.seq)
