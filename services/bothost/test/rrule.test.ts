@@ -36,6 +36,12 @@ test('a local time skipped by DST moves forward; a repeated one takes the first'
     ['2026-10-31T05:30:00.000Z', '2026-11-01T05:30:00.000Z'])
 })
 
+test('an explicit first instant in a DST overlap is kept', () => {
+  // 01:30 happens twice in New York on 2026-11-01; -05:00 is the second one.
+  assert.deepEqual(take({ at: '2026-11-01T01:30:00-05:00', recurrence: 'FREQ=DAILY;COUNT=2', timezone: 'America/New_York' }, 5),
+    ['2026-11-01T06:30:00.000Z', '2026-11-02T06:30:00.000Z'])
+})
+
 test('weekly BYDAY starts from the first time and walks the weeks', () => {
   // 2026-11-04 is a Wednesday.
   assert.deepEqual(take({ at: '2026-11-04T08:30:00+08:00', recurrence: 'FREQ=WEEKLY;BYDAY=MO,WE,FR', timezone: 'Asia/Shanghai' }, 4),
@@ -64,4 +70,5 @@ test('unsupported parts are refused', () => {
   assert.throws(() => parseRule('FREQ=YEARLY'))
   assert.throws(() => parseRule('FREQ=MONTHLY;BYDAY=MO'))
   assert.throws(() => parseRule('FREQ=DAILY;BYHOUR=9'))
+  assert.throws(() => parseRule('FREQ=DAILY;INTERVAL=1000000000'))
 })

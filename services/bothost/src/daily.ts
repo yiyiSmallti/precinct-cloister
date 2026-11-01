@@ -232,7 +232,8 @@ export class DailyHost {
         const conn = this.live(user); if (!conn) return
         // The answer means the engine stored it (accepted or refused by its Source rules); either way it is done here.
         const res = await conn.request('source.deliver', { trigger: p.trigger })
-        await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2', [user, p.trigger_id])
+        // Unless a switch meanwhile handed it to a device turn: then that turn (or its requeue) owns it.
+        await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2 AND turn_id IS NULL', [user, p.trigger_id])
         if (res?.accepted === false) this.log(`daily: ${user} engine refused ${p.trigger_id}: ${res.reason ?? ''}`)
       }
     }
@@ -308,19 +309,23 @@ export class DailyHost {
     if (!tok || tok.o !== this.d.cfg.orgId) throw new RpcError(E.unauthorized, 'unknown host token')
     const prev = this.conns.get(tok.u)
     if (prev && !prev.closed) throw new RpcError(E.attached, `an engine is already attached for ${tok.u}`)
+    // Reserve the slot here before awaiting, so a concurrent hello on this replica is refused; hello stays false until claimed.
+    c.user = tok.u; c.runner = tok.r
+    this.conns.set(tok.u, c)
+    const release = () => { if (this.conns.get(tok.u) === c) this.conns.delete(tok.u) }
     // Across replicas: claim the attachment unless another replica holds a live one (fresh heartbeat).
     const claim = await this.d.db.query(`INSERT INTO bot_daily_runners(org_user_id, runner_id, attached, replica, seen_at) VALUES ($1, $2, true, $3, now())
       ON CONFLICT (org_user_id) DO UPDATE SET runner_id = EXCLUDED.runner_id, attached = true, replica = EXCLUDED.replica, seen_at = now()
       WHERE NOT (bot_daily_runners.attached AND bot_daily_runners.replica <> EXCLUDED.replica AND bot_daily_runners.seen_at > now() - make_interval(secs => $4))
       RETURNING 1`, [tok.u, tok.r, this.replica, (HEARTBEAT_MS * 3) / 1000])
-    if (!claim.rowCount) throw new RpcError(E.attached, `an engine is already attached for ${tok.u} on another host`)
+    if (!claim.rowCount) { release(); throw new RpcError(E.attached, `an engine is already attached for ${tok.u} on another host`) }
     if (c.closed) {
+      release()
       // It hung up while the claim ran: give the attachment back instead of registering a dead connection.
       await this.d.db.query('UPDATE bot_daily_runners SET attached = false WHERE org_user_id = $1 AND runner_id = $2 AND replica = $3', [tok.u, tok.r, this.replica])
       throw new RpcError(E.invalid, 'connection closed during hello')
     }
-    c.user = tok.u; c.runner = tok.r; c.hello = true
-    this.conns.set(c.user, c)
+    c.hello = true
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
@@ -393,14 +398,20 @@ export class DailyHost {
           const s = row.schedule as Schedule
           const now = Date.now()
           const last = row.last_at ? new Date(row.last_at).getTime() : null
-          const occ = latestDue(s, last, now)
+          let occ: number | null, next0: number | null
+          try { occ = latestDue(s, last, now); next0 = nextAfter(s, occ ?? last ?? now) } catch (e) {
+            // One schedule that cannot be computed must not block the queue: park it.
+            this.log(`daily: schedule ${s.id} of ${row.org_user_id} parked: ${(e as Error).message}`)
+            await q.query('UPDATE bot_schedules SET next_at = NULL WHERE org_user_id = $1 AND schedule_id = $2', [row.org_user_id, s.id])
+            return { user: undefined }
+          }
           let user: string | undefined
           if (occ !== null) {
             const ins = await q.query('INSERT INTO bot_schedule_fired(org_user_id, schedule_id, at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [row.org_user_id, s.id, new Date(occ)])
             if (ins.rowCount) { await this.fire(q, row.org_user_id, s, occ, now); user = row.org_user_id }
           }
           const handled = occ ?? last
-          const next = nextAfter(s, handled ?? now)
+          const next = next0
           await q.query('UPDATE bot_schedules SET last_at = $3, next_at = $4 WHERE org_user_id = $1 AND schedule_id = $2',
             [row.org_user_id, s.id, handled === null ? null : new Date(handled), next === null ? null : new Date(next)])
           return { user }

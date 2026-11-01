@@ -22,8 +22,8 @@ export function parseRule(text: string): Rule {
   for (const [k, v] of kv) {
     switch (k) {
       case 'FREQ': break
-      case 'INTERVAL': rule.interval = Number(v); if (!Number.isInteger(rule.interval) || rule.interval < 1) throw new Error('INTERVAL must be a positive integer'); break
-      case 'COUNT': rule.count = Number(v); if (!Number.isInteger(rule.count) || rule.count < 1) throw new Error('COUNT must be a positive integer'); break
+      case 'INTERVAL': rule.interval = Number(v); if (!Number.isInteger(rule.interval) || rule.interval < 1 || rule.interval > 1000) throw new Error('INTERVAL must be an integer from 1 to 1000'); break
+      case 'COUNT': rule.count = Number(v); if (!Number.isInteger(rule.count) || rule.count < 1 || rule.count > MAX_STEPS) throw new Error(`COUNT must be an integer from 1 to ${MAX_STEPS}`); break
       case 'BYDAY':
         if (freq !== 'WEEKLY') throw new Error('BYDAY is supported with FREQ=WEEKLY only')
         rule.byday = [...new Set(v.split(',').map(d => { const i = DAYS.indexOf(d); if (i < 0) throw new Error(`bad BYDAY "${d}"`); return i }))].sort()
@@ -80,6 +80,7 @@ export function* occurrences(s: Sched): Generator<number> {
   const day0 = Date.UTC(L.y, L.mo - 1, L.d) / 86400000 // local calendar day number of the first occurrence
   let n = 0
   const emit = (dayNo: number) => {
+    if (dayNo === day0) return first // the first occurrence is `at` itself, even in a DST overlap
     const d = new Date(dayNo * 86400000)
     return zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), L.h, L.mi, L.s, s.timezone) + ms
   }
@@ -93,7 +94,8 @@ export function* occurrences(s: Sched): Generator<number> {
     } else {
       const m = L.mo - 1 + k * r.interval
       const d = new Date(Date.UTC(L.y, m, L.d))
-      if (d.getUTCDate() === L.d) batch = [zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, L.d, L.h, L.mi, L.s, s.timezone) + ms]
+      if (k === 0) batch = [first]
+      else if (d.getUTCDate() === L.d) batch = [zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, L.d, L.h, L.mi, L.s, s.timezone) + ms]
     }
     for (const t of batch) {
       if (t < first) continue
