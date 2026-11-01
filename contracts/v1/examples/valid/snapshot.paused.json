@@ -1,0 +1,33 @@
+{
+  "snapshot_id": "snap_01",
+  "task_id": "task_01JBX0TASK",
+  "workspace_id": "ws_01JBX0REPORT",
+  "revision": 13,
+  "session_id": "session_abc",
+  "created_at": "2026-11-01T09:30:00.000Z",
+  "session_files": [
+    {
+      "path": "sessions/session_abc.jsonl",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "size": 88213
+    }
+  ],
+  "profile_lock": {
+    "profile": "worker",
+    "dsh_version": "0.2.1-rc.3",
+    "bundles": [
+      {
+        "name": "@precinct/platform-core",
+        "version": "0.1.0"
+      },
+      {
+        "name": "@precinct/org-tools",
+        "version": "0.1.0"
+      }
+    ]
+  },
+  "metadata": {
+    "tokens_used": 153000,
+    "last_event_seq": 9
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "instance_id": "bi_dev_01",
+  "org_user_id": "zhangsan",
+  "kind": "device",
+  "device_id": "dev_01",
+  "display_name": "张三的笔记本",
+  "state": "standby",
+  "last_seen": "2026-11-01T08:59:00.000Z"
+}

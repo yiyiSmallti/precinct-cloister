@@ -1,0 +1,32 @@
+{
+  "id": "out_01JBX0REMIND1",
+  "channel": {
+    "source": "wecom",
+    "thread": "zhangsan",
+    "address": {
+      "touser": "zhangsan"
+    }
+  },
+  "text": "提醒：十点交周报。",
+  "kind": "notice",
+  "purpose": "attention",
+  "actions": [
+    {
+      "id": "act_done",
+      "kind": "confirm",
+      "label": "已完成"
+    },
+    {
+      "id": "act_later",
+      "kind": "later",
+      "label": "稍后"
+    },
+    {
+      "id": "act_open",
+      "kind": "deeplink",
+      "label": "在 Alcove 打开",
+      "url": "alcove://bot/thread/zhangsan"
+    }
+  ],
+  "at": "2026-11-01T08:30:02.000Z"
+}

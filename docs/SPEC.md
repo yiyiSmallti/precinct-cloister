@@ -14,7 +14,8 @@
 ## 2. 服务划分（monorepo）
 
 ```
-contracts/                 TaskSpec, Event, Snapshot, Policy, BotInstance, Lease, SyncObject, Trigger(入站), OutboxMessage 的 JSON Schema，版本化
+contracts/                 TaskSpec, Event, Snapshot, Policy, BotInstance, Lease, SyncObject, Trigger(入站), OutboxMessage, AuditRecord, GatewayContext 的 JSON Schema 与 API 表（v1 已发布，见 contracts/README.md）
+fake/                      Cloister API v1 的内存假实现 + 假企微，供 Gatehouse / Dovetail 联调
 services/access            企微 OAuth/扫码、加入组织、设备注册与审批、org_token、工作区密钥、策略下发、客户端长连接入口
 services/sync              对象存储网关：内容寻址 put/get、JSONL 追加、快照元数据、SQLite 变更流、租约（Redis 锁 + TTL）
 services/bothost           Sources、程序化过滤、BotInstance、唤醒与交付、每用户串行、Outbox 补发、总 bot 实例

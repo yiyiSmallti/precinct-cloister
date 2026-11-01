@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/bot-instance.schema.json",
+  "title": "BotInstance",
+  "description": "A host instance of a user's daily bot. Exactly one instance per user is active at a time; default cloud. Architecture 4.6.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["instance_id", "org_user_id", "kind", "state", "last_seen"],
+  "properties": {
+    "instance_id": { "$ref": "common.schema.json#/$defs/id" },
+    "org_user_id": { "description": "The org bot uses the reserved pseudo-user id \"org\".", "$ref": "common.schema.json#/$defs/id" },
+    "kind": { "enum": ["cloud", "device"] },
+    "device_id": { "$ref": "common.schema.json#/$defs/id" },
+    "display_name": { "type": "string" },
+    "state": { "enum": ["active", "standby", "unreachable"] },
+    "last_seen": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "lease_generation": { "description": "Generation of the bot-workspace lease this instance holds while active.", "type": "integer", "minimum": 0 }
+  },
+  "if": { "properties": { "kind": { "const": "device" } } },
+  "then": { "required": ["device_id"] }
+}

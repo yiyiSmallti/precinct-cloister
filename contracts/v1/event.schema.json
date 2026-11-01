@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/event.schema.json",
+  "title": "Event",
+  "description": "Discrete (non-streaming) task progress event emitted by the orchestrator to bot host's task-events Source. approval_request and question go to the user's Router first. Architecture 6.1.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["task_id", "seq", "ts", "type", "summary"],
+  "properties": {
+    "task_id": { "$ref": "common.schema.json#/$defs/id" },
+    "ticket_id": { "$ref": "common.schema.json#/$defs/id" },
+    "seq": { "description": "Per-task, strictly increasing from 1; consumers dedupe on (task_id, seq).", "type": "integer", "minimum": 1 },
+    "ts": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "type": { "enum": ["started", "progress", "waiting", "approval_request", "question", "blocked", "paused", "resumed", "finished", "failed", "dropped"] },
+    "summary": { "type": "string" },
+    "dsh_event_ref": { "description": "Pointer for clients to fetch the full dsh events on demand.", "type": "string" },
+    "approval": {
+      "type": "object",
+      "required": ["approval_id", "action"],
+      "properties": {
+        "approval_id": { "$ref": "common.schema.json#/$defs/id" },
+        "action": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "question": {
+      "type": "object",
+      "required": ["question_id", "prompt"],
+      "properties": {
+        "question_id": { "$ref": "common.schema.json#/$defs/id" },
+        "prompt": { "type": "string" },
+        "options": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "snapshot_id": { "$ref": "common.schema.json#/$defs/id" },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "approval_request" } } }, "then": { "required": ["approval"] } },
+    { "if": { "properties": { "type": { "const": "question" } } }, "then": { "required": ["question"] } },
+    { "if": { "properties": { "type": { "const": "paused" } } }, "then": { "required": ["snapshot_id"] } },
+    { "if": { "properties": { "type": { "const": "failed" } } }, "then": { "required": ["error"] } }
+  ]
+}

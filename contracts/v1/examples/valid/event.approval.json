@@ -1,0 +1,12 @@
+{
+  "task_id": "task_01JBX0TASK",
+  "seq": 7,
+  "ts": "2026-11-01T09:00:00.000Z",
+  "type": "approval_request",
+  "summary": "需要审批 git push",
+  "approval": {
+    "approval_id": "apr_01",
+    "action": "shell: git push origin main"
+  },
+  "dsh_event_ref": "dsh:session_abc/evt/312"
+}

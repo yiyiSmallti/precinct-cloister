@@ -29,6 +29,8 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 
 - [首期 PRD](docs/PRD.md)
 - [首期执行 Spec](docs/SPEC.md)
+- [contracts v1](contracts/README.md)（JSON Schema + [API 表](contracts/v1/api.md)）
+- [假端点](fake/README.md)
 
 ## 状态
 

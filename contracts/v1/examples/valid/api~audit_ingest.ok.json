@@ -1,0 +1,14 @@
+{
+  "records": [
+    {
+      "id": "aud_gw_0003",
+      "origin": "gateway",
+      "actor": "zhangsan",
+      "action": "model.call",
+      "resource": "route:local-daily",
+      "ts": "2026-11-01T08:46:00.000Z",
+      "result": "denied",
+      "reason": "model not in token scope"
+    }
+  ]
+}

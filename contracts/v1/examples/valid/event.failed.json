@@ -1,0 +1,11 @@
+{
+  "task_id": "task_01JBX0TASK",
+  "seq": 10,
+  "ts": "2026-11-01T09:31:00.000Z",
+  "type": "failed",
+  "summary": "超出时长",
+  "error": {
+    "code": "wall_clock_exceeded",
+    "message": "7200s limit"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "id": "trg_01JBX0WECOM0001",
+  "source": "wecom",
+  "threads": [
+    {
+      "source": "wecom",
+      "id": "zhangsan"
+    }
+  ],
+  "actor": {
+    "source": "wecom",
+    "id": "zhangsan",
+    "name": "张三"
+  },
+  "human": true,
+  "addressed": "direct",
+  "at": "2026-11-01T08:30:00.000Z",
+  "text": "明天上午十点提醒我交周报",
+  "channel": {
+    "source": "wecom",
+    "thread": "zhangsan",
+    "address": {
+      "touser": "zhangsan"
+    }
+  },
+  "meta": {
+    "msg_id": "7300000000000000001",
+    "agent_id": "1000002"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "id": "o1",
+  "channel": {
+    "source": "wecom",
+    "thread": "a",
+    "address": {}
+  },
+  "text": "x",
+  "kind": "notice",
+  "actions": [
+    {
+      "id": "a1",
+      "kind": "deeplink",
+      "label": "打开"
+    }
+  ],
+  "at": "2026-11-01T08:30:02.000Z"
+}

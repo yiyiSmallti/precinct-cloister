@@ -1,0 +1,37 @@
+{
+  "task_id": "daily_zhangsan_01",
+  "org_id": "org_acme",
+  "org_user_id": "zhangsan",
+  "workspace_id": "bot_zhangsan",
+  "lease_token": "lt_bot_77",
+  "executor": {
+    "kind": "cloud",
+    "tier": "daily"
+  },
+  "profile": "daily",
+  "dsh_version": "0.2.1-rc.3",
+  "workspace_source": {
+    "kind": "snapshot",
+    "snapshot_id": "snap_bot_05"
+  },
+  "prompt": "",
+  "mandate_ref": {
+    "mandate_id": "mdt_daily",
+    "policy_version": 3,
+    "strength": "explicit"
+  },
+  "env_policy": "strip_secrets",
+  "tokens": {
+    "gateway_key_ref": "vault:gw/daily_zhangsan",
+    "business_tokens": [
+      {
+        "scope": "calendar.read",
+        "ttl_s": 3600
+      }
+    ]
+  },
+  "limits": {
+    "idle_timeout_s": 600
+  },
+  "data_class": "internal"
+}

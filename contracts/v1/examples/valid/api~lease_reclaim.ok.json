@@ -1,0 +1,7 @@
+{
+  "to": {
+    "kind": "cloud_bot",
+    "id": "bi_cloud_zhangsan"
+  },
+  "reason": "one-tap switch back to cloud"
+}

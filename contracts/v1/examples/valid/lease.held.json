@@ -1,0 +1,13 @@
+{
+  "resource": "workspace:ws_01JBX0REPORT",
+  "lease_token": "lt_9f2c",
+  "generation": 5,
+  "holder": {
+    "kind": "task",
+    "id": "task_01JBX0TASK"
+  },
+  "state": "held",
+  "acquired_at": "2026-11-01T08:40:00.000Z",
+  "expires_at": "2026-11-01T09:10:00.000Z",
+  "ttl_s": 1800
+}

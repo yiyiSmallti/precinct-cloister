@@ -1,0 +1,10 @@
+{
+  "kind": "sqlite_change",
+  "bot_user_id": "zhangsan",
+  "seq": 1042,
+  "table": "schedule",
+  "pk": "sch_01",
+  "op": "update",
+  "origin_instance": "bi_cloud_zhangsan",
+  "at": "2026-11-01T08:30:05.000Z"
+}

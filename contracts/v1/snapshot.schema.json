@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/snapshot.schema.json",
+  "title": "Snapshot",
+  "description": "State written back to sync storage when a task pauses or ends; resume restores it into a new container with the same session_id. Architecture 6.1, SPEC 3.2.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["snapshot_id", "task_id", "workspace_id", "revision", "session_id", "created_at", "session_files", "profile_lock", "metadata"],
+  "properties": {
+    "snapshot_id": { "$ref": "common.schema.json#/$defs/id" },
+    "task_id": { "$ref": "common.schema.json#/$defs/id" },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/id" },
+    "revision": { "description": "Workspace revision written back at pause.", "type": "integer", "minimum": 0 },
+    "session_id": { "type": "string", "minLength": 1 },
+    "created_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "session_files": { "description": "<dsh_home>/sessions/*.jsonl, path relative to dsh home.", "type": "array", "items": { "$ref": "common.schema.json#/$defs/file_ref" } },
+    "profile_lock": {
+      "type": "object",
+      "required": ["profile", "dsh_version", "bundles"],
+      "properties": {
+        "profile": { "enum": ["worker", "daily"] },
+        "dsh_version": { "type": "string" },
+        "bundles": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_pin" } }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "tokens_used": { "type": "integer", "minimum": 0 },
+        "cost": { "type": "number", "minimum": 0 },
+        "last_event_seq": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

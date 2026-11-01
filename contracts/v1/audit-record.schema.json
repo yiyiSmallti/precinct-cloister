@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/audit-record.schema.json",
+  "title": "AuditRecord",
+  "description": "One audit record (PRD F6, architecture 6.3). Records from Gatehouse (via gatehouse-cloister) carry only redacted content: category counts, never originals.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["id", "actor", "action", "resource", "ts", "result", "origin"],
+  "properties": {
+    "id": { "description": "Producer-assigned; ingest is idempotent on id.", "$ref": "common.schema.json#/$defs/id" },
+    "origin": { "enum": ["gateway", "access", "sync", "orchestrator", "bothost", "delivery", "policy", "console", "watchdog", "client"] },
+    "actor": { "description": "Who acted: org_user_id, admin id, bot instance id, or service name.", "type": "string", "minLength": 1 },
+    "on_behalf_of": { "type": "string" },
+    "action": { "description": "Dotted verb, e.g. model.call, sync.commit, lease.reclaim, policy.update, workspace.migrate, memory.read.", "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$" },
+    "resource": { "type": "string", "minLength": 1 },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/id" },
+    "data_class": { "$ref": "common.schema.json#/$defs/data_class" },
+    "executor_id": { "$ref": "common.schema.json#/$defs/id" },
+    "instance_id": { "$ref": "common.schema.json#/$defs/id" },
+    "task_id": { "$ref": "common.schema.json#/$defs/id" },
+    "policy_version": { "type": "integer", "minimum": 1 },
+    "ts": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "result": { "enum": ["ok", "denied", "error"] },
+    "reason": { "type": "string" },
+    "gateway": {
+      "description": "Present when origin is gateway.",
+      "type": "object",
+      "properties": {
+        "route_group": { "type": "string" },
+        "model": { "type": "string" },
+        "target": { "enum": ["local", "external", "byo_api"] },
+        "redaction_mode": { "enum": ["off", "audit", "mask", "warn", "block"] },
+        "redaction_counts": { "description": "Category -> count; never the matched values.", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "tokens_in": { "type": "integer", "minimum": 0 },
+        "tokens_out": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

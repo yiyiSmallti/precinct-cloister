@@ -1,0 +1,10 @@
+{
+  "id": "aud_ls_0002",
+  "origin": "sync",
+  "actor": "zhangsan",
+  "action": "lease.reclaim",
+  "resource": "bot:zhangsan",
+  "ts": "2026-11-01T10:00:00.000Z",
+  "result": "ok",
+  "reason": "user switched primary back to cloud while device offline"
+}

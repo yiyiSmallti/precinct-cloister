@@ -1,0 +1,9 @@
+{
+  "code": "CODE_FROM_WECOM",
+  "state": "s1",
+  "device": {
+    "name": "张三的笔记本",
+    "platform": "windows",
+    "client_version": "0.1.0"
+  }
+}

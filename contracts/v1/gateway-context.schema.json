@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/gateway-context.schema.json",
+  "title": "GatewayContext",
+  "description": "Response of POST /v1/gateway/resolve, mapped 1:1 by gatehouse-cloister onto Gatehouse AuthPolicy.Resolve (Gatehouse SPEC 3.3). The request body is $defs.resolve_request.",
+  "x-version": "1.0.0",
+  "type": "object",
+  "required": ["tenant", "user", "data_class", "allowed_groups", "byo_api", "policy_version", "expires_at"],
+  "properties": {
+    "tenant": { "description": "org_id.", "$ref": "common.schema.json#/$defs/id" },
+    "user": { "description": "org_user_id; the org bot is \"org\".", "$ref": "common.schema.json#/$defs/id" },
+    "department": { "type": "string" },
+    "on_behalf_of": { "type": "string" },
+    "instance_id": { "description": "Bot instance or task that holds the token, for audit.", "$ref": "common.schema.json#/$defs/id" },
+    "workspace_id": { "$ref": "common.schema.json#/$defs/id" },
+    "data_class": { "$ref": "common.schema.json#/$defs/data_class" },
+    "allowed_groups": { "type": "array", "items": { "type": "string" } },
+    "models": { "description": "Model allowlist bound into the token; absent means any model in allowed_groups.", "type": "array", "items": { "type": "string" } },
+    "byo_api": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "max_class": { "$ref": "common.schema.json#/$defs/data_class" }
+      }
+    },
+    "budget": {
+      "type": "object",
+      "properties": {
+        "tokens_remaining": { "type": "integer", "minimum": 0 },
+        "period": { "enum": ["day", "month"] },
+        "department_tokens_remaining": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "redaction": { "description": "Effective redaction section of the user's policy.", "$ref": "policy.schema.json#/$defs/redaction" },
+    "policy_version": { "type": "integer", "minimum": 1 },
+    "expires_at": { "description": "Token expiry; Gatehouse may cache the context until then.", "$ref": "common.schema.json#/$defs/timestamp" }
+  },
+  "$defs": {
+    "resolve_request": {
+      "type": "object",
+      "required": ["token"],
+      "properties": {
+        "token": { "description": "gateway_token presented to Gatehouse.", "type": "string", "minLength": 1 },
+        "request_meta": {
+          "type": "object",
+          "properties": {
+            "model": { "type": "string" },
+            "route_group": { "type": "string" },
+            "client_ip": { "type": "string" },
+            "request_id": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

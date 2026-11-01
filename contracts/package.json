@@ -1,0 +1,23 @@
+{
+  "name": "@precinct/cloister-contracts",
+  "version": "1.0.0",
+  "description": "Cloister contracts v1: JSON Schema for TaskSpec, Event, Snapshot, Policy, BotInstance, Lease, SyncObject, Trigger, OutboxMessage, AuditRecord, GatewayContext and API bodies",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./v1/*.json": "./v1/*.json",
+    "./types": "./generated/ts/index.d.ts"
+  },
+  "scripts": {
+    "check": "node scripts/check.ts",
+    "types": "node scripts/gen-types.ts"
+  },
+  "dependencies": {
+    "ajv": "8.17.1",
+    "ajv-formats": "3.0.1"
+  },
+  "devDependencies": {
+    "json-schema-to-typescript": "15.0.4"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "kind": "revision",
+  "workspace_id": "ws_01JBX0REPORT",
+  "revision": 12,
+  "parent": 11,
+  "created_at": "2026-11-01T08:39:00.000Z",
+  "author": {
+    "kind": "device",
+    "id": "dev_01"
+  },
+  "lease_generation": 4,
+  "entries": [
+    {
+      "path": "brief.md",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1024,
+      "mode": 420
+    },
+    {
+      "path": "data/q3.csv",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "size": 40960,
+      "mode": 420
+    }
+  ]
+}

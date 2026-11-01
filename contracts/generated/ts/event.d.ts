@@ -1,0 +1,66 @@
+/* Generated from contracts/v1 by scripts/gen-types.ts. Do not edit. */
+
+/**
+ * Discrete (non-streaming) task progress event emitted by the orchestrator to bot host's task-events Source. approval_request and question go to the user's Router first. Architecture 6.1.
+ */
+export type Event = {
+  [k: string]: unknown
+} & {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  task_id: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  ticket_id?: string
+  /**
+   * Per-task, strictly increasing from 1; consumers dedupe on (task_id, seq).
+   */
+  seq: number
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  ts: string
+  type:
+    | 'started'
+    | 'progress'
+    | 'waiting'
+    | 'approval_request'
+    | 'question'
+    | 'blocked'
+    | 'paused'
+    | 'resumed'
+    | 'finished'
+    | 'failed'
+    | 'dropped'
+  summary: string
+  /**
+   * Pointer for clients to fetch the full dsh events on demand.
+   */
+  dsh_event_ref?: string
+  approval?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    approval_id: string
+    action: string
+    detail?: string
+  }
+  question?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    question_id: string
+    prompt: string
+    options?: string[]
+  }
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  snapshot_id?: string
+  error?: {
+    code: string
+    message: string
+  }
+}

@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/common.schema.json",
+  "title": "Cloister contracts v1: shared definitions",
+  "x-version": "1.0.0",
+  "$defs": {
+    "id": {
+      "description": "Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+    },
+    "timestamp": {
+      "description": "RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "sha256": {
+      "description": "Lowercase hex SHA-256 digest.",
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "seconds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "data_class": {
+      "description": "Data classification of a workspace or request. confidential is routed to organization-local models only.",
+      "enum": [
+        "public",
+        "internal",
+        "confidential"
+      ]
+    },
+    "tier": {
+      "description": "Cloud executor tier. standard and large are task tiers; daily hosts cloud daily-bot turn processes.",
+      "enum": [
+        "standard",
+        "large",
+        "daily"
+      ]
+    },
+    "version_range": {
+      "description": "npm semver range, as accepted by dsh plugin install.",
+      "type": "string",
+      "minLength": 1
+    },
+    "package_ref": {
+      "type": "object",
+      "required": [
+        "name",
+        "version_range"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version_range": {
+          "$ref": "#/$defs/version_range"
+        }
+      }
+    },
+    "package_pin": {
+      "type": "object",
+      "required": [
+        "name",
+        "version"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "file_ref": {
+      "description": "A content-addressed file stored in sync storage.",
+      "type": "object",
+      "required": [
+        "path",
+        "sha256",
+        "size"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "media_type": {
+          "type": "string"
+        }
+      }
+    },
+    "actor_ref": {
+      "description": "Actor identity in a Source's own vocabulary (dsh-superagent ActorRef).",
+      "type": "object",
+      "required": [
+        "source",
+        "id"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "description": "Display name, when the Source knows it.",
+          "type": "string"
+        }
+      }
+    },
+    "thread_ref": {
+      "description": "Thread identity (dsh-superagent ThreadRef). The rule that derives id belongs to the Source.",
+      "type": "object",
+      "required": [
+        "source",
+        "id"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "channel_ref": {
+      "description": "Write-only address on a thread (dsh-superagent ChannelRef). The address format belongs to the Source.",
+      "type": "object",
+      "required": [
+        "source",
+        "thread",
+        "address"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread": {
+          "type": "string",
+          "minLength": 1
+        },
+        "address": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

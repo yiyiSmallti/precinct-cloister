@@ -1,0 +1,30 @@
+{
+  "tenant": "org_acme",
+  "user": "zhangsan",
+  "department": "finance",
+  "on_behalf_of": "zhangsan",
+  "instance_id": "task_01JBX0TASK",
+  "workspace_id": "ws_01JBX0REPORT",
+  "data_class": "internal",
+  "allowed_groups": [
+    "local-general",
+    "external-strong"
+  ],
+  "byo_api": {
+    "enabled": false
+  },
+  "budget": {
+    "tokens_remaining": 800000,
+    "period": "month"
+  },
+  "redaction": {
+    "mode_by_target": {
+      "local": "audit",
+      "external": "mask",
+      "byo_api": "mask"
+    },
+    "fail_closed": true
+  },
+  "policy_version": 3,
+  "expires_at": "2026-11-01T09:40:00.000Z"
+}

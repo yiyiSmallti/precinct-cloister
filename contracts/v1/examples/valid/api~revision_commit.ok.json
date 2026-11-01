@@ -1,0 +1,12 @@
+{
+  "lease_token": "lt_dev_4",
+  "parent": 11,
+  "entries": [
+    {
+      "path": "brief.md",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size": 1024,
+      "mode": 420
+    }
+  ]
+}

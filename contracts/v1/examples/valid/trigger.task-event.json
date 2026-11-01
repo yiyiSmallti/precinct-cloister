@@ -1,0 +1,23 @@
+{
+  "id": "trg_01JBX0TASK00001",
+  "source": "task-events",
+  "threads": [
+    {
+      "source": "task-events",
+      "id": "task_01JBX0TASK"
+    }
+  ],
+  "actor": {
+    "source": "task-events",
+    "id": "orchestrator"
+  },
+  "human": false,
+  "at": "2026-11-01T09:00:00.000Z",
+  "text": "任务需要审批：git push 到 origin/main",
+  "meta": {
+    "task_id": "task_01JBX0TASK",
+    "seq": 7,
+    "type": "approval_request",
+    "approval_id": "apr_01"
+  }
+}

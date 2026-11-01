@@ -1,0 +1,819 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/api.schema.json",
+  "title": "Cloister API v1 request and response bodies",
+  "description": "Bodies of the HTTP API in api.md that are not one of the core contracts. Each $def is referenced from api.md.",
+  "x-version": "1.0.0",
+  "$defs": {
+    "error": {
+      "type": "object",
+      "required": [
+        "error",
+        "message"
+      ],
+      "properties": {
+        "error": {
+          "description": "Stable machine code, e.g. unauthorized, revoked, device_pending, lease_conflict, revision_conflict, not_found, invalid_request.",
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "wipe": {
+          "description": "With error revoked: the client must delete org data now (PRD F7).",
+          "type": "boolean"
+        },
+        "current": {
+          "description": "With a conflict: the current server-side object.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "device_info": {
+      "type": "object",
+      "required": [
+        "name",
+        "platform"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            "linux"
+          ]
+        },
+        "client_version": {
+          "type": "string"
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": [
+        "device_id",
+        "org_user_id",
+        "name",
+        "platform",
+        "state",
+        "registered_at"
+      ],
+      "properties": {
+        "device_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "org_user_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "platform": {
+          "enum": [
+            "windows",
+            "macos",
+            "linux"
+          ]
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "revoked"
+          ]
+        },
+        "registered_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "approved_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
+    "join_request": {
+      "description": "POST /v1/access/join. code is the single-use WeCom code from the OAuth or QR callback (5 min).",
+      "type": "object",
+      "required": [
+        "code",
+        "device"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string"
+        },
+        "device": {
+          "$ref": "#/$defs/device_info"
+        }
+      }
+    },
+    "workspace_key": {
+      "description": "Per-user per-org AES-256 key for org workspace and bot workspace data on the device (architecture 4.4).",
+      "type": "object",
+      "required": [
+        "key_version",
+        "alg",
+        "key_b64",
+        "not_after"
+      ],
+      "properties": {
+        "key_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "alg": {
+          "const": "AES-256-GCM"
+        },
+        "key_b64": {
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "not_after": {
+          "description": "End of offline grace: the device must refresh before this.",
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
+    "token_grant": {
+      "description": "Response of join and refresh. org_token and workspace_keys appear only once the device is approved; until then refresh answers 403 device_pending.",
+      "type": "object",
+      "required": [
+        "org_id",
+        "org_user_id",
+        "device_id",
+        "device_state",
+        "refresh_token"
+      ],
+      "properties": {
+        "org_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "org_user_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "department": {
+          "type": "string"
+        },
+        "device_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "device_state": {
+          "enum": [
+            "pending",
+            "approved"
+          ]
+        },
+        "org_token": {
+          "description": "Ed25519 JWT, 15 min. Claims: org_id, org_user_id, device_id, policy_version.",
+          "type": "string"
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "refresh_token": {
+          "description": "Rotated on every refresh; the old one stops working.",
+          "type": "string",
+          "minLength": 1
+        },
+        "policy_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "workspace_keys": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workspace_key"
+          }
+        }
+      }
+    },
+    "refresh_request": {
+      "type": "object",
+      "required": [
+        "refresh_token"
+      ],
+      "properties": {
+        "refresh_token": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "server_event": {
+      "description": "One event on GET /v1/access/stream (Server-Sent Events; SSE event name = type, data = this object).",
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "at"
+      ],
+      "properties": {
+        "id": {
+          "description": "Resume with Last-Event-ID.",
+          "type": "string"
+        },
+        "at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "type": {
+          "enum": [
+            "policy.updated",
+            "wipe",
+            "lease.changed",
+            "bot.instance",
+            "bot.turn",
+            "outbox.message",
+            "task.event",
+            "device.state"
+          ]
+        },
+        "policy_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "lease": {
+          "$ref": "lease.schema.json"
+        },
+        "instance": {
+          "$ref": "bot-instance.schema.json"
+        },
+        "turn": {
+          "description": "bot.turn: bot host forwards Triggers to the active device instance, which runs a local daily turn and replies via channel.send results (POST /v1/bot/outbox).",
+          "type": "object",
+          "required": [
+            "turn_id",
+            "triggers"
+          ],
+          "properties": {
+            "turn_id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "triggers": {
+              "type": "array",
+              "items": {
+                "$ref": "trigger.schema.json"
+              }
+            }
+          }
+        },
+        "message": {
+          "$ref": "outbox-message.schema.json"
+        },
+        "event": {
+          "$ref": "event.schema.json"
+        },
+        "device_state": {
+          "enum": [
+            "pending",
+            "approved",
+            "rejected",
+            "revoked"
+          ]
+        }
+      }
+    },
+    "task_request": {
+      "description": "POST /v1/tasks. Cloud task dispatch from platform-core (task.launch cloud) or the cloister plugin. Cloister fills tokens, executor, dsh_version and lease to build the TaskSpec.",
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "revision",
+        "prompt",
+        "tier",
+        "mandate_ref",
+        "data_class"
+      ],
+      "properties": {
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "revision": {
+          "description": "Revision the device synced before handing over the lease.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "lease_token": {
+          "description": "The device's current lease; Cloister transfers it to the task.",
+          "type": "string"
+        },
+        "ticket_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/file_ref"
+          }
+        },
+        "tier": {
+          "enum": [
+            "standard",
+            "large"
+          ]
+        },
+        "mandate_ref": {
+          "$ref": "task-spec.schema.json#/properties/mandate_ref"
+        },
+        "business_scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "$ref": "task-spec.schema.json#/properties/limits"
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        }
+      }
+    },
+    "task_state": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "workspace_id",
+        "state",
+        "last_event_seq",
+        "updated_at"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "ticket_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "running",
+            "paused",
+            "finished",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "tier": {
+          "$ref": "common.schema.json#/$defs/tier"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "snapshot_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "last_event_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
+    "task_resume": {
+      "type": "object",
+      "properties": {
+        "snapshot_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "tier": {
+          "enum": [
+            "standard",
+            "large"
+          ]
+        }
+      }
+    },
+    "task_approve": {
+      "type": "object",
+      "required": [
+        "approval_id",
+        "decision"
+      ],
+      "properties": {
+        "approval_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "reject"
+          ]
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "task_answer": {
+      "type": "object",
+      "required": [
+        "question_id",
+        "answer"
+      ],
+      "properties": {
+        "question_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "answer": {
+          "type": "string"
+        }
+      }
+    },
+    "lease_acquire": {
+      "type": "object",
+      "required": [
+        "holder"
+      ],
+      "properties": {
+        "holder": {
+          "$ref": "lease.schema.json#/properties/holder"
+        },
+        "ttl_s": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "lease_token_body": {
+      "description": "Body of renew and release.",
+      "type": "object",
+      "required": [
+        "lease_token"
+      ],
+      "properties": {
+        "lease_token": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "lease_transfer": {
+      "description": "Current holder hands the lease to another holder; the response carries the new holder's token.",
+      "type": "object",
+      "required": [
+        "lease_token",
+        "to"
+      ],
+      "properties": {
+        "lease_token": {
+          "type": "string",
+          "minLength": 1
+        },
+        "to": {
+          "$ref": "lease.schema.json#/properties/holder"
+        }
+      }
+    },
+    "lease_reclaim": {
+      "description": "Forced reclaim by the user (one-tap switch back to cloud) or an admin; old holder's token stops working.",
+      "type": "object",
+      "required": [
+        "to",
+        "reason"
+      ],
+      "properties": {
+        "to": {
+          "$ref": "lease.schema.json#/properties/holder"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "blobs_missing_request": {
+      "type": "object",
+      "required": [
+        "sha256"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "blobs_missing_response": {
+      "type": "object",
+      "required": [
+        "missing"
+      ],
+      "properties": {
+        "missing": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/sha256"
+          }
+        }
+      }
+    },
+    "revision_commit": {
+      "description": "POST /v1/sync/workspaces/{workspace_id}/revisions. Every blob referenced must already exist.",
+      "type": "object",
+      "required": [
+        "lease_token",
+        "parent",
+        "entries"
+      ],
+      "properties": {
+        "lease_token": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "sync-object.schema.json#/$defs/manifest_entry"
+          }
+        }
+      }
+    },
+    "stream_info": {
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "stream",
+        "length",
+        "segments"
+      ],
+      "properties": {
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "sync-object.schema.json#/$defs/segment"
+          }
+        }
+      }
+    },
+    "bot_changes_push": {
+      "type": "object",
+      "required": [
+        "lease_token",
+        "changes"
+      ],
+      "properties": {
+        "lease_token": {
+          "description": "Bot-workspace lease. Immutable tables (trigger, decision, effect, outbox, memory) are also accepted from a non-holder after a forced reclaim, to merge by union.",
+          "type": "string",
+          "minLength": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "table",
+              "pk",
+              "op",
+              "origin_instance",
+              "at"
+            ],
+            "properties": {
+              "table": {
+                "$ref": "sync-object.schema.json#/$defs/sqlite_change/properties/table"
+              },
+              "pk": {
+                "$ref": "sync-object.schema.json#/$defs/sqlite_change/properties/pk"
+              },
+              "op": {
+                "$ref": "sync-object.schema.json#/$defs/sqlite_change/properties/op"
+              },
+              "row": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "origin_instance": {
+                "$ref": "common.schema.json#/$defs/id"
+              },
+              "at": {
+                "$ref": "common.schema.json#/$defs/timestamp"
+              }
+            },
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "insert",
+                    "update"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "row"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "bot_changes_page": {
+      "type": "object",
+      "required": [
+        "changes",
+        "last_seq"
+      ],
+      "properties": {
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "sync-object.schema.json#/$defs/sqlite_change"
+          }
+        },
+        "last_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conflicts": {
+          "description": "Records rejected from a stale writer (ticket/assignment), to be shown in Alcove as sync_conflicts.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "bot_instance_register": {
+      "type": "object",
+      "required": [
+        "device_id"
+      ],
+      "properties": {
+        "device_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "display_name": {
+          "type": "string"
+        }
+      }
+    },
+    "bot_activate": {
+      "type": "object",
+      "properties": {
+        "force": {
+          "description": "Reclaim the bot-workspace lease even if the active instance is unreachable.",
+          "type": "boolean"
+        }
+      }
+    },
+    "client_message": {
+      "description": "POST /v1/bot/messages: a message the user typed in Alcove's daily bot view; Cloister turns it into a Trigger of source client.",
+      "type": "object",
+      "required": [
+        "client_msg_id",
+        "text"
+      ],
+      "properties": {
+        "client_msg_id": {
+          "description": "Idempotency key.",
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thread_id": {
+          "type": "string"
+        }
+      }
+    },
+    "action_response": {
+      "description": "POST /v1/bot/actions/{action_id}: user pressed an OutboxMessage action in Alcove. Settled by bot host without the engine.",
+      "type": "object",
+      "required": [
+        "message_id",
+        "kind"
+      ],
+      "properties": {
+        "message_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "confirm",
+            "reject",
+            "later"
+          ]
+        }
+      }
+    },
+    "outbox_post": {
+      "description": "POST /v1/bot/outbox: the active device instance hands its turn's outbox messages to bot host for fan-out to client and WeCom.",
+      "type": "object",
+      "required": [
+        "messages"
+      ],
+      "properties": {
+        "turn_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "outbox-message.schema.json"
+          }
+        }
+      }
+    },
+    "delivery_request": {
+      "description": "POST /v1/deliveries (org-tools): one member's bot delivers an item to another member's daily bot; arrives there as a Trigger of source delivery.",
+      "type": "object",
+      "required": [
+        "to_org_user_id",
+        "text"
+      ],
+      "properties": {
+        "to_org_user_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ticket_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "info",
+            "request",
+            "schedule_proposal"
+          ]
+        }
+      }
+    },
+    "audit_ingest": {
+      "description": "POST /v1/gateway/audit (gatehouse-cloister AuditSink). Idempotent on record id.",
+      "type": "object",
+      "required": [
+        "records"
+      ],
+      "properties": {
+        "records": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+            "$ref": "audit-record.schema.json"
+          }
+        }
+      }
+    },
+    "accepted": {
+      "type": "object",
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}
