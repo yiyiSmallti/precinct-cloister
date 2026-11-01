@@ -630,6 +630,21 @@
               "at": {
                 "$ref": "common.schema.json#/$defs/timestamp"
               }
+            },
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "insert",
+                    "update"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "row"
+              ]
             }
           }
         }

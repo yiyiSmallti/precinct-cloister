@@ -313,8 +313,10 @@ export async function startFake(opts: FakeOptions = {}) {
   }
   on('POST', '/v1/sync/workspaces/{ws}/streams/{stream}', async c => {
     const a = orgAuth(c.req); const ws = decodeURIComponent(c.params[0]); const stream = decodeURIComponent(c.params[1])
+    const data = await c.raw()
+    // Checked after the body is read, right before mutating, so a lease lost mid-upload is fenced.
     requireLease(a.user, `workspace:${ws}`, c.url.searchParams.get('lease_token') ?? undefined)
-    const data = await c.raw(); const s = streamOf(a.user, ws, stream)
+    const s = streamOf(a.user, ws, stream)
     const offset = Number(c.url.searchParams.get('offset'))
     if (offset !== s.data.length) throw new HttpError(409, 'offset_conflict', `offset must be ${s.data.length}`)
     if (!data.length || data.length > 4194304) throw new HttpError(400, 'invalid_request', 'segment must be 1 byte to 4 MiB')
@@ -340,7 +342,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const accepted: Json[] = []; const conflicts: Json[] = []
     for (const ch of b.changes) {
       if (!holder && !IMMUTABLE.has(ch.table)) { conflicts.push(ch); continue }
-      const full = { kind: 'sqlite_change', bot_user_id: a.user, seq: list.length + 1, ...ch }
+      const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: list.length + 1 }
       list.push(full); accepted.push(full)
     }
     return { ref: 'api#/$defs/bot_changes_page', body: { changes: accepted, last_seq: list.length, ...(conflicts.length ? { conflicts } : {}) } }
@@ -410,6 +412,8 @@ export async function startFake(opts: FakeOptions = {}) {
     if (!ok) throw new HttpError(409, 'lease_conflict', 'device must hold the workspace lease before dispatch', l ? { current: publicLease(l.lease) } : {})
     if (!(revisions.get(`${a.user}|${b.workspace_id}`) ?? []).some(r => r.revision === b.revision)) throw new HttpError(409, 'revision_conflict', `revision ${b.revision} not synced`)
     const taskId = rid('task')
+    // The device that held the lease gets it back on pause/end, also for biz:task.launch callers.
+    const returnDevice = l!.lease.holder.kind === 'device' ? l!.lease.holder.id : a.device
     const lease = newLease(a.user, resource, { kind: 'task', id: taskId })
     notifyLease(a.user, lease, null)
     const gw = rid('gwt'); gwTokens.set(gw, { user: a.user, exp: Date.now() + 3600e3, instance: taskId, workspace: b.workspace_id, data_class: b.data_class })
@@ -422,7 +426,7 @@ export async function startFake(opts: FakeOptions = {}) {
       limits: b.limits ?? {}, data_class: b.data_class, created_at: iso()
     })
     const state = { task_id: taskId, ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), workspace_id: b.workspace_id, state: 'running', tier: b.tier, session_id: b.session_id ?? rid('session'), last_event_seq: 0, updated_at: iso() }
-    tasks.set(taskId, { user: a.user, device: a.device, spec, state, events: [] })
+    tasks.set(taskId, { user: a.user, device: returnDevice, spec, state, events: [] })
     emit(taskId, { type: 'started', summary: '已在云端开始（假执行器）' })
     addAudit({ origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: b.workspace_id, task_id: taskId, data_class: b.data_class })
     return { status: 201, ref: 'api#/$defs/task_state', body: state }
@@ -487,6 +491,8 @@ export async function startFake(opts: FakeOptions = {}) {
   on('GET', '/v1/bot/instances', async c => ({ ref: null, body: instances.get(orgAuth(c.req).user) ?? [] }))
   on('POST', '/v1/bot/instances', async c => {
     const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/bot_instance_register')
+    const dev = devices.get(b.device_id)
+    if (!dev || dev.org_user_id !== a.user || dev.state !== 'approved') throw new HttpError(403, 'forbidden', 'device must be an approved device of the caller')
     const list = instances.get(a.user)!
     let inst = list.find(i => i.device_id === b.device_id)
     if (!inst) { inst = { instance_id: rid('bi'), org_user_id: a.user, kind: 'device', device_id: b.device_id, ...(b.display_name ? { display_name: b.display_name } : {}), state: 'standby', last_seen: iso() }; list.push(inst) }
@@ -512,8 +518,8 @@ export async function startFake(opts: FakeOptions = {}) {
   on('POST', '/v1/bot/messages', async c => {
     const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/client_message')
     const thread = b.thread_id ?? 'main'
-    const trigger = { id: `trg_client_${b.client_msg_id}`, source: 'client', threads: [{ source: 'client', id: thread }], actor: { source: 'client', id: a.user }, human: true, addressed: 'direct', at: iso(), text: b.text, channel: { source: 'client', thread, address: { device: a.device } }, meta: { client_msg_id: b.client_msg_id } }
-    if (!triggers.some(t => t.id === trigger.id)) routeTrigger(a.user, trigger)
+    const trigger = { id: `trg_client_${sha256(Buffer.from(`${a.user}|${b.client_msg_id}`)).slice(0, 32)}`, source: 'client', threads: [{ source: 'client', id: thread }], actor: { source: 'client', id: a.user }, human: true, addressed: 'direct', at: iso(), text: b.text, channel: { source: 'client', thread, address: { device: a.device } }, meta: { client_msg_id: b.client_msg_id } }
+    if (!triggers.some(t => t.user === a.user && t.id === trigger.id)) routeTrigger(a.user, trigger)
     return { status: 202, ref: 'trigger', body: trigger }
   })
   on('POST', '/v1/bot/actions/{id}', async c => {
@@ -526,8 +532,8 @@ export async function startFake(opts: FakeOptions = {}) {
     // Settled here without waking the engine; a ticket-bound message gets a follow-up Trigger
     // on the same source and thread (daily-tools host interface).
     if (msg.ticketId) {
-      const trigger = { id: `trg_action_${b.message_id}_${action.id}`, source: msg.channel.source, threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: a.user }, human: true, at: iso(), text: action.label, channel: msg.channel, meta: { action: { messageId: b.message_id, actionId: action.id, kind: b.kind } } }
-      if (!triggers.some(t => t.id === trigger.id)) { out('trigger', trigger); triggers.push({ user: a.user, ...trigger }) }
+      const trigger = { id: `trg_action_${sha256(Buffer.from(`${b.message_id}|${action.id}`)).slice(0, 32)}`, source: msg.channel.source, threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: a.user }, human: true, at: iso(), text: action.label, channel: msg.channel, meta: { action: { messageId: b.message_id, actionId: action.id, kind: b.kind } } }
+      if (!triggers.some(t => t.user === a.user && t.id === trigger.id)) { out('trigger', trigger); triggers.push({ user: a.user, ...trigger }) }
     }
     return { status: 204 }
   })
@@ -536,7 +542,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const active = activeInstance(a.user)
     if (active?.kind !== 'device' || active.device_id !== a.device) throw new HttpError(403, 'forbidden', 'only the active device instance may post outbox messages')
     let n = 0
-    for (const m of b.messages) if (!outbox.some(o => o.id === m.id)) { fanOut(a.user, m); n++ }
+    for (const m of b.messages) if (!outbox.some(o => o.user === a.user && o.id === m.id)) { fanOut(a.user, m); n++ }
     return { ref: 'api#/$defs/accepted', body: { accepted: n } }
   })
   on('POST', '/v1/deliveries', async c => {
