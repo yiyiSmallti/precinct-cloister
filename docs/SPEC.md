@@ -17,7 +17,7 @@
 contracts/                 TaskSpec, Event, Snapshot, Policy, BotInstance, Lease, SyncObject, Trigger(入站), OutboxMessage, AuditRecord, GatewayContext 的 JSON Schema 与 API 表（v1 已发布，见 contracts/README.md）
 fake/                      Cloister API v1 的内存假实现 + 假企微，供 Gatehouse / Dovetail 联调
 services/access            企微 OAuth/扫码、加入组织、设备注册与审批、org_token、工作区密钥、策略下发、客户端长连接入口
-services/sync              对象存储网关：内容寻址 put/get、JSONL 追加、快照元数据、SQLite 变更流、租约（Redis 锁 + TTL）
+services/sync              对象存储网关：内容寻址 put/get、JSONL 追加、快照元数据、SQLite 变更流、租约（Postgres 行 + TTL + generation 栅栏）
 services/bothost           Sources、程序化过滤、BotInstance、唤醒与交付、每用户串行、Outbox 补发、总 bot 实例
 services/orchestrator      Go；执行器接口、containerd 实现、任务与 daily 回合进程生命周期、快照、事件发射
 services/org               目录（企微通讯录同步）、策略三级合并与版本、投递、组织知识最小实现、审计写入与查询
@@ -42,7 +42,8 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 - 对象：文件按 sha256 内容寻址，去重；会话 JSONL 按 4 MB 分段追加；快照 = 文件清单 + 分段指针 + dsh home 的 sessions 目录清单 + profile lock。
 - bot 工作区：`orchestrator.sqlite` 以 SQLite session extension 或触发器表产出记录级变更流（表名 + 主键 + 操作 + 行 JSON），同步传变更流而非整库；接收端重放。trigger/decision/effect/outbox 不可变可直接并集；ticket/assignment 按激活方为准，冲突记录写入 `sync_conflicts` 由 Alcove 呈现。
-- 租约：`lease:<workspace_id>` Redis key，持有者 + TTL（默认 30 min，持有方心跳续租）；转移需当前持有者确认或 TTL 过期/管理员强制。
+- 租约：Postgres `leases` 行（用户 + 资源为键），持有者 + TTL（默认 30 min，持有方心跳续租）+ generation；转移需当前持有者确认或 TTL 过期/强制回收。每次写入在同一事务里锁租约行并核对 lease_token，所以失去租约的一方连已经发出的请求也写不进去（栅栏）。这一点 Redis 锁做不到与写入同事务，故首期不用 Redis。
+- 存储后端：blob 与 JSONL 分段首期写本地目录（`BlobStore`，内容寻址、校验后原子落盘），单机部署够用；接 MinIO/S3 时只换 `BlobStore` 实现，接口与元数据表不变。
 
 ### 3.3 bot 宿主
 

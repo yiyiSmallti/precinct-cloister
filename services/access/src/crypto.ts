@@ -29,18 +29,28 @@ export class TokenSigner {
     return `${head}.${body}.${b64url(sig)}`
   }
   /** Returns claims when the signature is valid and the token is not expired; null otherwise. */
-  verify(token: string, now = Date.now()): OrgClaims | null {
-    const parts = token.split('.')
-    if (parts.length !== 3) return null
-    try {
-      const head = JSON.parse(Buffer.from(parts[0], 'base64url').toString())
-      if (head.alg !== 'EdDSA') return null
-      if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), this.publicKey, Buffer.from(parts[2], 'base64url'))) return null
-      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString()) as OrgClaims
-      if (typeof claims.exp !== 'number' || claims.exp * 1000 <= now) return null
-      return claims
-    } catch { return null }
-  }
+  verify(token: string, now = Date.now()): OrgClaims | null { return verifyOrgToken(this.publicKey, token, now) }
+}
+
+/** Loads an org_token verification key from an Ed25519 public key PEM, or derives it from the private key PEM. */
+export function orgTokenPublicKey(pem: string): KeyObject {
+  const k = pem.includes('PRIVATE KEY') ? createPublicKey(createPrivateKey(pem)) : createPublicKey(pem)
+  if (k.asymmetricKeyType !== 'ed25519') throw new Error('org_token key must be Ed25519')
+  return k
+}
+
+/** Verifies an org_token (EdDSA JWT) with the public key. Returns claims, or null if invalid or expired. */
+export function verifyOrgToken(publicKey: KeyObject, token: string, now = Date.now()): OrgClaims | null {
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const head = JSON.parse(Buffer.from(parts[0], 'base64url').toString())
+    if (head.alg !== 'EdDSA') return null
+    if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), publicKey, Buffer.from(parts[2], 'base64url'))) return null
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString()) as OrgClaims
+    if (typeof claims.exp !== 'number' || claims.exp * 1000 <= now) return null
+    return claims
+  } catch { return null }
 }
 
 export const secret = (prefix: string) => `${prefix}_${randomBytes(32).toString('base64url')}`

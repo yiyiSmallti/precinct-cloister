@@ -1,5 +1,5 @@
-# Single-machine deployment (PRD 5). This revision runs Postgres and the access service;
-# sync, bothost, orchestrator and the rest join as they land.
+# Single-machine deployment (PRD 5). This revision runs Postgres, access and sync;
+# bothost, orchestrator and the rest join as they land.
 # Secrets come from .env next to this file (see .env.example). `--profile fake-wecom` adds the
 # fake WeCom for trials without a real self-built app.
 services:
@@ -36,6 +36,20 @@ services:
     secrets: [signing_key]
     ports: ["8080:8080"]
 
+  sync:
+    build: { context: ../.., dockerfile: services/sync/Dockerfile }
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://cloister:${POSTGRES_PASSWORD}@postgres:5432/cloister
+      CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
+      # Only the public half is used, to verify org_token.
+      CLOISTER_SIGNING_KEY_FILE: /run/secrets/signing_key
+      CLOISTER_BLOB_DIR: /data/blobs
+    secrets: [signing_key]
+    volumes: [blobs:/data/blobs]
+    ports: ["8081:8081"]
+
   fake-wecom:
     profiles: [fake-wecom]
     build: { context: ../.., dockerfile: services/access/Dockerfile }
@@ -50,3 +64,4 @@ secrets:
 
 volumes:
   pgdata:
+  blobs:

@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "c1": "node c1.ts",
-    "fake-wecom": "node fake-wecom.ts"
+    "fake-wecom": "node fake-wecom.ts",
+    "sync": "node sync.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",
