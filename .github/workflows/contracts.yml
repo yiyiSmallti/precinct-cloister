@@ -1,9 +1,10 @@
 name: contracts
 on:
-  push:
-    paths: ['contracts/**', 'fake/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml']
   pull_request:
-    paths: ['contracts/**', 'fake/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml']
+    paths: ['contracts/**', 'fake/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml', '!**/*.md']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     runs-on: ubuntu-latest

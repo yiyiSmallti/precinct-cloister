@@ -1,9 +1,10 @@
 name: e2e
 on:
-  push:
-    paths: ['services/**', 'e2e/**', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml']
   pull_request:
-    paths: ['services/**', 'e2e/**', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml']
+    paths: ['services/**', 'e2e/**', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   c1:
     runs-on: ubuntu-latest
