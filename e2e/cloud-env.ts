@@ -209,7 +209,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
         CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
         SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
         ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations'),
-        SANDBOX_DAILY_CMD: '/usr/local/bin/node /opt/cloister/daily-engine.js', CLOISTER_BOT_DIR: botDir, BOTHOST_DAILY_ADDR: dailyHost
+        SANDBOX_DAILY_CMD: '/usr/local/bin/node /opt/cloister/daily-engine.js', CLOISTER_BOT_DIR: botDir, CLOISTER_DAILY_RUN_DIR: join(work, 'run'), BOTHOST_DAILY_ADDR: dailyHost
       }, orchDir)
       await ready(orch, orc, '/internal/v1/health')
     }

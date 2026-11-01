@@ -63,6 +63,7 @@ class EngineConn {
   lastActivity = Date.now()
   idleAsked = false; retryAt = 0
   private buf = ''
+  inbound: Promise<unknown> = Promise.resolve()
   // A multibyte character can be split across chunks.
   private dec = new StringDecoder('utf8')
   private nextId = 1
@@ -260,7 +261,7 @@ export class DailyHost {
   private accept(sock: net.Socket) {
     const c = new EngineConn(sock)
     sock.setNoDelay(true)
-    sock.on('data', (chunk: Buffer) => c.feed(chunk, line => { void this.frame(c, line) }))
+    sock.on('data', (chunk: Buffer) => c.feed(chunk, line => this.frame(c, line)))
     sock.on('error', () => {})
     sock.on('close', () => this.detach(c))
     // An engine that does not say hello is dropped.
@@ -276,11 +277,15 @@ export class DailyHost {
     if (!this.stopped) this.wake(c.user)
   }
 
-  private async frame(c: EngineConn, line: string) {
+  /** Answers to our requests settle at once; the engine's own requests and notifications run one at a time, in wire order. */
+  private frame(c: EngineConn, line: string) {
     c.lastActivity = Date.now()
     let f: any
     try { f = JSON.parse(line) } catch { return c.write({ jsonrpc: '2.0', id: null, error: { code: E.parse, message: 'parse error' } }) }
     if (f && typeof f === 'object' && !f.method && f.id !== undefined) return c.answer(f.id, f)
+    c.inbound = c.inbound.then(() => this.handle(c, f), () => this.handle(c, f))
+  }
+  private async handle(c: EngineConn, f: any) {
     if (!f || typeof f.method !== 'string') return c.write({ jsonrpc: '2.0', id: f?.id ?? null, error: { code: E.invalid, message: 'invalid request' } })
     const reply = (result: unknown) => { if (f.id !== undefined) c.write({ jsonrpc: '2.0', id: f.id, result }) }
     const fail = (e: RpcError) => { if (f.id !== undefined) c.write({ jsonrpc: '2.0', id: f.id, error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } }) }

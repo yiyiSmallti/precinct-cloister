@@ -29,6 +29,7 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | `CLOISTER_SYNC_URL` | sync 服务 |
 | `SANDBOX_DAILY_CMD` | daily 回合进程入口，默认 `/usr/local/bin/dsh --profile daily` |
 | `CLOISTER_BOT_DIR` | 每用户 bot 工作区与 dsh home 的宿主目录（跨次保留），默认 `/var/lib/cloister/bots` |
+| `CLOISTER_DAILY_RUN_DIR` | daily 回合进程的 socket 目录（按 runner id 分，路径短，不受用户 id 长度影响），默认 `/run/cloister/daily` |
 | `BOTHOST_DAILY_ADDR` | bothost 的 daily 宿主端口，默认 `bothost:8084` |
 | `HOST` / `PORT` | 默认 `0.0.0.0:8082` |
 

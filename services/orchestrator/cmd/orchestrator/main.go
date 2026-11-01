@@ -91,6 +91,7 @@ func main() {
 	}, st, sc, ex, iss)
 	dm := daily.New(daily.Config{
 		BotDir:      env("CLOISTER_BOT_DIR", "/var/lib/cloister/bots"),
+		RunDir:      env("CLOISTER_DAILY_RUN_DIR", "/run/cloister/daily"),
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
 		Args:        strings.Fields(env("SANDBOX_DAILY_CMD", "/usr/local/bin/dsh --profile daily")),
 		UID:         uint32(uid), GID: uint32(gid), Upstreams: upstreams,

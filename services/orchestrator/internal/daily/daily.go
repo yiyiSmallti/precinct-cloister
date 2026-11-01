@@ -37,6 +37,7 @@ import (
 
 type Config struct {
 	BotDir      string   // per-user bot workspace and dsh home, kept between runs (persistent disk)
+	RunDir      string   // per-run sockets, by runner id: unix socket paths must stay short whatever the user id
 	SecretsRoot string   // per-run token files (tmpfs)
 	Args        []string // the engine: dsh --profile daily
 	UID, GID    uint32
@@ -153,7 +154,7 @@ func (m *Manager) Ensure(ctx context.Context, user, orgID, dshVersion, leaseToke
 func (m *Manager) start(ctx context.Context, r *run, orgID, dshVersion string) (err error) {
 	base := filepath.Join(m.cfg.BotDir, r.User)
 	ws, home := filepath.Join(base, "workspace"), filepath.Join(base, "home")
-	r.sockDir = filepath.Join(base, "run-"+r.RunnerID)
+	r.sockDir = filepath.Join(m.cfg.RunDir, r.RunnerID)
 	r.secrets = filepath.Join(m.cfg.SecretsRoot, r.RunnerID)
 	for _, d := range []string{ws, home, r.sockDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
