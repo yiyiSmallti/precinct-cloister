@@ -60,21 +60,28 @@ export class EventHub {
     this.queue = this.queue.then(fn).catch(e => console.error('event delivery failed:', (e as Error).message))
   }
 
-  /** Persists an event for one device and notifies every replica. type/fields follow api#/$defs/server_event. */
-  async publish(deviceId: string, ev: Record<string, unknown>) {
+  /**
+   * Persists an event for one device and notifies every replica. type/fields follow api#/$defs/server_event.
+   * Pass a transaction's client to make the event part of that transaction (it is then sent on its commit).
+   */
+  async publish(deviceId: string, ev: Record<string, unknown>, inTx?: pg.PoolClient) {
+    if (inTx) return this.insert(inTx, deviceId, ev)
     const c = await this.db.connect()
     try {
       await c.query('BEGIN')
-      // One publisher per device at a time: ids for a device are allocated and committed in the same order.
-      await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, deviceId])
-      await c.query('INSERT INTO device_events(device_id, event) VALUES ($1, $2)', [deviceId, ev])
-      // Sent on commit; the payload names the device so replicas know which streams to catch up.
-      await c.query("SELECT pg_notify('cloister_events', $1)", [deviceId])
+      await this.insert(c, deviceId, ev)
       await c.query('COMMIT')
     } catch (e) {
       await c.query('ROLLBACK').catch(() => {})
       throw e
     } finally { c.release() }
+  }
+  private async insert(c: pg.PoolClient, deviceId: string, ev: Record<string, unknown>) {
+    // One publisher per device at a time: ids for a device are allocated and committed in the same order.
+    await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, deviceId])
+    await c.query('INSERT INTO device_events(device_id, event) VALUES ($1, $2)', [deviceId, ev])
+    // Sent on commit; the payload names the device so replicas know which streams to catch up.
+    await c.query("SELECT pg_notify('cloister_events', $1)", [deviceId])
   }
   async publishUser(orgUserId: string, ev: Record<string, unknown>) {
     const devs = await this.db.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved'", [orgUserId])
@@ -106,7 +113,7 @@ export class EventHub {
     for (const s of this.streams.get(deviceId) ?? []) {
       // attach() is still reading the backlog; it reads again before going live.
       if (s.loading) s.dirty = true
-      else await this.catchUp(s)
+      else await this.catchUp(s).catch(e => this.drop(s, e))
     }
   }
 
@@ -120,10 +127,18 @@ export class EventHub {
     let ping: NodeJS.Timeout | undefined
     res.on('close', () => { clearInterval(ping); set.delete(s) })
     // Read until no notification arrived during the read, so nothing published meanwhile is missed.
-    do { s.dirty = false; await this.catchUp(s) } while (s.dirty && !res.writableEnded)
+    try {
+      do { s.dirty = false; await this.catchUp(s) } while (s.dirty && !res.writableEnded)
+    } catch (e) { return this.drop(s, e) }
     s.loading = false
     if (res.destroyed || res.writableEnded) return
     ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+  }
+  /** Ends a stream whose read failed; the client reconnects with Last-Event-ID and resumes from its cursor. */
+  private drop(s: Stream, e: unknown) {
+    console.error('event stream read failed, closing it:', (e as Error).message)
+    this.streams.get(s.deviceId)?.delete(s)
+    s.res.end()
   }
   /** Closes a device's open streams (after revoke). */
   close(deviceId: string) { for (const s of this.streams.get(deviceId) ?? []) s.res.end() }

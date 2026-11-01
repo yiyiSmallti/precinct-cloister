@@ -177,8 +177,10 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
 
   app.post('/v1/access/leave', async (req, reply) => {
     const a = await orgAuth(req)
-    await db.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE device_id = $1", [a.device, a.user])
-    await audit(db, { origin: 'access', actor: a.user, action: 'org.leave', resource: `device:${a.device}` })
+    await tx(db, async c => {
+      await c.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE device_id = $1", [a.device, a.user])
+      await audit(c, { origin: 'access', actor: a.user, action: 'org.leave', resource: `device:${a.device}` })
+    })
     events.close(a.device)
     return reply.code(204).send()
   })
@@ -217,14 +219,18 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const { id: deviceId, action } = req.params as { id: string; action: string }
     const next = ({ approve: 'approved', reject: 'rejected', revoke: 'revoked' } as Record<string, string>)[action]
     if (!next) throw new HttpError(400, 'invalid_request', 'action must be approve, reject or revoke')
-    const r = await db.query(`UPDATE devices SET state = $2, decided_by = $3, approved_at = CASE WHEN $2 = 'approved' THEN now() ELSE approved_at END
-      WHERE device_id = $1 AND (state = 'pending' OR ($2 = 'revoked' AND state = 'approved')) RETURNING *`, [deviceId, next, admin])
-    const d = r.rows[0]
-    if (!d) throw new HttpError(409, 'invalid_state', `device not found or cannot ${action} from its current state`)
-    await audit(db, { origin: 'console', actor: admin, action: `device.${action}`, resource: `device:${deviceId}`, on_behalf_of: d.org_user_id })
-    await events.publish(deviceId, { type: 'device.state', device_state: next })
-    // The hub ends the device's streams right after it has written the wipe frame.
-    if (next === 'revoked') await events.publish(deviceId, { type: 'wipe' })
+    // State change, audit and events commit together: a failure rolls all back, success leaves a replayable wipe.
+    const d = await tx(db, async c => {
+      const r = await c.query(`UPDATE devices SET state = $2, decided_by = $3, approved_at = CASE WHEN $2 = 'approved' THEN now() ELSE approved_at END
+        WHERE device_id = $1 AND (state = 'pending' OR ($2 = 'revoked' AND state = 'approved')) RETURNING *`, [deviceId, next, admin])
+      const d = r.rows[0]
+      if (!d) throw new HttpError(409, 'invalid_state', `device not found or cannot ${action} from its current state`)
+      await audit(c, { origin: 'console', actor: admin, action: `device.${action}`, resource: `device:${deviceId}`, on_behalf_of: d.org_user_id })
+      await events.publish(deviceId, { type: 'device.state', device_state: next }, c)
+      // The hub ends the device's streams right after it has written the wipe frame.
+      if (next === 'revoked') await events.publish(deviceId, { type: 'wipe' }, c)
+      return d
+    })
     return deviceView(d)
   })
 
