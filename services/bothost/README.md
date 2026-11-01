@@ -41,7 +41,7 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 - Outbox：只接受当前激活设备的提交，按消息 id 幂等，发给该用户所有已批准设备（`outbox.message`）。
 - 按钮：confirm / reject / later 由宿主直接落账，每条消息只落一次（同一按钮重复返回 204，另一按钮 409），写审计；带 `ticketId` 的消息补发一个同 source 同线程的 Trigger（`meta.action`）。
 - 投递：`POST /v1/deliveries` 用 orchestrator 签的 `biz:inbox.post:<收件人>` 令牌，作为收件人的 `delivery` Trigger 进入队列。
-- 在线判定：access 在设备事件流打开期间每次 ping 刷新 `device_presence`，最后一条流关闭时清空。
+- 在线判定：access 在设备事件流打开期间每次 ping 刷新 `device_presence`；流关闭后不清空，等它过期（多个 access 副本时另一个副本可能还连着）。
 
 ## 测试
 

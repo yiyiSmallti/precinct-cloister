@@ -18,6 +18,8 @@ import type { EventHub } from '@precinct/cloister-access/events'
 import type { Config } from './config.ts'
 
 const BOT_LOCK = 727006
+/** access's per-device publish lock (events.ts); taken here for all of a user's devices in sorted order. */
+const PUBLISH_LOCK = 727003
 
 type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
 interface Caller { user: string; device?: string; bearer?: string }
@@ -61,7 +63,17 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   const instances = async (q: Queryable, user: string) => (await q.query('SELECT * FROM bot_instances WHERE org_user_id = $1 ORDER BY kind, instance_id', [user])).rows as InstanceRow[]
   const approvedDevices = async (q: Queryable, user: string) =>
     (await q.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [user])).rows.map(r => r.device_id as string)
+  /**
+   * Takes the publish locks of all the user's devices, in device order, before this transaction publishes anything.
+   * Publishing to one device and then to others in a different order could deadlock with other publishers (task
+   * events, lease changes), which take them in device order too. Re-entrant within the transaction. Not held across
+   * calls to sync, whose lease.changed takes the same locks.
+   */
+  async function lockDevices(c: pg.PoolClient, user: string) {
+    for (const dev of await approvedDevices(c, user)) await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, dev])
+  }
   async function toUser(c: pg.PoolClient, user: string, ev: Record<string, unknown>) {
+    await lockDevices(c, user)
     for (const dev of await approvedDevices(c, user)) await events.publish(dev, ev, c)
   }
   /** Stores and fans out outbox messages (client channel: every approved device of the user). Returns how many were new. */
@@ -85,15 +97,19 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   }
   /** Sends the pending triggers as one turn to the active device instance, unless a turn is still open. Caller holds the lock. */
   async function dispatch(c: pg.PoolClient, user: string) {
-    if ((await c.query("SELECT 1 FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rowCount) return
     const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
     if (!active || active.kind !== 'device') return
     const pending = (await c.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
     if (!pending.length) return
-    const turnId = id('turn')
-    await c.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state) VALUES ($1, $2, $3, 'open')", [turnId, user, active.instance_id])
-    await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, pending.map(p => p.trigger_id), turnId])
-    await events.publish(active.device_id!, { type: 'bot.turn', turn: { turn_id: turnId, triggers: pending.map(p => p.trigger) } }, c)
+    await lockDevices(c, user)
+    // A new turn goes out only when none is open (per-user serial).
+    if (!(await c.query("SELECT 1 FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rowCount) {
+      const turnId = id('turn')
+      await c.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state) VALUES ($1, $2, $3, 'open')", [turnId, user, active.instance_id])
+      await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, pending.map(p => p.trigger_id), turnId])
+      await events.publish(active.device_id!, { type: 'bot.turn', turn: { turn_id: turnId, triggers: pending.map(p => p.trigger) } }, c)
+    }
+    // Messages are waiting on an offline device, whether or not a turn is already out to it.
     if (!(await online(c, active.device_id!)) && !active.offline_noticed_at) {
       // Once per offline spell: the turn waits on the device's stream; tell the user and offer the switch back.
       const name = active.display_name ?? (await c.query('SELECT name FROM devices WHERE device_id = $1', [active.device_id])).rows[0]?.name ?? active.device_id
@@ -206,6 +222,13 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       await lockUser(c, a.user)
       const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [a.user])).rows[0] as InstanceRow | undefined
       if (active?.kind !== 'device' || active.device_id !== a.device) throw new HttpError(403, 'forbidden', 'only the active device instance may post outbox messages')
+      if (b.turn_id) {
+        // The answer to a turn this instance was given and that is still open (or a retry of one it closed); a turn
+        // cancelled by a switch was requeued and its answer must not go out.
+        const turn = (await c.query('SELECT instance_id, state FROM bot_turns WHERE turn_id = $1 AND org_user_id = $2', [b.turn_id, a.user])).rows[0]
+        if (!turn || turn.instance_id !== active.instance_id || turn.state === 'cancelled')
+          throw new HttpError(409, 'conflict', `turn ${b.turn_id} is not an open turn of this instance`)
+      }
       const n = await fanOut(c, a.user, b.messages, b.turn_id)
       if (b.turn_id) {
         const closed = await c.query("UPDATE bot_turns SET state = 'done', closed_at = now() WHERE turn_id = $1 AND org_user_id = $2 AND state = 'open'", [b.turn_id, a.user])

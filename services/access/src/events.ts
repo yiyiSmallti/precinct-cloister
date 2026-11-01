@@ -127,22 +127,19 @@ export class EventHub {
     const set = this.streams.get(deviceId) ?? new Set(); set.add(s); this.streams.set(deviceId, set)
     // Cleanup is registered before any await, so a client that leaves during replay is not retained.
     let ping: NodeJS.Timeout | undefined
-    res.on('close', () => {
-      clearInterval(ping); set.delete(s)
-      // Last local stream gone: offline until a stream (here or on another replica) reports in again.
-      if (!set.size) void this.presence(deviceId, false)
-    })
+    // On close the presence is left to expire: another replica may still hold a stream for this device.
+    res.on('close', () => { clearInterval(ping); set.delete(s) })
     // Read until no notification arrived during the read, so nothing published meanwhile is missed.
     try {
       do { s.dirty = false; await this.catchUp(s) } while (s.dirty && !res.writableEnded)
     } catch (e) { return this.drop(s, e) }
     s.loading = false
     if (res.destroyed || res.writableEnded) return
-    void this.presence(deviceId, true)
-    ping = setInterval(() => { res.write(': ping\n\n'); void this.presence(deviceId, true) }, PING_MS)
+    void this.presence(deviceId)
+    ping = setInterval(() => { res.write(': ping\n\n'); void this.presence(deviceId) }, PING_MS)
   }
-  private async presence(deviceId: string, online: boolean) {
-    await this.db.query(`INSERT INTO device_presence(device_id, seen_at) VALUES ($1, ${online ? 'now()' : 'NULL'})
+  private async presence(deviceId: string) {
+    await this.db.query(`INSERT INTO device_presence(device_id, seen_at) VALUES ($1, now())
       ON CONFLICT (device_id) DO UPDATE SET seen_at = EXCLUDED.seen_at`, [deviceId]).catch(e => console.error('presence update failed:', (e as Error).message))
   }
   /** Ends a stream whose read failed; the client reconnects with Last-Event-ID and resumes from its cursor. */
