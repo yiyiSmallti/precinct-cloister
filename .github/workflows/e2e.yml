@@ -36,3 +36,37 @@ jobs:
         with:
           name: e2e-report
           path: e2e/report/
+  c5:
+    # Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/orchestrator/go.mod
+          cache-dependency-path: services/orchestrator/go.sum
+      - run: npm ci
+      - name: Orchestrator build and vet
+        working-directory: services/orchestrator
+        run: go build ./... && go vet ./...
+      - name: C5 credential isolation and sandbox lifecycle
+        run: sudo -E env "PATH=$PATH" node e2e/c5.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report-c5
+          path: e2e/report/

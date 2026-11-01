@@ -20,6 +20,7 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 | `CLOISTER_BLOB_DIR` | blob 与分段的存放目录 |
 | `CLOISTER_BLOB_MAX_BYTES` | 单个 blob 上限，默认 256 MiB |
 | `CLOISTER_LEASE_TTL_S` | acquire 不带 ttl_s 时的租约时长，默认 1800 |
+| `CLOISTER_SERVICE_TOKEN` | 可选。Cloister 内部服务（orchestrator）的令牌：带 `X-Cloister-On-Behalf-Of: <org_user_id>` 头代用户读写，调用方不是设备，所以不能 reclaim |
 
 ## 设计要点
 

@@ -62,6 +62,14 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 事件：dsh JSON-RPC 事件聚合为 Event（契约），发到 bothost 的 task-events Source；审批/提问类事件先到该用户 Router。
 - 凭据：容器 env 白名单；包装器 `gh`/`lark-cli`/`cloister-cli` 从 tmpfs 读 business_token；镜像构建期扫描无密钥。
 
+实现说明（PR 4，`services/orchestrator`）：
+
+- 沙盒根文件系统用目录（`SANDBOX_ROOTFS`，只读挂载）而不是镜像拉取，镜像构建留到发布流水线；e2e 用宿主的 node 现场拼一个最小 rootfs。
+- 网络：容器只有自己的 loopback，不放通任何地址；出口是每个任务一个 unix socket 反向代理（只转发 `/gatehouse/` 与 `/cloister/` 前缀，加 `X-Cloister-Task`，其余 403），socket 目录只读挂进沙盒。这样"只放通 Gatehouse 与 Cloister API"不依赖 iptables。
+- 凭据：business_token 是编排器用 Ed25519 签的短期 JWT（最长 1 小时），写在宿主 tmpfs（`/dev/shm/cloister/<task>`）上，只读挂到 `/run/cloister/secrets`，TTL 过 80% 时轮换；沙盒停止时先删凭据再拆容器。env 整体替换为白名单。
+- 工作区：启动时从 sync 拉指定 revision（或快照）物化到任务目录；暂停/结束时提交新 revision（author kind `task`），dsh session 文件追加到 `sessions/<file>` 流，然后把租约交回 `return_to` 设备。取消不回写。
+- 未做：工作区静态加密密钥、gVisor/Kata 运行时、daily 档位的空闲退出（PR 5 随 bothost 做）。
+
 ### 3.5 watchdog
 
 - 规则：Ticket 超过 N 分钟无 report；同一工具调用参数连续重复 ≥ 5 次；回合数超阈值无进展；沙盒 CPU 长期打满无事件；bothost/gatehouse 健康探测失败。

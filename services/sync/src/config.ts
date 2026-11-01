@@ -14,6 +14,8 @@ export interface Config {
   blobMaxBytes: number
   /** Default lease TTL when acquire has no ttl_s (SPEC 3.2: 30 min). */
   leaseTtlS: number
+  /** Shared bearer for Cloister services (orchestrator) acting on behalf of a user; unset disables it. */
+  serviceToken?: string
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -33,6 +35,7 @@ export function loadConfig(env = process.env): Config {
     tokenKeyPem,
     blobDir: need(env, 'CLOISTER_BLOB_DIR'),
     blobMaxBytes: Number(env.CLOISTER_BLOB_MAX_BYTES ?? 256 * 1024 * 1024),
-    leaseTtlS: Number(env.CLOISTER_LEASE_TTL_S ?? 1800)
+    leaseTtlS: Number(env.CLOISTER_LEASE_TTL_S ?? 1800),
+    serviceToken: env.CLOISTER_SERVICE_TOKEN || undefined
   }
 }

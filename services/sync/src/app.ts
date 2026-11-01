@@ -6,7 +6,7 @@
 // lease_token inside the same transaction, so a holder that lost its lease (transfer, reclaim, expiry)
 // cannot write, not even with a request that started before it lost it.
 import { Readable } from 'node:stream'
-import type { KeyObject } from 'node:crypto'
+import { timingSafeEqual, type KeyObject } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
 import type pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
@@ -76,8 +76,18 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return ws
   }
 
+  const serviceToken = cfg.serviceToken ? Buffer.from(cfg.serviceToken) : undefined
   async function orgAuth(req: FastifyRequest): Promise<Caller> {
-    const claims = verifyOrgToken(tokenKey, (req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+    const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    // A Cloister service (the orchestrator, writing back a task's workspace) acts in a user's namespace. It has no
+    // device, so it cannot acquire leases; it writes only with a lease token a device handed to the task.
+    const b = Buffer.from(bearer)
+    if (serviceToken && b.length === serviceToken.length && timingSafeEqual(b, serviceToken)) {
+      const onBehalf = String(req.headers['x-cloister-on-behalf-of'] ?? '')
+      if (!ID_RE.test(onBehalf)) throw new HttpError(400, 'invalid_request', 'service calls need X-Cloister-On-Behalf-Of: <org_user_id>')
+      return { user: onBehalf, device: '' }
+    }
+    const claims = verifyOrgToken(tokenKey, bearer)
     if (!claims || claims.org_id !== cfg.orgId) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired org_token')
     const r = await db.query('SELECT state, org_user_id FROM devices WHERE device_id = $1', [claims.device_id])
     const row = r.rows[0]
@@ -377,6 +387,7 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const a = await orgAuth(req)
     const r = resourceParam(req, a)
     const b = body(req, 'api#/$defs/lease_reclaim')
+    if (!a.device) throw new HttpError(403, 'forbidden', 'reclaim is a user action from a device')
     return tx(db, async c => {
       await checkHolder(c, a, b.to)
       // The new generation replaces the old holder's token at once; the audit record keeps who was displaced.
