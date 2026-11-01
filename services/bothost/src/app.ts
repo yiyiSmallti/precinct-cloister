@@ -10,6 +10,8 @@ import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
 import { id, orgTokenPublicKey, verifyOrgToken } from '@precinct/cloister-access/crypto'
 import type { Db } from '@precinct/cloister-access/db'
+import type { EventHub } from '@precinct/cloister-access/events'
+import { registerBot } from './bot.ts'
 import type { Config } from './config.ts'
 
 const HANDOVER_LOCK = 727005
@@ -25,9 +27,9 @@ type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
 interface Caller { user: string; device?: string; bearer?: string }
 interface TaskRow { task_id: string; org_user_id: string; workspace_id: string; return_to: Holder | null; spec: any }
 
-export interface AppDeps { cfg: Config; db: Db }
+export interface AppDeps { cfg: Config; db: Db; events: EventHub }
 
-export function buildApp({ cfg, db }: AppDeps) {
+export function buildApp({ cfg, db, events }: AppDeps) {
   const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 4 << 20 })
   const contracts = loadContracts()
   const tokenKey: KeyObject = orgTokenPublicKey(cfg.tokenKeyPem)
@@ -217,6 +219,19 @@ export function buildApp({ cfg, db }: AppDeps) {
     const r = ID_RE.test(snapId) ? await db.query('SELECT org_user_id FROM task_snapshots WHERE snapshot_id = $1', [snapId]) : { rows: [] }
     if (r.rows[0]?.org_user_id !== a.user) throw new HttpError(404, 'not_found', 'snapshot not found')
     return orch('GET', `/internal/v1/snapshots/${snapId}`)
+  })
+
+  /** A sandbox (or org-tools) calling with an orchestrator business token whose scope starts with scopePrefix. */
+  async function bizAuth(req: FastifyRequest, scopePrefix: string) {
+    const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    const c = bizKey ? bizClaims(bizKey, bearer) : null
+    if (!c || c.org_id !== cfg.orgId || !ID_RE.test(c.sub ?? '')) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired business token')
+    if (!c.scope?.startsWith(scopePrefix)) throw new HttpError(403, 'forbidden', `business token scope ${c.scope} does not cover ${scopePrefix}`)
+    return { user: c.sub, scope: c.scope }
+  }
+  registerBot(app, {
+    cfg, db, events, HttpError, body, deviceAuth, bizAuth, syncAs,
+    syncAsDevice: (a, method, path, b) => upstream(cfg.syncUrl, method, path, { bearer: a.bearer, body: b })
   })
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })

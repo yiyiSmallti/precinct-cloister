@@ -9,6 +9,8 @@ import type { Db } from './db.ts'
 
 const PUBLISH_LOCK = 727003
 const RECONNECT_MS = 1000
+/** SSE keep-alive and presence refresh. A device is online while its presence is younger than 2 × this. */
+export const PING_MS = Number(process.env.CLOISTER_STREAM_PING_MS ?? 25_000)
 
 interface Row { id: string; event: any; at: Date }
 interface Stream { deviceId: string; res: ServerResponse; last: number; loading: boolean; dirty: boolean }
@@ -125,14 +127,23 @@ export class EventHub {
     const set = this.streams.get(deviceId) ?? new Set(); set.add(s); this.streams.set(deviceId, set)
     // Cleanup is registered before any await, so a client that leaves during replay is not retained.
     let ping: NodeJS.Timeout | undefined
-    res.on('close', () => { clearInterval(ping); set.delete(s) })
+    res.on('close', () => {
+      clearInterval(ping); set.delete(s)
+      // Last local stream gone: offline until a stream (here or on another replica) reports in again.
+      if (!set.size) void this.presence(deviceId, false)
+    })
     // Read until no notification arrived during the read, so nothing published meanwhile is missed.
     try {
       do { s.dirty = false; await this.catchUp(s) } while (s.dirty && !res.writableEnded)
     } catch (e) { return this.drop(s, e) }
     s.loading = false
     if (res.destroyed || res.writableEnded) return
-    ping = setInterval(() => res.write(': ping\n\n'), 25_000)
+    void this.presence(deviceId, true)
+    ping = setInterval(() => { res.write(': ping\n\n'); void this.presence(deviceId, true) }, PING_MS)
+  }
+  private async presence(deviceId: string, online: boolean) {
+    await this.db.query(`INSERT INTO device_presence(device_id, seen_at) VALUES ($1, ${online ? 'now()' : 'NULL'})
+      ON CONFLICT (device_id) DO UPDATE SET seen_at = EXCLUDED.seen_at`, [deviceId]).catch(e => console.error('presence update failed:', (e as Error).message))
   }
   /** Ends a stream whose read failed; the client reconnects with Last-Event-ID and resumes from its cursor. */
   private drop(s: Stream, e: unknown) {

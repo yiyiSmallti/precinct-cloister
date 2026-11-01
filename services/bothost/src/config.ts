@@ -18,6 +18,8 @@ export interface Config {
   dshVersion: string
   /** Lifetime of each business token a task asks for (TaskSpec tokens.business_tokens[].ttl_s). */
   businessTokenTtlS: number
+  /** A device counts as online while its event-stream presence is younger than this (access refreshes it on each ping). */
+  presenceWindowS: number
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -41,6 +43,7 @@ export function loadConfig(env = process.env): Config {
     orchestratorUrl: need(env, 'CLOISTER_ORCHESTRATOR_URL').replace(/\/$/, ''),
     syncUrl: need(env, 'CLOISTER_SYNC_URL').replace(/\/$/, ''),
     dshVersion: env.DSH_VERSION ?? '0.2.1',
-    businessTokenTtlS: Math.min(Number(env.CLOISTER_BIZ_TOKEN_TTL_S ?? 3600), 3600)
+    businessTokenTtlS: Math.min(Number(env.CLOISTER_BIZ_TOKEN_TTL_S ?? 3600), 3600),
+    presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60)
   }
 }

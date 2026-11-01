@@ -16,7 +16,7 @@ await migrate(db, join(dirname(fileURLToPath(import.meta.url)), '..', 'migration
 const events = new EventHub(db, cfg.databaseUrl)
 const pusher = new TaskEventPusher(db, cfg.databaseUrl, events)
 await pusher.start()
-const app = buildApp({ cfg, db })
+const app = buildApp({ cfg, db, events })
 await app.listen({ port: cfg.port, host: cfg.host })
 console.log(`cloister bothost listening on ${cfg.host}:${cfg.port} (org ${cfg.orgId}, orchestrator ${cfg.orchestratorUrl})`)
 

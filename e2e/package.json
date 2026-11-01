@@ -9,7 +9,8 @@
     "fake-wecom": "node fake-wecom.ts",
     "sync": "node sync.ts",
     "c5": "node c5.ts",
-    "c3": "node c3.ts"
+    "c3": "node c3.ts",
+    "bot": "node bot.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",
