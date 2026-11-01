@@ -54,6 +54,7 @@ const env = {
   WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
 }
 const access: ChildProcess = spawn(process.execPath, [join(here, '../services/access/src/main.ts')], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+const accessExited = new Promise(r => access.once('exit', r))
 let accessLog = ''
 access.stdout!.on('data', d => { accessLog += d }); access.stderr!.on('data', d => { accessLog += d })
 
@@ -159,17 +160,34 @@ try {
   })()
   const outsider = await call('POST', '/v1/access/join', { body: { code: oCode, device: { name: 'x', platform: 'linux' } } })
   step('a WeCom login that is not an org member cannot join', outsider.status === 401, outsider.json)
+  const wrongEdition = await call('PUT', '/v1/admin/policy/layers/edition/enterprise', { token: adminToken, body: { rules: newRules } })
+  step('only the served edition layer can be changed', wrongEdition.status === 400, wrongEdition.json)
+
+  // ---------- device limit (policy max_devices_per_user = 2 from the update above) ----------
+  wecom.setLogin('zhangsan')
+  const freshCode = async () => {
+    const r1 = await call('GET', `/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/callback')}`)
+    const r2 = await call('GET', r1.headers.get('location')!)
+    const r3 = await call('GET', r2.headers.get('location')!)
+    return new URL(r3.headers.get('location')!).searchParams.get('code')
+  }
+  const second = await call('POST', '/v1/access/join', { body: { code: await freshCode(), device: { name: '张三的台式机', platform: 'windows' } } })
+  const third = await call('POST', '/v1/access/join', { body: { code: await freshCode(), device: { name: '第三台', platform: 'windows' } } })
+  step('device limit: second device joins, third is refused', second.status === 200 && third.status === 403 && third.json.error === 'forbidden', [second.status, third.json])
 
   // ---------- audit ----------
   const aud = await call('GET', '/v1/admin/audit?limit=100', { token: adminToken })
   const actions = aud.json.map((r: any) => r.action)
   step('audit records conform to contracts', aud.status === 200 && aud.json.every((r: any) => conforms('audit-record', r)))
   step('audit shows register, approval and policy change', ['device.register', 'device.approve', 'policy.update'].every(a => actions.includes(a)), actions)
+  step('a refused registration stays on the audit record', aud.json.some((r: any) => r.action === 'device.register' && r.result === 'denied'), aud.json.slice(0, 3))
   const byUser = await call('GET', '/v1/admin/audit?actor=zhangsan', { token: adminToken })
   step('audit can be filtered by actor', byUser.json.length >= 1 && byUser.json.every((r: any) => r.actor === 'zhangsan'), byUser.json)
 
   // ---------- revoke (F7 slice) ----------
   const rev = await call('POST', `/v1/admin/devices/${deviceId}/revoke`, { token: adminToken })
+  const wiped = await read('event: wipe')
+  step('revoke pushes wipe on the open stream before closing it', wiped.includes('event: wipe'), wiped.slice(-300))
   const after = await call('GET', '/v1/access/policy', { token: org })
   step('revoked device: org_token rejected with revoked + wipe', rev.status === 200 && after.status === 401 && after.json.error === 'revoked' && after.json.wipe === true, after.json)
   const r2 = await call('POST', '/v1/access/refresh', { body: { refresh_token: grant.json.refresh_token } })
@@ -179,8 +197,8 @@ try {
 } catch (err) {
   step('scenario ran to completion', false, String((err as Error).stack ?? err))
 } finally {
-  access.kill('SIGTERM')
-  await new Promise(r => access.once('exit', r))
+  if (access.exitCode === null) access.kill('SIGTERM')
+  await accessExited
   await wecom.close()
   await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`)
   await admin.end()

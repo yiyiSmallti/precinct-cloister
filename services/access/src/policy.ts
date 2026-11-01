@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { V1_DIR } from '@precinct/cloister-contracts'
-import type { Db } from './db.ts'
+import { type Db, tx } from './db.ts'
 
 export interface Layer { level: string; target: string; version: number; rules: any; updated_at: string; updated_by: string }
 
@@ -41,8 +41,12 @@ export async function snapshot(db: Db, orgId: string, user: { org_user_id: strin
 
 /** Replaces one layer's rules and bumps the org policy version. Returns the new version. */
 export async function putLayer(db: Db, level: string, target: string, rules: any, by: string): Promise<number> {
-  const v = Number((await db.query("SELECT nextval('policy_version_seq') AS v")).rows[0].v)
-  await db.query(`INSERT INTO policy_layers(level, target, version, rules, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, now())
+  // One writer at a time, so committed versions only ever increase.
+  return tx(db, async c => {
+  await c.query('SELECT pg_advisory_xact_lock(727002)')
+  const v = Number((await c.query("SELECT nextval('policy_version_seq') AS v")).rows[0].v)
+  await c.query(`INSERT INTO policy_layers(level, target, version, rules, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, now())
     ON CONFLICT (level, target) DO UPDATE SET version = EXCLUDED.version, rules = EXCLUDED.rules, updated_by = EXCLUDED.updated_by, updated_at = now()`, [level, target, v, rules, by])
   return v
+  })
 }

@@ -39,7 +39,7 @@ services:
     build: { context: ../.., dockerfile: services/access/Dockerfile }
     command: ["node", "e2e/fake-wecom.ts"]
     volumes: [../../e2e:/app/e2e:ro]
-    environment: { PORT: "8790" }
+    environment: { PORT: "8790", HOST: "0.0.0.0" }
     ports: ["8790:8790"]
 
 secrets:

@@ -42,7 +42,11 @@ export class EventHub {
   private async deliver(id: number) {
     const r = await this.db.query('SELECT id, device_id, event, at FROM device_events WHERE id = $1', [id])
     const row = r.rows[0]; if (!row) return
-    for (const res of this.streams.get(row.device_id) ?? []) res.write(this.frame(row))
+    for (const res of this.streams.get(row.device_id) ?? []) {
+      res.write(this.frame(row))
+      // A revoked device cannot reconnect, so wipe is the last frame it gets.
+      if (row.event?.type === 'wipe') res.end()
+    }
   }
 
   /** Attaches an SSE response; replays events after lastEventId first. */

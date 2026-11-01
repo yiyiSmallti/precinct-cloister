@@ -16,5 +16,6 @@ await app.listen({ port: cfg.port, host: cfg.host })
 console.log(`cloister access listening on ${cfg.host}:${cfg.port} (org ${cfg.orgId})`)
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, async () => {
-  await app.close(); await events.stop(); await db.end(); process.exit(0)
+  // Open SSE responses would hold app.close() forever; end them first.
+  await events.stop(); await app.close(); await db.end(); process.exit(0)
 })

@@ -136,22 +136,25 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const needApproval = snap.rules?.devices?.require_admin_approval !== false
     const maxDevices = snap.rules?.devices?.max_devices_per_user
     const deviceId = id('dev')
-    await tx(db, async c => {
+    const denied = await tx(db, async c => {
       await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
         ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
       await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
       if (typeof maxDevices === 'number') {
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
-        if (n >= maxDevices) {
-          await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${maxDevices}` })
-          throw new HttpError(403, 'forbidden', `device limit reached (${maxDevices})`)
-        }
+        if (n >= maxDevices) return true
       }
       await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
         needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : 'policy'])
       await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`, reason: needApproval ? 'pending admin approval' : 'auto-approved by policy' })
+      return false
     })
+    if (denied) {
+      // Written outside the transaction so the denial stays on record.
+      await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${maxDevices}` })
+      throw new HttpError(403, 'forbidden', `device limit reached (${maxDevices})`)
+    }
     return grant(deviceId)
   })
 
@@ -216,7 +219,8 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     if (!d) throw new HttpError(409, 'invalid_state', `device not found or cannot ${action} from its current state`)
     await audit(db, { origin: 'console', actor: admin, action: `device.${action}`, resource: `device:${deviceId}`, on_behalf_of: d.org_user_id })
     await events.publish(deviceId, { type: 'device.state', device_state: next })
-    if (next === 'revoked') { await events.publish(deviceId, { type: 'wipe' }); events.close(deviceId) }
+    // The hub ends the device's streams right after it has written the wipe frame.
+    if (next === 'revoked') await events.publish(deviceId, { type: 'wipe' })
     return deviceView(d)
   })
 
@@ -244,7 +248,8 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const probe = { level, target, version: 1, rules }
     const r = contracts.validate('policy#/$defs/layer', probe)
     if (!r.ok) throw new HttpError(400, 'invalid_request', `policy layer: ${r.errors.join('; ')}`)
-    if (level !== 'edition') throw new HttpError(400, 'invalid_request', 'only the edition layer is served before services/org lands (M5)')
+    const served = (await layers(db)).find(l => l.level === 'edition')?.target
+    if (level !== 'edition' || target !== served) throw new HttpError(400, 'invalid_request', `only the served edition layer (edition/${served}) can be changed before services/org lands (M5)`)
     const version = await putLayer(db, level, target, rules, admin)
     await audit(db, { origin: 'policy', actor: admin, action: 'policy.update', resource: `policy:${level}:${target}`, policy_version: version })
     await events.publishAll({ type: 'policy.updated', policy_version: version })

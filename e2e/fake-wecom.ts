@@ -11,7 +11,7 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 export interface FakeMember { userid: string; name: string; department: number[] }
-export interface FakeWecomOptions { port?: number; corpId?: string; secret?: string; members?: FakeMember[] }
+export interface FakeWecomOptions { port?: number; host?: string; corpId?: string; secret?: string; members?: FakeMember[] }
 
 export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   const corpId = opts.corpId ?? 'wwfakecorp'
@@ -62,7 +62,7 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     }
     json({ errcode: 404, errmsg: 'not found' }, 404)
   })
-  await new Promise<void>(r => server.listen(opts.port ?? 0, '127.0.0.1', r))
+  await new Promise<void>(r => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', r))
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   return {
     url, corpId, secret, calls,
@@ -72,6 +72,6 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const f = await startFakeWecom({ port: Number(process.env.PORT ?? 8790) })
+  const f = await startFakeWecom({ port: Number(process.env.PORT ?? 8790), host: process.env.HOST ?? '127.0.0.1' })
   console.log(`fake WeCom on ${f.url} (corpid ${f.corpId}, secret ${f.secret})`)
 }
