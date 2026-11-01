@@ -1,0 +1,242 @@
+// Shared harness for the cloud-sandbox scenarios (C3, C5): a throwaway database, access + sync + orchestrator
+// (+ bothost) as real processes, a fake WeCom, a fake upstream for the sandbox gateway that verifies business
+// tokens, a sandbox rootfs, and the step/report helpers.
+//
+// Needs root, a running containerd (CONTAINERD_ADDRESS, default /run/containerd/containerd.sock), Go (to build
+// the orchestrator) and DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE.
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, verify } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import pg from 'pg'
+import { loadContracts } from '@precinct/cloister-contracts'
+import { startFakeWecom } from './fake-wecom.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+export const reportDir = join(here, 'report')
+export const contracts = loadContracts()
+export const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
+export const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+// ---------- steps and report ----------
+type Step = { name: string; ok: boolean; ms: number; detail?: string }
+export const steps: Step[] = []
+let t0 = Date.now()
+export const resetClock = () => { t0 = Date.now() }
+export const step = (name: string, ok: boolean, detail?: unknown) => {
+  const ms = Date.now() - t0; t0 = Date.now()
+  steps.push({ name, ok, ms, detail: ok ? undefined : JSON.stringify(detail)?.slice(0, 800) })
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + JSON.stringify(detail)?.slice(0, 800)}`)
+}
+export const conforms = (ref: string, data: unknown) => {
+  const r = contracts.validate(ref, data)
+  if (!r.ok) step(`conforms to ${ref}`, false, r.errors)
+  return r.ok
+}
+export function writeReport(file: string, title: string, artifacts: string) {
+  const failed = steps.some(s => !s.ok)
+  mkdirSync(reportDir, { recursive: true })
+  writeFileSync(join(reportDir, file), [
+    `# ${title}`, '',
+    `运行于 ${new Date().toISOString()} · 结果：${failed ? '**失败**' : '**通过**'} · ${steps.filter(s => s.ok).length}/${steps.length} 步`, '',
+    '| # | 步骤 | 结果 | 耗时 ms |', '| --- | --- | --- | --- |',
+    ...steps.map((s, i) => `| ${i + 1} | ${s.name} | ${s.ok ? '通过' : '失败：' + (s.detail ?? '').replace(/\|/g, '\\|')} | ${s.ms} |`), '',
+    artifacts, ''
+  ].join('\n'))
+  return failed
+}
+
+// ---------- HTTP ----------
+export async function call(method: string, url: string, opts: { token?: string; body?: unknown; raw?: Buffer } = {}) {
+  const headers: Record<string, string> = {}
+  if (opts.token) headers.authorization = `Bearer ${opts.token}`
+  let payload: BodyInit | undefined
+  if (opts.raw) { headers['content-type'] = 'application/octet-stream'; payload = new Uint8Array(opts.raw) }
+  else if (opts.body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(opts.body) }
+  const r = await fetch(url, { method, headers, body: payload, redirect: 'manual' })
+  const bytes = Buffer.from(await r.arrayBuffer())
+  let json: any; try { json = bytes.length ? JSON.parse(bytes.toString()) : undefined } catch {}
+  return { status: r.status, json, bytes, headers: r.headers }
+}
+
+/** Opens a device's event stream (access SSE) and collects its frames. */
+export function openStream(access: string, token: string) {
+  const frames: any[] = []
+  const ac = new AbortController()
+  const done = (async () => {
+    try {
+      const r = await fetch(`${access}/v1/access/stream`, { headers: { authorization: `Bearer ${token}` }, signal: ac.signal })
+      const dec = new TextDecoder(); let buf = ''
+      for await (const chunk of r.body as any as AsyncIterable<Uint8Array>) {
+        buf += dec.decode(chunk, { stream: true })
+        let i
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const frame = buf.slice(0, i); buf = buf.slice(i + 2)
+          const data = frame.split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n')
+          if (data) try { frames.push(JSON.parse(data)) } catch {}
+        }
+      }
+    } catch {}
+  })()
+  return {
+    frames,
+    async waitFor(pred: (f: any) => boolean, ms = 30000) {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const f = frames.find(pred); if (f) return f }
+      return undefined
+    },
+    async close() { ac.abort(); await done }
+  }
+}
+
+// ---------- environment ----------
+export interface CloudEnv {
+  access: string; sync: string; orch: string; bothost?: string
+  serviceToken: string; adminToken: string; secretsRoot: string; namespace: string
+  /** Requests the sandbox gateway forwarded to the fake upstream. */
+  seen: { path: string; task?: string; auth?: boolean }[]
+  procs: { name: string; p: ChildProcess; exited: Promise<unknown>; log: string }[]
+  enroll(userid: string, name: string): Promise<{ device: string; token: string }>
+  svc(method: string, path: string, body?: unknown): ReturnType<typeof call>
+  waitEvent(taskId: string, type: string, ms?: number): Promise<{ e: any; all: any[] }>
+  stop(): Promise<void>
+}
+
+export async function startCloud(name: string, opts: { bothost?: boolean } = {}): Promise<CloudEnv> {
+  const baseUrl = process.env.DATABASE_URL
+  if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
+  if (process.getuid?.() !== 0) { console.error(`${name} runs real containers and must run as root`); process.exit(2) }
+
+  const work = mkdtempSync(join(tmpdir(), `cloister-${name}-`))
+  const dbName = `cloister_e2e_${randomBytes(4).toString('hex')}`
+  const admin = new pg.Client({ connectionString: baseUrl })
+  await admin.connect()
+  await admin.query(`CREATE DATABASE ${dbName}`)
+  const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
+
+  const wecom = await startFakeWecom()
+  const orgKey = generateKeyPairSync('ed25519')
+  const bizKey = generateKeyPairSync('ed25519')
+  const port = 20000 + Math.floor(Math.random() * 20000)
+  const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
+  const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
+  const secretsRoot = `/dev/shm/cloister-${name}-${randomBytes(3).toString('hex')}`
+  const namespace = `cloister-e2e-${randomBytes(3).toString('hex')}`
+
+  // Fake Cloister API (org-tools side) and Gatehouse behind the sandbox gateway: verify business tokens.
+  const seen: CloudEnv['seen'] = []
+  const bizPub = createPublicKey(bizKey.privateKey)
+  const checkJwt = (tok: string, scope: string) => {
+    const [h, b, s] = tok.split('.')
+    if (!s || !verify(null, Buffer.from(`${h}.${b}`), bizPub, Buffer.from(s, 'base64url'))) return 'bad signature'
+    const c = JSON.parse(Buffer.from(b, 'base64url').toString())
+    if (c.exp * 1000 <= Date.now()) return 'expired'
+    if (c.scope !== scope) return 'wrong scope'
+    return null
+  }
+  const upstream = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://x')
+    seen.push({ path: u.pathname, task: req.headers['x-cloister-task'] as string | undefined, auth: !!req.headers.authorization })
+    if (u.pathname === '/v1/health') { res.writeHead(200); return res.end('{"status":"ok"}') }
+    const why = checkJwt(String(req.headers.authorization ?? '').replace(/^Bearer /, ''), u.searchParams.get('scope') ?? '')
+    res.writeHead(why ? 401 : 200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(why ? { error: 'unauthorized', message: why } : { ok: true }))
+  })
+  await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r))
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`
+
+  const procs: CloudEnv['procs'] = []
+  const start = (pname: string, cmd: string, args: string[], env: Record<string, string | undefined>, cwd?: string) => {
+    const p = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    const rec = { name: pname, p, exited: new Promise(r => p.once('exit', r)), log: '' }
+    p.stdout!.on('data', d => { rec.log += d }); p.stderr!.on('data', d => { rec.log += d })
+    procs.push(rec)
+    return rec
+  }
+  const ready = async (url: string, rec: CloudEnv['procs'][number], path = '/v1/health') => {
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(url + path)).ok) return } catch {}
+      if (rec.p.exitCode !== null) throw new Error(`${rec.name} exited: ${rec.log}`)
+      await sleep(100)
+    }
+    throw new Error(`${rec.name} did not become healthy: ${rec.log.slice(-2000)}`)
+  }
+  const stop = async () => {
+    for (const r of [...procs].reverse()) if (r.p.exitCode === null) r.p.kill('SIGTERM')
+    await Promise.all(procs.map(r => r.exited))
+    upstream.close()
+    await wecom.close()
+    await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`)
+    await admin.end()
+    rmSync(work, { recursive: true, force: true })
+    rmSync(secretsRoot, { recursive: true, force: true })
+  }
+
+  try {
+    const orgPub = orgKey.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    const common = { ...process.env, HOST: '127.0.0.1', DATABASE_URL: dbUrl.toString(), CLOISTER_ORG_ID: 'org_e2e' }
+    const acc = start('access', process.execPath, [join(here, '../services/access/src/main.ts')], {
+      ...common, PORT: String(port), CLOISTER_PUBLIC_URL: access,
+      CLOISTER_SIGNING_KEY: orgKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      CLOISTER_KEK: randomBytes(32).toString('base64'), CLOISTER_ADMIN_TOKEN: adminToken,
+      WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret,
+      WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
+    })
+    await ready(access, acc)
+    const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {
+      ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub
+    })
+    await ready(sync, syn)
+    const rootfs = execFileSync('sh', [join(here, 'sandbox/build-rootfs.sh'), join(work, 'rootfs')], { encoding: 'utf8' }).trim()
+    const orchDir = join(here, '../services/orchestrator')
+    const bin = join(work, 'orchestrator')
+    execFileSync('go', ['build', '-o', bin, './cmd/orchestrator'], { cwd: orchDir, stdio: 'inherit' })
+    const orc = start('orchestrator', bin, [], {
+      ...common, PORT: String(port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
+      CLOISTER_API_URL: upstreamUrl, GATEHOUSE_URL: upstreamUrl,
+      CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+      CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
+      SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
+      ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations')
+    }, orchDir)
+    await ready(orch, orc, '/internal/v1/health')
+    if (opts.bothost) {
+      const bh = start('bothost', process.execPath, [join(here, '../services/bothost/src/main.ts')], {
+        ...common, PORT: String(port + 3), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
+        CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
+        CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e'
+      })
+      await ready(bothost, bh)
+    }
+  } catch (e) {
+    for (const r of procs) console.error(`\n${r.name} log:\n${r.log.slice(-4000)}`)
+    await stop()
+    throw e
+  }
+
+  const svc = (method: string, path: string, body?: unknown) => call(method, orch + path, { token: serviceToken, body })
+  return {
+    access, sync, orch, bothost: opts.bothost ? bothost : undefined, serviceToken, adminToken, secretsRoot, namespace, seen, procs, svc, stop,
+    async enroll(userid, dname) {
+      wecom.setLogin(userid)
+      const a1 = await call('GET', `${access}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)
+      const a2 = await call('GET', a1.headers.get('location')!)
+      const a3 = await call('GET', a2.headers.get('location')!)
+      const code = new URL(a3.headers.get('location')!).searchParams.get('code')
+      const j = await call('POST', `${access}/v1/access/join`, { body: { code, device: { name: dname, platform: 'windows' } } })
+      await call('POST', `${access}/v1/admin/devices/${j.json.device_id}/approve`, { token: adminToken })
+      const g = await call('POST', `${access}/v1/access/refresh`, { body: { refresh_token: j.json.refresh_token } })
+      return { device: j.json.device_id as string, token: g.json.org_token as string }
+    },
+    async waitEvent(taskId, type, ms = 60000) {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) {
+        const r = await svc('GET', `/internal/v1/tasks/${taskId}/events`)
+        const e = (r.json ?? []).find((x: any) => x.type === type)
+        if (e) return { e, all: r.json as any[] }
+      }
+      return { e: undefined, all: ((await svc('GET', `/internal/v1/tasks/${taskId}/events`)).json ?? []) as any[] }
+    }
+  }
+}

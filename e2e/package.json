@@ -8,7 +8,8 @@
     "c1": "node c1.ts",
     "fake-wecom": "node fake-wecom.ts",
     "sync": "node sync.ts",
-    "c5": "node c5.ts"
+    "c5": "node c5.ts",
+    "c3": "node c3.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",
