@@ -178,6 +178,14 @@ func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.H
 		sess = "s_" + sp.TaskID
 	}
 	t := &store.Task{TaskID: sp.TaskID, Spec: sp, ReturnTo: returnTo, State: "pending", SessionID: sess}
+	// Write-back commits on top of the starting revision, so it must be the workspace head; otherwise the
+	// task's work could never be saved. The lease goes straight back to the device.
+	if head, err := m.sync.Latest(ctx, sp.OrgUserID, sp.WorkspaceID); err != nil {
+		return nil, err
+	} else if head != sp.WorkspaceSource.Revision {
+		m.handBack(context.Background(), t)
+		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, not %d; dispatch the current revision", head, sp.WorkspaceSource.Revision)}
+	}
 	if err := m.st.PutTask(ctx, t); err != nil {
 		return nil, err
 	}

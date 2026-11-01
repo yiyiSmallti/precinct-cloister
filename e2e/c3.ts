@@ -132,6 +132,11 @@ try {
   const stale = await pub('POST', `/v1/tasks/${task3}/resume`, {})
   const l3 = await leaseNow()
   step('resuming the older snapshot → 409 revision_conflict; lease stays with the device', stale.status === 409 && stale.json?.error === 'revision_conflict' && l3?.holder?.id === A.device && l3.state === 'held', [stale.json, l3])
+  // The refused resume handed the lease back as a new generation; its token is on the stream again.
+  const back5 = await tokenBack(back4?.generation ?? 0)
+  const old = await pub('POST', '/v1/tasks', { ...req, revision: 1, lease_token: back5?.lease_token, prompt: 'stale dispatch' })
+  const l4 = await leaseNow()
+  step('dispatching a revision that is no longer the head → 409 revision_conflict; lease back with the device', old.status === 409 && old.json?.error === 'revision_conflict' && l4?.holder?.id === A.device && l4.state === 'held', [old.json, l4])
   const cancelled = await pub('POST', `/v1/tasks/${task3}/cancel`)
   step('the paused task can be cancelled', cancelled.json?.state === 'cancelled', cancelled.json)
   await sleep(500)
