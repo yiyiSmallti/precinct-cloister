@@ -8,7 +8,11 @@ export type Db = pg.Pool
 export type Queryable = pg.Pool | pg.PoolClient
 
 export function connect(url: string): Db {
-  return new pg.Pool({ connectionString: url, max: 10 })
+  const pool = new pg.Pool({ connectionString: url, max: 10 })
+  // An idle client that loses its connection emits 'error' on the pool; unhandled, that would kill the process.
+  // The pool drops the broken client and opens a new one on the next query.
+  pool.on('error', err => console.error('postgres idle client error:', err.message))
+  return pool
 }
 
 /** Applies migrations/*.sql in name order, each once, under an advisory lock so replicas don't race. */

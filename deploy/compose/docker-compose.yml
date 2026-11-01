@@ -5,6 +5,7 @@
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: cloister
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -18,6 +19,7 @@ services:
   access:
     build: { context: ../.., dockerfile: services/access/Dockerfile }
     depends_on: { postgres: { condition: service_healthy } }
+    restart: unless-stopped
     environment:
       DATABASE_URL: postgres://cloister:${POSTGRES_PASSWORD}@postgres:5432/cloister
       CLOISTER_PUBLIC_URL: ${CLOISTER_PUBLIC_URL:?set CLOISTER_PUBLIC_URL in .env}

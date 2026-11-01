@@ -136,26 +136,27 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const needApproval = snap.rules?.devices?.require_admin_approval !== false
     const maxDevices = snap.rules?.devices?.max_devices_per_user
     const deviceId = id('dev')
-    const denied = await tx(db, async c => {
+    // Registration and its first grant commit together, so a failed grant leaves no stranded device behind.
+    const out = await tx(db, async c => {
       await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
         ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
       await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
       if (typeof maxDevices === 'number') {
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
-        if (n >= maxDevices) return true
+        if (n >= maxDevices) return null
       }
       await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
         needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : 'policy'])
       await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`, reason: needApproval ? 'pending admin approval' : 'auto-approved by policy' })
-      return false
+      return grant(deviceId, c)
     })
-    if (denied) {
+    if (!out) {
       // Written outside the transaction so the denial stays on record.
       await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${maxDevices}` })
       throw new HttpError(403, 'forbidden', `device limit reached (${maxDevices})`)
     }
-    return grant(deviceId)
+    return out
   })
 
   app.post('/v1/access/refresh', async req => {
