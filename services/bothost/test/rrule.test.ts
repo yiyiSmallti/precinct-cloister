@@ -23,6 +23,19 @@ test('daily across a DST change keeps the wall-clock time', () => {
     ['2026-10-31T13:00:00.000Z', '2026-11-01T14:00:00.000Z', '2026-11-02T14:00:00.000Z'])
 })
 
+test('a first time with milliseconds keeps its first occurrence', () => {
+  assert.deepEqual(take({ at: '2026-11-02T09:00:00.123+08:00', recurrence: 'FREQ=DAILY;COUNT=2', timezone: 'Asia/Shanghai' }, 5),
+    ['2026-11-02T01:00:00.123Z', '2026-11-03T01:00:00.123Z'])
+})
+
+test('a local time skipped by DST moves forward; a repeated one takes the first', () => {
+  // New York springs forward on 2026-03-08 (02:00 → 03:00) and falls back on 2026-11-01 (02:00 → 01:00).
+  assert.deepEqual(take({ at: '2026-03-07T02:30:00-05:00', recurrence: 'FREQ=DAILY', timezone: 'America/New_York' }, 3),
+    ['2026-03-07T07:30:00.000Z', '2026-03-08T07:30:00.000Z', '2026-03-09T06:30:00.000Z'])
+  assert.deepEqual(take({ at: '2026-10-31T01:30:00-04:00', recurrence: 'FREQ=DAILY', timezone: 'America/New_York' }, 2),
+    ['2026-10-31T05:30:00.000Z', '2026-11-01T05:30:00.000Z'])
+})
+
 test('weekly BYDAY starts from the first time and walks the weeks', () => {
   // 2026-11-04 is a Wednesday.
   assert.deepEqual(take({ at: '2026-11-04T08:30:00+08:00', recurrence: 'FREQ=WEEKLY;BYDAY=MO,WE,FR', timezone: 'Asia/Shanghai' }, 4),

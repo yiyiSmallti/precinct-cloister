@@ -276,6 +276,8 @@ func (m *Manager) wait(r *run) {
 
 // Stop ends the user's runner now (the bot moved to a device). The engine gets SIGTERM, then is killed after the grace.
 func (m *Manager) Stop(ctx context.Context, user string) error {
+	// Under the same lock as Ensure, so a stop cannot miss a runner that is still starting.
+	defer m.lock(user)()
 	r := m.get(user)
 	if r == nil {
 		return nil

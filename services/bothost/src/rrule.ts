@@ -51,13 +51,17 @@ function parts(ms: number, tz: string) {
   for (const x of f.formatToParts(ms)) if (x.type !== 'literal') p[x.type] = Number(x.value)
   return { y: p.year, mo: p.month, d: p.day, h: p.hour, mi: p.minute, s: p.second }
 }
-/** UTC instant of a local wall-clock time in tz (a time skipped by DST moves forward by the gap). */
+/**
+ * UTC instant of a local wall-clock time in tz. A time that exists twice (DST ends) takes the earlier instant; a
+ * time skipped by DST moves forward by the gap (02:30 on a spring-forward night fires at 03:30).
+ */
 function zoned(y: number, mo: number, d: number, h: number, mi: number, s: number, tz: string) {
   const want = Date.UTC(y, mo - 1, d, h, mi, s)
   const off = (t: number) => { const p = parts(t, tz); return Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s) - t }
-  let t = want - off(want)
-  t = want - off(t)
-  return t
+  // The offsets in force a day either side cover both sides of any transition.
+  const cands = [...new Set([want - off(want - 86400000), want - off(want + 86400000)])]
+  const exact = cands.filter(t => off(t) === want - t)
+  return exact.length ? Math.min(...exact) : Math.max(...cands)
 }
 
 export function validate(s: Sched) {
@@ -72,11 +76,12 @@ export function* occurrences(s: Sched): Generator<number> {
   if (!s.recurrence) { yield first; return }
   const r = parseRule(s.recurrence)
   const L = parts(first, s.timezone)
+  const ms = ((first % 1000) + 1000) % 1000 // parts() has whole seconds; keep the sub-second part of `at`
   const day0 = Date.UTC(L.y, L.mo - 1, L.d) / 86400000 // local calendar day number of the first occurrence
   let n = 0
   const emit = (dayNo: number) => {
     const d = new Date(dayNo * 86400000)
-    return zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), L.h, L.mi, L.s, s.timezone)
+    return zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), L.h, L.mi, L.s, s.timezone) + ms
   }
   for (let k = 0; k < MAX_STEPS; k++) {
     let batch: number[] = []
@@ -88,7 +93,7 @@ export function* occurrences(s: Sched): Generator<number> {
     } else {
       const m = L.mo - 1 + k * r.interval
       const d = new Date(Date.UTC(L.y, m, L.d))
-      if (d.getUTCDate() === L.d) batch = [zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, L.d, L.h, L.mi, L.s, s.timezone)]
+      if (d.getUTCDate() === L.d) batch = [zoned(d.getUTCFullYear(), d.getUTCMonth() + 1, L.d, L.h, L.mi, L.s, s.timezone) + ms]
     }
     for (const t of batch) {
       if (t < first) continue

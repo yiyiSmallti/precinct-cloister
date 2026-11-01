@@ -19,6 +19,7 @@
 // once (bot_schedule_fired); the engine hears schedule.fired now or after its next handshake.
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import net from 'node:net'
+import { StringDecoder } from 'node:string_decoder'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { sha256 } from '@precinct/cloister-access/crypto'
@@ -62,6 +63,8 @@ class EngineConn {
   lastActivity = Date.now()
   idleAsked = false; retryAt = 0
   private buf = ''
+  // A multibyte character can be split across chunks.
+  private dec = new StringDecoder('utf8')
   private nextId = 1
   private waiting = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
   sock: net.Socket
@@ -86,7 +89,7 @@ class EngineConn {
   }
   /** Splits incoming bytes into frames. */
   feed(chunk: Buffer, onFrame: (line: string) => void) {
-    this.buf += chunk.toString('utf8')
+    this.buf += this.dec.write(chunk)
     if (this.buf.length > MAX_LINE && !this.buf.includes('\n')) { this.sock.destroy(); return }
     let i
     while ((i = this.buf.indexOf('\n')) >= 0) {
@@ -300,10 +303,14 @@ export class DailyHost {
     if (!tok || tok.o !== this.d.cfg.orgId) throw new RpcError(E.unauthorized, 'unknown host token')
     const prev = this.conns.get(tok.u)
     if (prev && !prev.closed) throw new RpcError(E.attached, `an engine is already attached for ${tok.u}`)
+    // Across replicas: claim the attachment unless another replica holds a live one (fresh heartbeat).
+    const claim = await this.d.db.query(`INSERT INTO bot_daily_runners(org_user_id, runner_id, attached, replica, seen_at) VALUES ($1, $2, true, $3, now())
+      ON CONFLICT (org_user_id) DO UPDATE SET runner_id = EXCLUDED.runner_id, attached = true, replica = EXCLUDED.replica, seen_at = now()
+      WHERE NOT (bot_daily_runners.attached AND bot_daily_runners.replica <> EXCLUDED.replica AND bot_daily_runners.seen_at > now() - make_interval(secs => $4))
+      RETURNING 1`, [tok.u, tok.r, this.replica, (HEARTBEAT_MS * 3) / 1000])
+    if (!claim.rowCount) throw new RpcError(E.attached, `an engine is already attached for ${tok.u} on another host`)
     c.user = tok.u; c.runner = tok.r; c.hello = true
     this.conns.set(c.user, c)
-    await this.d.db.query(`INSERT INTO bot_daily_runners(org_user_id, runner_id, attached, replica, seen_at) VALUES ($1, $2, true, $3, now())
-      ON CONFLICT (org_user_id) DO UPDATE SET runner_id = EXCLUDED.runner_id, attached = true, replica = EXCLUDED.replica, seen_at = now()`, [c.user, c.runner, this.replica])
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
