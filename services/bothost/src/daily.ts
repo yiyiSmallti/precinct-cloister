@@ -43,12 +43,15 @@ const MAX_LINE = 4 << 20
 const ENGINE_SOURCES = new Set(['wecom', 'schedule'])
 export const TRUSTED_SOURCES = ['org', 'wecom', 'schedule']
 export function toEngine(t: any): any {
-  if (ENGINE_SOURCES.has(t.source)) return t
+  const keep = ENGINE_SOURCES.has(t.source)
   const src = t.source
   const ch = t.channel ?? { source: src, thread: t.threads?.[0]?.id ?? 'main', address: {} }
+  // The channel is mapped on its own: a schedule trigger keeps its source but answers on the (client) channel of the
+  // conversation that asked for it.
+  const channel = ENGINE_SOURCES.has(ch.source) ? ch : { ...ch, source: 'org', address: { ...(ch.address ?? {}), cloisterSource: ch.source } }
+  if (keep) return { ...t, threads: (t.threads ?? []).map((th: any) => ENGINE_SOURCES.has(th.source) ? th : { ...th, source: 'org' }), channel }
   return {
-    ...t, source: 'org', threads: (t.threads ?? []).map((th: any) => ({ ...th, source: 'org' })), meta: { ...(t.meta ?? {}), cloisterSource: src },
-    channel: { ...ch, source: 'org', address: { ...(ch.address ?? {}), cloisterSource: ch.source ?? src } }
+    ...t, source: 'org', threads: (t.threads ?? []).map((th: any) => ({ ...th, source: 'org' })), meta: { ...(t.meta ?? {}), cloisterSource: src }, channel
   }
 }
 export function fromEngine(ch: any): any {
@@ -455,9 +458,11 @@ export class DailyHost {
         at: new Date(now).toISOString(), text: late ? `（原定 ${when}）${s.action.text}` : s.action.text
       }])
     } else {
+      const ch = fromEngine(s.action.channel) ?? { source: 'client', thread: 'main', address: {} }
       await this.d.bot.route(q, user, {
-        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
-        text: s.action.text, channel: { source: 'client', thread: 'main', address: {} }, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
+        // Answered in the conversation that asked for it (the action's channel, host interface v1), else the client main thread.
+        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: ch.source, id: ch.thread }, { source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
+        text: s.action.text, channel: ch, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
       })
     }
   }
