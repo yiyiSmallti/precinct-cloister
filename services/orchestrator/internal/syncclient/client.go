@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -107,6 +108,17 @@ func (c *Client) Revision(ctx context.Context, user, ws string, n int) (*Revisio
 	var r Revision
 	err := c.json(ctx, user, "GET", fmt.Sprintf("/v1/sync/workspaces/%s/revisions/%d", url.PathEscape(ws), n), nil, &r)
 	return &r, err
+}
+
+// Latest returns the workspace's newest revision number, 0 when it has none.
+func (c *Client) Latest(ctx context.Context, user, ws string) (int, error) {
+	var r Revision
+	err := c.json(ctx, user, "GET", fmt.Sprintf("/v1/sync/workspaces/%s/revisions/latest", url.PathEscape(ws)), nil, &r)
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == 404 {
+		return 0, nil
+	}
+	return r.Revision, err
 }
 
 func (c *Client) Commit(ctx context.Context, user, ws, leaseToken string, parent int, entries []Entry) (*Revision, error) {

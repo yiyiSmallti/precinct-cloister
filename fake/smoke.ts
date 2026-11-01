@@ -107,6 +107,10 @@ try {
   step('resolve without service secret → 401', noSecret.status === 401)
   const ctx = await call('POST', '/v1/gateway/resolve', { token: 'fake-gw-secret', body: { token: gw.json.token, request_meta: { model: 'deepseek-chat' } } })
   step('resolve returns GatewayContext', ctx.status === 200 && ctx.json.tenant === 'org_fake' && ctx.json.user === 'zhangsan', ctx.json)
+  step('resolve defaults the department', ctx.json.department === 'default', ctx.json)
+  const gwFin = await call('POST', '/_fake/gateway-tokens', { body: { org_user_id: 'zhangsan', department: 'finance' } })
+  const ctxFin = await call('POST', '/v1/gateway/resolve', { token: 'fake-gw-secret', body: { token: gwFin.json.token } })
+  step('resolve returns the department given with the token', ctxFin.status === 200 && ctxFin.json.department === 'finance', ctxFin.json)
   const rec = { id: 'aud_gw_1', origin: 'gateway', actor: 'zhangsan', action: 'model.call', resource: 'route:external-strong', ts: new Date().toISOString(), result: 'ok', gateway: { target: 'external', redaction_mode: 'mask', redaction_counts: { phone: 1 } } }
   const a1 = await call('POST', '/v1/gateway/audit', { token: 'fake-gw-secret', body: { records: [rec] } })
   const a2 = await call('POST', '/v1/gateway/audit', { token: 'fake-gw-secret', body: { records: [rec] } })

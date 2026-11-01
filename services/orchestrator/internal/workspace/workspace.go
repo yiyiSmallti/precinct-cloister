@@ -34,16 +34,27 @@ func safeJoin(root, p string) (string, error) {
 	return full, nil
 }
 
-// fetch writes blob sha to file dest, verifying the digest.
-func fetch(ctx context.Context, c *syncclient.Client, user, sha, dest string, mode os.FileMode) error {
+// stage makes a download staging directory next to root (same file system, outside the tree being
+// written), so temporary names can never collide with manifest entries.
+func stage(root string) (string, func(), error) {
+	d, err := os.MkdirTemp(filepath.Dir(filepath.Clean(root)), ".fetch-")
+	if err != nil {
+		return "", nil, err
+	}
+	return d, func() { os.RemoveAll(d) }, nil
+}
+
+// fetch writes blob sha to file dest, verifying the digest. The download goes to a temporary file in
+// stageDir first and is renamed into place.
+func fetch(ctx context.Context, c *syncclient.Client, user, sha, dest, stageDir string, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
 	}
-	tmp := dest + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(stageDir, "blob-")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	h := sha256.New()
 	err = c.GetBlob(ctx, user, sha, io.MultiWriter(f, h))
 	if cerr := f.Close(); err == nil {
@@ -74,6 +85,11 @@ func Materialize(ctx context.Context, c *syncclient.Client, user, ws string, n i
 	if err != nil {
 		return nil, err
 	}
+	sd, done, err := stage(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	for _, e := range rev.Entries {
 		dest, err := safeJoin(dir, e.Path)
 		if err != nil {
@@ -83,7 +99,7 @@ func Materialize(ctx context.Context, c *syncclient.Client, user, ws string, n i
 		if e.Mode != 0 {
 			mode = os.FileMode(e.Mode) & 0o777
 		}
-		if err := fetch(ctx, c, user, e.Sha256, dest, mode); err != nil {
+		if err := fetch(ctx, c, user, e.Sha256, dest, sd, mode); err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Path, err)
 		}
 	}
@@ -250,12 +266,17 @@ func appendStream(ctx context.Context, c *syncclient.Client, user, ws, leaseToke
 
 // RestoreSessions writes saved session files back under home.
 func RestoreSessions(ctx context.Context, c *syncclient.Client, user string, refs []spec.FileRef, home string) error {
+	sd, done, err := stage(home)
+	if err != nil {
+		return err
+	}
+	defer done()
 	for _, r := range refs {
 		dest, err := safeJoin(home, r.Path)
 		if err != nil {
 			return err
 		}
-		if err := fetch(ctx, c, user, r.Sha256, dest, 0o644); err != nil {
+		if err := fetch(ctx, c, user, r.Sha256, dest, sd, 0o644); err != nil {
 			return fmt.Errorf("%s: %w", r.Path, err)
 		}
 	}

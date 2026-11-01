@@ -144,10 +144,17 @@ func validate(sp *spec.TaskSpec) error {
 	if sp.WorkspaceSource.Kind != "sync" || sp.WorkspaceSource.WorkspaceID != sp.WorkspaceID || sp.WorkspaceSource.Revision < 0 {
 		return bad("workspace_source must be {kind: sync} for the task's own workspace (snapshots are resumed with resume)")
 	}
+	files := map[string]string{}
 	for _, bt := range sp.Tokens.BusinessTokens {
 		if !scopeRE.MatchString(bt.Scope) || bt.TTLs < 1 || bt.TTLs > 3600 {
 			return bad("business token %q: scope pattern and ttl_s 1..3600", bt.Scope)
 		}
+		// Scopes map to file names; two scopes sharing one file would overwrite each other's token.
+		f := tokens.FileName(bt.Scope)
+		if prev, ok := files[f]; ok {
+			return bad("business tokens %q and %q would share the file %s", prev, bt.Scope, f)
+		}
+		files[f] = bt.Scope
 	}
 	return nil
 }
@@ -193,6 +200,10 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	ws, home, sock := filepath.Join(r.dir, "workspace"), filepath.Join(r.dir, "home"), filepath.Join(r.dir, "gw")
 	defer func() {
 		if err != nil {
+			// A sandbox that was created but not registered would otherwise keep running unreachable.
+			if r.h != nil {
+				_ = r.h.Stop(context.Background(), 0)
+			}
 			m.teardown(r, true)
 		}
 	}()
@@ -300,32 +311,40 @@ func (m *Manager) writeTokens(ctx context.Context, t *store.Task, r *run) error 
 	for _, bt := range sp.Tokens.BusinessTokens {
 		items = append(items, item{bt.Scope, tokens.FileName(bt.Scope), time.Duration(bt.TTLs) * time.Second})
 	}
-	write := func(it item) error {
-		tok, _ := m.iss.Issue(tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID, Scope: it.scope}, it.ttl)
+	// write issues and stores a token and returns when to replace it: at 80% of the lifetime actually
+	// encoded in the token (exp is whole seconds), so a reader never finds an expired token in the file.
+	write := func(it item) (time.Duration, error) {
+		now := time.Now()
+		tok, exp := m.iss.Issue(tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID, Scope: it.scope}, it.ttl)
+		next := time.Unix(exp.Unix(), 0).Sub(now) * 8 / 10
+		if next < 100*time.Millisecond {
+			next = 100 * time.Millisecond
+		}
 		if err := tokens.WriteFile(r.secrets, it.file, tok+"\n"); err != nil {
-			return err
+			return time.Second, err
 		}
 		full := filepath.Join(r.secrets, it.file)
 		_ = os.Chown(filepath.Dir(full), 0, int(m.cfg.GID))
-		return os.Chown(full, 0, int(m.cfg.GID))
+		return next, os.Chown(full, 0, int(m.cfg.GID))
 	}
 	for _, it := range items {
-		if err := write(it); err != nil {
+		next, err := write(it)
+		if err != nil {
 			return err
 		}
-		go func(it item) {
-			// Rewrite at 80% of the lifetime, so a reader never finds an expired token in the file.
+		go func(it item, next time.Duration) {
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(it.ttl * 8 / 10):
-					if err := write(it); err != nil {
+				case <-time.After(next):
+					var err error
+					if next, err = write(it); err != nil {
 						log.Printf("task %s: refresh %s: %v", t.TaskID, it.scope, err)
 					}
 				}
 			}
-		}(it)
+		}(it, next)
 	}
 	return nil
 }
@@ -507,10 +526,12 @@ func (m *Manager) Pause(ctx context.Context, taskID string) (*spec.Snapshot, err
 		return nil, err
 	}
 	r.stopping = true
-	if err := r.h.Stop(ctx, m.cfg.StopGrace); err != nil {
+	// Stopping must not depend on the caller's request staying open.
+	if err := r.h.Stop(context.Background(), m.cfg.StopGrace); err != nil {
+		r.stopping = false
 		return nil, err
 	}
-	return m.finish(ctx, t, r, "paused", nil)
+	return m.finish(context.Background(), t, r, "paused", nil)
 }
 
 // Resume starts a new sandbox from a snapshot with the same session (SPEC Resume(snapshot_id)).
@@ -536,6 +557,12 @@ func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken str
 	} else if err != nil {
 		return nil, err
 	}
+	// Write-back commits on top of the snapshot's revision, so the workspace must not have moved on.
+	if head, err := m.sync.Latest(ctx, t.Spec.OrgUserID, t.Spec.WorkspaceID); err != nil {
+		return nil, err
+	} else if head != snap.Revision {
+		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, snapshot %s is revision %d; launch a new task from the current revision", head, snap.SnapshotID, snap.Revision)}
+	}
 	t.Spec.LeaseToken = leaseToken
 	if err := m.start(ctx, t, snap); err != nil {
 		return nil, err
@@ -552,7 +579,7 @@ func (m *Manager) Cancel(ctx context.Context, taskID string) (*store.Task, error
 	}
 	if r := m.getRun(taskID); r != nil && !r.stopping {
 		r.stopping = true
-		_ = r.h.Stop(ctx, m.cfg.StopGrace)
+		_ = r.h.Stop(context.Background(), m.cfg.StopGrace)
 		m.teardown(r, true)
 		m.setRun(taskID, nil)
 		m.handBack(ctx, t)

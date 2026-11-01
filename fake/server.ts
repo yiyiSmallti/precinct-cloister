@@ -57,7 +57,7 @@ export async function startFake(opts: FakeOptions = {}) {
   const refresh = new Map<string, string>()                    // refresh_token -> device_id
   const orgTokens = new Map<string, { user: string; device: string; exp: number }>()
   const bizTokens = new Map<string, { user: string; scope: string; exp: number }>()
-  const gwTokens = new Map<string, { user: string; exp: number; instance?: string; workspace?: string; data_class: string }>()
+  const gwTokens = new Map<string, { user: string; exp: number; instance?: string; workspace?: string; data_class: string; department?: string }>()
   const workspaceKeys = new Map<string, Json>()                // user -> workspace_key
   const policy = { version: basePolicy.policy_version as number, rules: structuredClone(basePolicy.rules) as Json }
   const leases = new Map<string, { lease: Json; token: string }>() // `${user}|${resource}`
@@ -573,7 +573,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const u = users.get(t.user)!; const r = policy.rules
     const model = b.request_meta?.model
     const ctx = {
-      tenant: orgId, user: t.user, department: u.department, on_behalf_of: t.user, ...(t.instance ? { instance_id: t.instance } : {}), ...(t.workspace ? { workspace_id: t.workspace } : {}),
+      tenant: orgId, user: t.user, department: t.department ?? u.department, on_behalf_of: t.user, ...(t.instance ? { instance_id: t.instance } : {}), ...(t.workspace ? { workspace_id: t.workspace } : {}),
       data_class: t.data_class, allowed_groups: r.models?.allowed_groups ?? [], byo_api: { enabled: !!r.byo_api?.enabled, ...(r.byo_api?.max_data_class ? { max_class: r.byo_api.max_data_class } : {}) },
       budget: { tokens_remaining: 1000000, period: 'month' }, ...(r.redaction ? { redaction: r.redaction } : {}), policy_version: policy.version, expires_at: iso(new Date(t.exp))
     }
@@ -611,8 +611,9 @@ export async function startFake(opts: FakeOptions = {}) {
   on('POST', '/_fake/gateway-tokens', async c => {
     const b = await c.body(); if (!b?.org_user_id) throw new HttpError(400, 'invalid_request', 'org_user_id required')
     ensureUser(b.org_user_id)
+    if (b.department !== undefined && (typeof b.department !== 'string' || !b.department)) throw new HttpError(400, 'invalid_request', 'department must be a non-empty string')
     const tok = rid('gwt'); const ttl = b.ttl_s ?? 3600
-    gwTokens.set(tok, { user: b.org_user_id, exp: Date.now() + ttl * 1000, data_class: b.data_class ?? 'internal', instance: b.instance_id, workspace: b.workspace_id })
+    gwTokens.set(tok, { user: b.org_user_id, exp: Date.now() + ttl * 1000, data_class: b.data_class ?? 'internal', instance: b.instance_id, workspace: b.workspace_id, department: b.department })
     return { ref: null, body: { token: tok, expires_at: plus(ttl) } }
   })
   on('POST', '/_fake/business-tokens', async c => {
