@@ -51,8 +51,9 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 
 按 Dovetail daily-tools 宿主接口 v1（`bundles/daily-tools/HOST-INTERFACE.md`），本服务是宿主，引擎是客户端。
 
-- 连接：orchestrator 为每个用户起一个 daily 档位沙盒跑 `dsh --profile daily`，cwd 为该用户的 bot 工作区；沙盒没有网络，`DAILY_TOOLS_HOST` 是沙盒里的 unix socket，orchestrator 把每条连接原样转到本服务的 daily 宿主端口。`DAILY_TOOLS_HOST_TOKEN` 由 orchestrator 用服务令牌签（HMAC，含用户与 runner id），任一副本都能校验，不用存状态。每个用户同时只接受一条引擎连接（`-32010`）。宿主声明 `mode: org`、能力只有 `schedule`（本机任务归 Alcove，云端任务由引擎里的 platform-core 经网关派发，沙盒里有 `task.launch` 的 business_token）。
+- 连接：orchestrator 为每个用户起一个 daily 档位沙盒跑 `dsh --profile daily`，cwd 为该用户的 bot 工作区；沙盒没有网络，`DAILY_TOOLS_HOST` 是沙盒里的 unix socket，orchestrator 把每条连接原样转到本服务的 daily 宿主端口。`DAILY_TOOLS_HOST_TOKEN` 由 orchestrator 用服务令牌签（HMAC，含用户与 runner id），任一副本都能校验，不用存状态。每个用户同时只接受一条引擎连接（`-32010`）。宿主声明 `mode: org`、能力只有 `schedule`（本机任务归 Alcove，云端任务由引擎里的 platform-core 经网关派发，沙盒里有 `task.launch` 的 business_token），并在 hello 结果里带 `trustedSources: ["org", "wecom", "schedule"]`：Trigger 进库前 bot 宿主已做过准入，引擎不再按自己的成员表拦。
 - 唤醒：云端激活时，新 Trigger 在入库事务里发 `cloister_bot_wake` 通知。持有该用户引擎连接的副本按顺序 `source.deliver`，引擎应答即视为交付完成；没有副本持有时，由一个副本（`bot_daily_runners.wake_at` 抢占，20 s 内不重复）调 orchestrator 起沙盒，握手后再交付。每 10 s 扫一遍有待交付 Trigger 的云端用户，补漏掉的通知和没连上的沙盒。
+- Source 映射：引擎只认 `chat`、`wecom`、`org`、`schedule` 四种来源。`client`、`delivery` 等其他来源交付时改写成 `org`（`threads[].source` 一并改），原来源记在 `meta.cloisterSource` 和 `channel.address.cloisterSource`；引擎在这个 channel 上回复，`channel.send` 和到点的 `notify` 日程据此恢复原来源、去掉该地址键。设备侧 cloister 插件对 org link 做同样的改写（Dovetail `plugins/alcove/cloister`）。
 - Outbox：`channel.send` 按消息 id 幂等，发给该用户所有已批准设备，回 `sent`；临时失败回 `-32020`。未发出的消息由引擎在下次握手后重发（宿主接口规定宿主不读引擎 SQLite，这一点替代了 SPEC 原写的"宿主读 SQLite 补发"）。
 - 空闲退出：引擎连续 `CLOISTER_DAILY_IDLE_S` 无往来、没有待交付 Trigger 时发 `engine.idle`；引擎回 `quiescent` 后自行退出，沙盒随之删除。回 `quiescent: false` 时按 `retryAfterMs` 再问。连接断开后若还有待交付的，立刻起下一个。
 - 切换：bot 从云端切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
@@ -60,9 +61,9 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 ## 日程
 
 - 引擎经 `schedule.sync`（全量替换）、`schedule.set`、`schedule.cancel` 把日程交给宿主，存 `bot_schedules`，带下一次时间 `next_at`。重复规则支持宿主接口规定的 RRULE 子集（`FREQ=DAILY|WEEKLY|MONTHLY`、`INTERVAL`、`BYDAY`（每周）、`UNTIL`、`COUNT`），按日程时区保持当地钟点（跨夏令时不变）；每月 31 号这类规则跳过没有这一天的月份。
-- 到点：不经模型、不需要引擎在跑。`notify` 直接作为 notice（`purpose: attention`）发给用户所有设备；`trigger` 生成一个 `source: schedule` 的 Trigger（actor 为日程创建者），走正常唤醒。每次发生只触发一次（`bot_schedule_fired` 记 `id@at`，引擎回显日程时从上次处理过的发生次之后算起）；错过多次只补最近一次，并在文本前注明原定时间。多副本靠 `FOR UPDATE SKIP LOCKED` 分摊。
+- 到点：不经模型、不需要引擎在跑。`notify` 直接作为 notice（`purpose: attention`）发给用户所有设备；`trigger` 生成一个 `source: schedule` 的 Trigger（actor 为日程创建者），channel 和首个 thread 取日程 action 带的 channel（提出这个定时任务的会话，宿主接口 v1；没带时为客户端主线程），走正常唤醒。每次发生只触发一次（`bot_schedule_fired` 记 `id@at`，引擎回显日程时从上次处理过的发生次之后算起）；错过多次只补最近一次，并在文本前注明原定时间。多副本靠 `FOR UPDATE SKIP LOCKED` 分摊。
 - 回执：触发后通知持有引擎的副本发 `schedule.fired`，引擎不在时下次握手后补发。
-- 设备激活时日程仍由云端触发并发到所有设备；设备侧 Alcove 宿主是否也触发、如何去重，在 D4 联调时定。
+- 设备激活时，云端建的日程仍由云端触发并发到所有设备。设备上建的日程只有设备知道，由设备侧 daily 边车触发（cloister 插件在 bot 工作区同步做出来之前总是告诉它 `org.primary: true`），两边不会重复；同步上线后改为持租约的一方触发。
 
 ## 测试
 

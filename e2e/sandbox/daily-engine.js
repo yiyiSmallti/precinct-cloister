@@ -2,7 +2,8 @@
 // of Dovetail's daily-tools host interface v1 over DAILY_TOOLS_HOST, keeps its state in the bot workspace (cwd), and
 // behaves like the real engine where the host can tell:
 //   - after host.hello: schedule.sync, then resend every outbox message still pending (restart recovery)
-//   - source.deliver: idempotent by trigger id, stored before answering; then a reply through channel.send
+//   - source.deliver: refuses sources other than chat/wecom/org/schedule (as the real engine does); idempotent by
+//     trigger id, stored before answering; then a reply through channel.send on the trigger's channel
 //     "提醒我N秒后X" creates a notify schedule (schedule.set) N seconds out
 //     "崩溃"        stores a reply as pending and exits 1 before sending it (the next runner resends it)
 //   - schedule.fired: removes the one-shot schedule, records the occurrence
@@ -40,6 +41,8 @@ async function handle(f) {
   switch (f.method) {
     case 'source.deliver': {
       const t = p.trigger
+      // Like the real engine: only these source kinds exist.
+      if (!['chat', 'wecom', 'org', 'schedule'].includes(t.source)) { state.refused = [...(state.refused || []), t.id]; save(); return reply(f.id, { accepted: false, reason: `unknown source ${t.source}` }) }
       if (state.seen.includes(t.id)) return reply(f.id, { accepted: true, duplicate: true })
       state.seen.push(t.id)
       const m = { id: `out_${t.id}`, channel: t.channel || { source: 'client', thread: 'main', address: {} }, kind: 'reply', at: new Date().toISOString(), text: `收到：${t.text}`, status: 'pending' }

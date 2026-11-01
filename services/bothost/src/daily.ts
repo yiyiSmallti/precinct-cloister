@@ -36,6 +36,30 @@ const HEARTBEAT_MS = 5000
 const RESCAN_MS = 10000
 const MAX_LINE = 4 << 20
 
+// The engine knows the source kinds chat, wecom, org and schedule, and refuses others. Cloister's client and delivery
+// triggers (and any other source) reach it as `org`, the original source kept in meta.cloisterSource and in the
+// channel address; the engine answers on that channel and fromEngine gives it its source back. Bot host admits every
+// trigger before routing it, so the engine is told to trust these sources' senders (trustedSources in host.hello).
+const ENGINE_SOURCES = new Set(['wecom', 'schedule'])
+export const TRUSTED_SOURCES = ['org', 'wecom', 'schedule']
+export function toEngine(t: any): any {
+  const keep = ENGINE_SOURCES.has(t.source)
+  const src = t.source
+  const ch = t.channel ?? { source: src, thread: t.threads?.[0]?.id ?? 'main', address: {} }
+  // The channel is mapped on its own: a schedule trigger keeps its source but answers on the (client) channel of the
+  // conversation that asked for it.
+  const channel = ENGINE_SOURCES.has(ch.source) ? ch : { ...ch, source: 'org', address: { ...(ch.address ?? {}), cloisterSource: ch.source } }
+  if (keep) return { ...t, threads: (t.threads ?? []).map((th: any) => ENGINE_SOURCES.has(th.source) ? th : { ...th, source: 'org' }), channel }
+  return {
+    ...t, source: 'org', threads: (t.threads ?? []).map((th: any) => ({ ...th, source: 'org' })), meta: { ...(t.meta ?? {}), cloisterSource: src }, channel
+  }
+}
+export function fromEngine(ch: any): any {
+  if (ch?.source !== 'org' || typeof ch.address?.cloisterSource !== 'string') return ch
+  const { cloisterSource, ...address } = ch.address
+  return { ...ch, source: cloisterSource, address }
+}
+
 interface Schedule extends Sched {
   id: string
   action: { kind: 'notify'; text: string; channel?: any } | { kind: 'trigger'; text: string }
@@ -231,7 +255,7 @@ export class DailyHost {
       for (const p of pending) {
         const conn = this.live(user); if (!conn) return
         // The answer means the engine stored it (accepted or refused by its Source rules); either way it is done here.
-        const res = await conn.request('source.deliver', { trigger: p.trigger })
+        const res = await conn.request('source.deliver', { trigger: toEngine(p.trigger) })
         // Unless a switch meanwhile handed it to a device turn: then that turn (or its requeue) owns it.
         await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2 AND turn_id IS NULL', [user, p.trigger_id])
         if (res?.accepted === false) this.log(`daily: ${user} engine refused ${p.trigger_id}: ${res.reason ?? ''}`)
@@ -329,13 +353,13 @@ export class DailyHost {
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
-    return { host: HOST, mode: 'org', capabilities: ['schedule'], now: new Date().toISOString() }
+    return { host: HOST, mode: 'org', capabilities: ['schedule'], trustedSources: TRUSTED_SOURCES, now: new Date().toISOString() }
   }
 
   private async method(c: EngineConn, method: string, p: any) {
     switch (method) {
       case 'channel.send': {
-        const m = p.message
+        const m = p.message && { ...p.message, channel: fromEngine(p.message.channel) }
         const v = this.contracts.validate('outbox-message', m ?? {})
         if (!v.ok) throw new RpcError(E.params, `message: ${v.errors.join('; ')}`)
         // Fenced by the switch: once a device is active (same lock as activation), a late cloud reply never goes out.
@@ -430,13 +454,15 @@ export class DailyHost {
     if (s.action.kind === 'notify') {
       const when = new Intl.DateTimeFormat('zh-CN', { timeZone: s.timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(occ)
       await this.d.bot.fanOut(q, user, [{
-        id: `out_sched_${key}`, channel: s.action.channel ?? { source: 'client', thread: 'main', address: {} }, kind: 'notice', purpose: 'attention',
+        id: `out_sched_${key}`, channel: fromEngine(s.action.channel) ?? { source: 'client', thread: 'main', address: {} }, kind: 'notice', purpose: 'attention',
         at: new Date(now).toISOString(), text: late ? `（原定 ${when}）${s.action.text}` : s.action.text
       }])
     } else {
+      const ch = fromEngine(s.action.channel) ?? { source: 'client', thread: 'main', address: {} }
       await this.d.bot.route(q, user, {
-        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
-        text: s.action.text, channel: { source: 'client', thread: 'main', address: {} }, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
+        // Answered in the conversation that asked for it (the action's channel, host interface v1), else the client main thread.
+        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: ch.source, id: ch.thread }, { source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
+        text: s.action.text, channel: ch, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
       })
     }
   }
