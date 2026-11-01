@@ -19,6 +19,7 @@ import type { Config } from './config.ts'
 
 const SEGMENT_MAX = 4 * 1024 * 1024
 const PAGE_MAX = 1000
+const LEASE_LOCK = 727004
 /** Bot-workspace tables that never change after insert; they merge by union, also from a non-holder. */
 const IMMUTABLE_TABLES = new Set(['trigger', 'decision', 'effect', 'outbox', 'memory'])
 const SHA_RE = /^[0-9a-f]{64}$/
@@ -105,6 +106,9 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     ...(l.reclaimed_by ? { reclaimed_by: l.reclaimed_by } : {}), ...(token ? { lease_token: token } : {})
   })
   async function loadLease(q: Queryable, user: string, resource: string, lock = false): Promise<LeaseRow | undefined> {
+    // FOR UPDATE cannot lock a row that does not exist yet, so lockers first serialize on a per-resource
+    // transaction lock; two first-time acquires then cannot both see "no lease".
+    if (lock) await q.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LEASE_LOCK, `${user}|${resource}`])
     const r = await q.query(`SELECT * FROM leases WHERE org_user_id = $1 AND resource = $2${lock ? ' FOR UPDATE' : ''}`, [user, resource])
     return r.rows[0]
   }
@@ -287,8 +291,9 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       let seq = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1 FOR UPDATE', [a.user])).rows[0].last_seq)
       const accepted: unknown[] = []; const conflicts: unknown[] = []
       for (const ch of b.changes) {
-        // A stale writer's ticket/assignment rows are refused and handed back for sync_conflicts.
-        if (!holder && !IMMUTABLE_TABLES.has(ch.table)) { conflicts.push(ch); continue }
+        // A non-holder may only add rows to immutable tables (union merge). Its ticket/assignment rows, and any
+        // update or delete, are refused and handed back for sync_conflicts.
+        if (!holder && !(IMMUTABLE_TABLES.has(ch.table) && ch.op === 'insert')) { conflicts.push(ch); continue }
         // Server fields last, so a client cannot choose its own seq or namespace.
         const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: ++seq }
         await c.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, $2, $3)', [a.user, seq, full])

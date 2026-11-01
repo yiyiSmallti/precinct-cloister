@@ -161,6 +161,9 @@ try {
   step('device B cannot acquire a held lease → 409 lease_conflict with the current lease, no token', acqB.status === 409 && acqB.json.error === 'lease_conflict' && acqB.json.current?.holder?.id === A.device && !acqB.json.current.lease_token && conforms('api#/$defs/error', acqB.json), acqB.json)
   const spoof = await call('POST', `${sync}/v1/leases/${encodeURIComponent('workspace:other')}/acquire`, { token: B.token, body: { holder: { kind: 'device', id: A.device } } })
   step('a device cannot acquire in the name of another device', spoof.status === 403, spoof.json)
+  const fresh = encodeURIComponent('workspace:ws_race')
+  const race = await Promise.all([A, B, A, B].map(d => call('POST', `${sync}/v1/leases/${fresh}/acquire`, { token: d.token, body: { holder: { kind: 'device', id: d.device } } })))
+  step('concurrent first acquires of a new resource: exactly one wins (generation 1), the rest get lease_conflict', race.filter(r => r.status === 200).length === 1 && race.filter(r => r.status === 409).length === 3 && race.find(r => r.status === 200)!.json.generation === 1, race.map(r => r.status))
   const peek = await call('GET', `${sync}/v1/leases/${wsRes}`, { token: B.token })
   step('lease is readable by the user\'s other device, without its token', peek.status === 200 && conforms('lease', peek.json) && !peek.json.lease_token && peek.json.holder.id === A.device, peek.json)
   const otherUser = await call('GET', `${sync}/v1/leases/${wsRes}`, { token: L.token })
@@ -257,9 +260,10 @@ try {
   step('bot-workspace holder pushes changes; server assigns seq 1, 2 (client seq ignored)', push1.status === 200 && conforms('api#/$defs/bot_changes_page', push1.json) && push1.json.changes.map((c: any) => c.seq).join() === '1,2' && push1.json.last_seq === 2, push1.json)
   const push2 = await call('POST', `${sync}/v1/sync/bot/changes`, { token: B.token, body: { lease_token: 'lt_stale', changes: [
     { table: 'decision', pk: 'de_1', op: 'insert', row: { id: 'de_1' }, origin_instance: 'bi_dev_b', at },
-    { table: 'ticket', pk: 'tk_1', op: 'update', row: { id: 'tk_1', status: 'done' }, origin_instance: 'bi_dev_b', at }
+    { table: 'ticket', pk: 'tk_1', op: 'update', row: { id: 'tk_1', status: 'done' }, origin_instance: 'bi_dev_b', at },
+    { table: 'trigger', pk: 'tr_1', op: 'delete', origin_instance: 'bi_dev_b', at }
   ] } })
-  step('a non-holder: immutable rows merge by union, ticket update comes back as a conflict', push2.status === 200 && push2.json.changes.length === 1 && push2.json.changes[0].table === 'decision' && push2.json.changes[0].seq === 3 && push2.json.conflicts?.[0]?.table === 'ticket', push2.json)
+  step('a non-holder: immutable inserts merge by union; ticket update and trigger delete come back as conflicts', push2.status === 200 && push2.json.changes.length === 1 && push2.json.changes[0].table === 'decision' && push2.json.changes[0].seq === 3 && push2.json.conflicts?.map((c: any) => `${c.table}.${c.op}`).join() === 'ticket.update,trigger.delete', push2.json)
   const pull = await call('GET', `${sync}/v1/sync/bot/changes?after=1&limit=10`, { token: B.token })
   step('changes are pulled in seq order after a cursor', pull.status === 200 && conforms('api#/$defs/bot_changes_page', pull.json) && pull.json.changes.map((c: any) => c.seq).join() === '2,3' && pull.json.last_seq === 3, pull.json)
   const pullL = await call('GET', `${sync}/v1/sync/bot/changes?after=0`, { token: L.token })

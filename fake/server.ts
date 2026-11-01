@@ -341,7 +341,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const list = botChanges.get(a.user) ?? []; botChanges.set(a.user, list)
     const accepted: Json[] = []; const conflicts: Json[] = []
     for (const ch of b.changes) {
-      if (!holder && !IMMUTABLE.has(ch.table)) { conflicts.push(ch); continue }
+      if (!holder && !(IMMUTABLE.has(ch.table) && ch.op === 'insert')) { conflicts.push(ch); continue }
       const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: list.length + 1 }
       list.push(full); accepted.push(full)
     }
