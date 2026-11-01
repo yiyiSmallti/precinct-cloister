@@ -80,8 +80,11 @@ try {
   const dup = await rpc([hello(hostToken('zhangsan', 'dr_other'))])
   step('a second engine for the same user → -32010 already_attached', dup[0]?.error?.code === -32010, dup)
   const s0 = engineState()
-  step('the engine runs in the bot workspace (/workspace) with no token besides its host token; host says org mode with schedules',
-    s0?.env?.cwd === '/workspace' && s0.env.hasTokenEnv === false && s0.hello?.mode === 'org' && s0.hello.capabilities?.includes('schedule') && s0.hello.host?.name === 'cloister-bothost', s0)
+  step('the engine runs in the bot workspace (/workspace) with no token besides its host token; host says org mode with schedules and trusts org/wecom/schedule',
+    s0?.env?.cwd === '/workspace' && s0.env.hasTokenEnv === false && s0.hello?.mode === 'org' && s0.hello.capabilities?.includes('schedule') && s0.hello.host?.name === 'cloister-bothost' &&
+    ['org', 'wecom', 'schedule'].every(x => s0.hello.trustedSources?.includes(x)), s0)
+  step('client messages reach the engine as source org (original kept in meta.cloisterSource), none refused; replies go back on the client channel',
+    !s0?.refused?.length && r1?.message?.channel?.source === 'client' && !('cloisterSource' in (r1?.message?.channel?.address ?? {})), { refused: s0?.refused, channel: r1?.message?.channel })
 
   // ---------- reminders ----------
   await say('cm_2', '提醒我2秒后喝水')

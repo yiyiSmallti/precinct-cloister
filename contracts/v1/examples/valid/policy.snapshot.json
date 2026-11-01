@@ -113,7 +113,7 @@
       "allowed": [],
       "required": [
         {
-          "name": "@precinct/alcove-cloister",
+          "name": "@precinct/cloister",
           "version_range": "^0.1.0"
         }
       ],
