@@ -309,6 +309,11 @@ export class DailyHost {
       WHERE NOT (bot_daily_runners.attached AND bot_daily_runners.replica <> EXCLUDED.replica AND bot_daily_runners.seen_at > now() - make_interval(secs => $4))
       RETURNING 1`, [tok.u, tok.r, this.replica, (HEARTBEAT_MS * 3) / 1000])
     if (!claim.rowCount) throw new RpcError(E.attached, `an engine is already attached for ${tok.u} on another host`)
+    if (c.closed) {
+      // It hung up while the claim ran: give the attachment back instead of registering a dead connection.
+      await this.d.db.query('UPDATE bot_daily_runners SET attached = false WHERE org_user_id = $1 AND runner_id = $2 AND replica = $3', [tok.u, tok.r, this.replica])
+      throw new RpcError(E.invalid, 'connection closed during hello')
+    }
     c.user = tok.u; c.runner = tok.r; c.hello = true
     this.conns.set(c.user, c)
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
@@ -323,8 +328,14 @@ export class DailyHost {
         const m = p.message
         const v = this.contracts.validate('outbox-message', m ?? {})
         if (!v.ok) throw new RpcError(E.params, `message: ${v.errors.join('; ')}`)
-        await tx(this.d.db, async q => { await this.d.bot.lockUser(q, c.user); await this.d.bot.fanOut(q, c.user, [m]) })
-        return { status: 'sent' }
+        // Fenced by the switch: once a device is active (same lock as activation), a late cloud reply never goes out.
+        return tx(this.d.db, async q => {
+          await this.d.bot.lockUser(q, c.user)
+          const active = (await q.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [c.user])).rows[0]
+          if (active?.kind !== 'cloud') return { status: 'dropped', reason: 'the bot moved to a device' }
+          await this.d.bot.fanOut(q, c.user, [m])
+          return { status: 'sent' }
+        })
       }
       case 'schedule.sync': await this.replaceSchedules(c.user, Array.isArray(p.schedules) ? p.schedules : []); return null
       case 'schedule.set': await this.upsertSchedules(c.user, [p.schedule]); return { ok: true }
