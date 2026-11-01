@@ -104,12 +104,28 @@ async function main() {
   }
   if (task.prompt.includes('C5')) await audit()
   say('assistant', 'work in progress')
-  if (task.prompt.includes('wait')) {
-    emit({ type: 'waiting', summary: 'waiting for input (pause me)' })
+  if (task.prompt.includes('wait') || task.prompt.includes('approve')) {
+    if (task.prompt.includes('approve')) emit({ type: 'approval_request', summary: 'needs approval to send the report', approval: { approval_id: 'apr_report', action: 'send the quarterly report', detail: 'to the finance group' } })
+    else emit({ type: 'waiting', summary: 'waiting for input (pause me)' })
+    // Input lines from the orchestrator: approvals and answers relayed from the device (or a bare "continue").
     process.stdin.setEncoding('utf8')
-    for await (const chunk of process.stdin) {
+    let buf = ''
+    wait: for await (const chunk of process.stdin) {
       if (stopping) return
-      if (chunk.includes('"continue"')) break
+      buf += chunk
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1)
+        let msg = {}
+        try { msg = JSON.parse(line) } catch {}
+        if (msg.type === 'approval') {
+          say('user', `approval ${msg.approval_id}: ${msg.decision}`)
+          emit({ type: 'progress', summary: `approval ${msg.approval_id}: ${msg.decision}` })
+          break wait
+        }
+        if (msg.type === 'answer') { say('user', msg.answer); emit({ type: 'progress', summary: `answer to ${msg.question_id} received` }) }
+        if (line.includes('"continue"')) break wait
+      }
     }
   }
   say('assistant', 'done')

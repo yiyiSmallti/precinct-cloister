@@ -178,12 +178,22 @@ func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.H
 		sess = "s_" + sp.TaskID
 	}
 	t := &store.Task{TaskID: sp.TaskID, Spec: sp, ReturnTo: returnTo, State: "pending", SessionID: sess}
+	// Write-back commits on top of the starting revision, so it must be the workspace head; otherwise the
+	// task's work could never be saved. The lease goes straight back to the device.
+	if head, err := m.sync.Latest(ctx, sp.OrgUserID, sp.WorkspaceID); err != nil {
+		return nil, err
+	} else if head != sp.WorkspaceSource.Revision {
+		m.handBack(context.Background(), t)
+		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, not %d; dispatch the current revision", head, sp.WorkspaceSource.Revision)}
+	}
 	if err := m.st.PutTask(ctx, t); err != nil {
 		return nil, err
 	}
 	if err := m.start(ctx, t, nil); err != nil {
 		t.State = "failed"
 		_ = m.st.PutTask(context.Background(), t)
+		// The device handed its lease over for this run; it gets it back when the run cannot start.
+		m.handBack(context.Background(), t)
 		m.emit(t, spec.Event{Type: "failed", Summary: "sandbox did not start", Error: &spec.EventError{Code: "start_failed", Message: err.Error()}})
 		return nil, err
 	}
@@ -536,7 +546,8 @@ func (m *Manager) Pause(ctx context.Context, taskID string) (*spec.Snapshot, err
 
 // Resume starts a new sandbox from a snapshot with the same session (SPEC Resume(snapshot_id)).
 // The device hands the workspace lease to the task again and passes the new token.
-func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken string) (*store.Task, error) {
+// tier, when set, changes the resource tier for this and later runs (e.g. standard → large).
+func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken, tier string) (*store.Task, error) {
 	defer m.lock(taskID)()
 	t, err := m.task(ctx, taskID)
 	if err != nil {
@@ -557,15 +568,26 @@ func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken str
 	} else if err != nil {
 		return nil, err
 	}
-	// Write-back commits on top of the snapshot's revision, so the workspace must not have moved on.
-	if head, err := m.sync.Latest(ctx, t.Spec.OrgUserID, t.Spec.WorkspaceID); err != nil {
-		return nil, err
-	} else if head != snap.Revision {
-		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, snapshot %s is revision %d; launch a new task from the current revision", head, snap.SnapshotID, snap.Revision)}
+	if tier != "" {
+		if _, ok := executor.Tiers[tier]; !ok || tier == "daily" {
+			return nil, bad("tier must be standard or large")
+		}
+		t.Spec.Executor.Tier = tier
 	}
 	t.Spec.LeaseToken = leaseToken
-	if err := m.start(ctx, t, snap); err != nil {
+	// The device handed the lease to the task for this resume; any failure from here gives it back.
+	fail := func(err error) (*store.Task, error) {
+		m.handBack(context.Background(), t)
 		return nil, err
+	}
+	// Write-back commits on top of the snapshot's revision, so the workspace must not have moved on.
+	if head, err := m.sync.Latest(ctx, t.Spec.OrgUserID, t.Spec.WorkspaceID); err != nil {
+		return fail(err)
+	} else if head != snap.Revision {
+		return fail(&Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, snapshot %s is revision %d; launch a new task from the current revision", head, snap.SnapshotID, snap.Revision)})
+	}
+	if err := m.start(ctx, t, snap); err != nil {
+		return fail(err)
 	}
 	return t, nil
 }

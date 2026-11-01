@@ -37,7 +37,7 @@ jobs:
           name: e2e-report
           path: e2e/report/
   c5:
-    # Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
+    # C5 and C3. Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -62,6 +62,12 @@ jobs:
         run: go build ./... && go vet ./...
       - name: C5 credential isolation and sandbox lifecycle
         run: sudo -E env "PATH=$PATH" node e2e/c5.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - name: C3 cloud task full chain
+        if: always()
+        run: sudo -E env "PATH=$PATH" node e2e/c3.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock

@@ -1,0 +1,236 @@
+// Bot host HTTP API, cloud-task part (contracts/v1/api.md: 云端任务; SPEC 3.3, 3.4).
+//
+// The public /v1/tasks endpoints authenticate the device (org_token) or a sandbox (biz:task.launch), hand the
+// workspace lease over to the task, build the TaskSpec and drive the orchestrator's internal API. Lease rules:
+// a task is launched only with the lease (the device's lease_token, or the device itself holding it); pause,
+// end and cancel give it back to the device that held it (the orchestrator does that with the task's token).
+import { createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
+import Fastify, { type FastifyRequest } from 'fastify'
+import { loadContracts } from '@precinct/cloister-contracts'
+import { audit } from '@precinct/cloister-access/audit'
+import { id, orgTokenPublicKey, verifyOrgToken } from '@precinct/cloister-access/crypto'
+import type { Db } from '@precinct/cloister-access/db'
+import type { Config } from './config.ts'
+
+const HANDOVER_LOCK = 727005
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
+
+export class HttpError extends Error {
+  status: number; code: string; extra: Record<string, unknown>
+  constructor(status: number, code: string, message: string, extra: Record<string, unknown> = {}) { super(message); this.status = status; this.code = code; this.extra = extra }
+}
+
+type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
+/** Who is calling: a device with its org_token (kept to act as that device on sync), or a sandbox's biz token. */
+interface Caller { user: string; device?: string; bearer?: string }
+interface TaskRow { task_id: string; org_user_id: string; workspace_id: string; return_to: Holder | null; spec: any }
+
+export interface AppDeps { cfg: Config; db: Db }
+
+export function buildApp({ cfg, db }: AppDeps) {
+  const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 4 << 20 })
+  const contracts = loadContracts()
+  const tokenKey: KeyObject = orgTokenPublicKey(cfg.tokenKeyPem)
+  const bizKey: KeyObject | undefined = cfg.bizPublicKeyPem ? createPublicKey(cfg.bizPublicKeyPem) : undefined
+
+  app.setErrorHandler((err: any, _req, reply) => {
+    if (err instanceof HttpError) return reply.code(err.status).send({ error: err.code, message: err.message, ...err.extra })
+    if (err.validation || err.statusCode === 400 || err.code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE' || err.code === 'FST_ERR_CTP_EMPTY_JSON_BODY') return reply.code(400).send({ error: 'invalid_request', message: err.message })
+    app.log.error(err)
+    return reply.code(500).send({ error: 'internal', message: 'internal error' })
+  })
+  app.setNotFoundHandler((req, reply) => reply.code(404).send({ error: 'not_found', message: `no route ${req.method} ${req.url.split('?')[0]}` }))
+
+  // ---------- helpers ----------
+  const body = <T = any>(req: FastifyRequest, ref: string): T => {
+    const r = contracts.validate(ref, req.body ?? {})
+    if (!r.ok) throw new HttpError(400, 'invalid_request', `${ref}: ${r.errors.join('; ')}`)
+    return (req.body ?? {}) as T
+  }
+  const params = (req: FastifyRequest) => req.params as Record<string, string>
+
+  /** Calls another Cloister service. Errors come back as HttpError with the upstream's code and fields. */
+  async function upstream(base: string, method: string, path: string, opts: { bearer?: string; onBehalf?: string; body?: unknown } = {}) {
+    const headers: Record<string, string> = { authorization: `Bearer ${opts.bearer ?? cfg.serviceToken}` }
+    if (opts.onBehalf) headers['x-cloister-on-behalf-of'] = opts.onBehalf
+    if (opts.body !== undefined) headers['content-type'] = 'application/json'
+    const r = await fetch(base + path, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) })
+    const text = await r.text()
+    let json: any; try { json = text ? JSON.parse(text) : undefined } catch { json = undefined }
+    if (r.status >= 400) {
+      const { error, message, ...extra } = json ?? {}
+      throw new HttpError(r.status, error ?? 'upstream_error', message ?? `${method} ${path}: ${r.status}`, extra)
+    }
+    return json
+  }
+  const orch = (method: string, path: string, b?: unknown) => upstream(cfg.orchestratorUrl, method, path, { body: b })
+  const syncAs = (user: string, method: string, path: string, b?: unknown) => upstream(cfg.syncUrl, method, path, { onBehalf: user, body: b })
+  const leasePath = (ws: string) => `/v1/leases/${encodeURIComponent(`workspace:${ws}`)}`
+
+  const serviceToken = Buffer.from(cfg.serviceToken)
+  async function deviceAuth(req: FastifyRequest): Promise<Caller> {
+    const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    const claims = verifyOrgToken(tokenKey, bearer)
+    if (!claims || claims.org_id !== cfg.orgId) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired org_token')
+    const row = (await db.query('SELECT state, org_user_id FROM devices WHERE device_id = $1', [claims.device_id])).rows[0]
+    if (!row) throw new HttpError(401, 'unauthorized', 'unknown device')
+    if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+    if (row.state !== 'approved') throw new HttpError(403, 'device_pending', 'device is waiting for approval')
+    return { user: row.org_user_id, device: claims.device_id, bearer }
+  }
+  /** org_token, or a business token with scope task.launch signed by the orchestrator (a sandbox launching a task). */
+  async function launchAuth(req: FastifyRequest): Promise<Caller> {
+    const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+    const b = Buffer.from(bearer)
+    if (b.length === serviceToken.length && timingSafeEqual(b, serviceToken)) throw new HttpError(403, 'forbidden', 'the service token is not a caller of the public API')
+    const biz = bizKey ? bizClaims(bizKey, bearer) : null
+    if (biz) {
+      if (biz.scope !== 'task.launch') throw new HttpError(403, 'forbidden', `business token scope ${biz.scope} does not cover task.launch`)
+      if (biz.org_id !== cfg.orgId || !ID_RE.test(biz.sub ?? '')) throw new HttpError(401, 'unauthorized', 'business token is for another organization')
+      return { user: biz.sub }
+    }
+    return deviceAuth(req)
+  }
+  async function ownTask(req: FastifyRequest, a: Caller): Promise<TaskRow> {
+    const taskId = params(req).id
+    const r = ID_RE.test(taskId) ? await db.query('SELECT task_id, org_user_id, workspace_id, return_to, spec FROM tasks WHERE task_id = $1', [taskId]) : { rows: [] }
+    const t = r.rows[0] as TaskRow | undefined
+    if (!t || t.org_user_id !== a.user) throw new HttpError(404, 'not_found', 'task not found')
+    return t
+  }
+  /** Gives a task's lease back to the device after a failed launch or resume; quiet if it already went back. */
+  async function giveBack(user: string, ws: string, taskToken: string | undefined, to: Holder) {
+    if (!taskToken) return
+    await syncAs(user, 'POST', `${leasePath(ws)}/transfer`, { lease_token: taskToken, to }).catch(() => {})
+  }
+  /**
+   * Runs a lease check-then-take under a per-workspace lock (shared by all bothost replicas through Postgres), so two
+   * overlapping dispatches or resumes cannot both see the device as holder and then both take the lease.
+   */
+  async function handover<T>(user: string, ws: string, fn: () => Promise<T>): Promise<T> {
+    const c = await db.connect()
+    try {
+      await c.query('SELECT pg_advisory_lock($1, hashtext($2))', [HANDOVER_LOCK, `${user}|${ws}`])
+      try { return await fn() } finally { await c.query('SELECT pg_advisory_unlock($1, hashtext($2))', [HANDOVER_LOCK, `${user}|${ws}`]).catch(() => {}) }
+    } finally { c.release() }
+  }
+  const getLease = (user: string, ws: string) => syncAs(user, 'GET', leasePath(ws)).catch(e => { if (e instanceof HttpError && e.status === 404) return undefined; throw e })
+  /** Takes the lease for a task from the caller's own device (no lease_token given): a reclaim made as that device. */
+  async function takeFromDevice(a: Caller, ws: string, taskId: string, reason: string) {
+    return upstream(cfg.syncUrl, 'POST', `${leasePath(ws)}/reclaim`, { bearer: a.bearer, body: { to: { kind: 'task', id: taskId }, reason } })
+  }
+
+  // ---------- tasks ----------
+  app.post('/v1/tasks', async (req, reply) => {
+    const a = await launchAuth(req)
+    const b = body(req, 'api#/$defs/task_request')
+    const ws = b.workspace_id as string
+    // The device must have synced the revision it hands over.
+    await syncAs(a.user, 'GET', `/v1/sync/workspaces/${encodeURIComponent(ws)}/revisions/${b.revision}`).catch(e => {
+      if (e instanceof HttpError && e.status === 404) throw new HttpError(409, 'revision_conflict', `revision ${b.revision} of ${ws} is not synced`)
+      throw e
+    })
+    const taskId = id('task')
+    const { current, lease } = await handover(a.user, ws, async () => {
+      const current = await getLease(a.user, ws)
+      if (b.lease_token) return { current, lease: await syncAs(a.user, 'POST', `${leasePath(ws)}/transfer`, { lease_token: b.lease_token, to: { kind: 'task', id: taskId } }) }
+      const mine = a.device && current?.state === 'held' && current.holder.kind === 'device' && current.holder.id === a.device
+      if (!mine) throw new HttpError(409, 'lease_conflict', 'hold the workspace lease (or pass its lease_token) before dispatching', current ? { current } : {})
+      return { current, lease: await takeFromDevice(a, ws, taskId, `dispatch to ${taskId}`) }
+    })
+    // The device that held the lease gets it back on pause and end, also when a sandbox launched the task.
+    const returnTo: Holder | undefined = current?.holder?.kind === 'device' ? current.holder : a.device ? { kind: 'device', id: a.device } : undefined
+    const spec = {
+      task_id: taskId, ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), org_id: cfg.orgId, org_user_id: a.user, workspace_id: ws,
+      lease_token: lease.lease_token, executor: { kind: 'cloud', tier: b.tier }, profile: 'worker', dsh_version: cfg.dshVersion,
+      workspace_source: { kind: 'sync', workspace_id: ws, revision: b.revision }, ...(b.session_id ? { session_id: b.session_id } : {}),
+      prompt: b.prompt, attachments: b.attachments ?? [], mandate_ref: b.mandate_ref, env_policy: 'strip_secrets',
+      tokens: { gateway_key_ref: `orchestrator:${taskId}`, business_tokens: (b.business_scopes ?? []).map((s: string) => ({ scope: s, ttl_s: cfg.businessTokenTtlS })) },
+      limits: b.limits ?? {}, data_class: b.data_class, created_at: new Date().toISOString()
+    }
+    const r = contracts.validate('task-spec', spec)
+    if (!r.ok) { if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo); throw new HttpError(400, 'invalid_request', `task-spec: ${r.errors.join('; ')}`) }
+    let state
+    try {
+      state = await orch('POST', '/internal/v1/tasks', { spec, return_to: returnTo ?? null })
+    } catch (e) {
+      if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo)
+      throw e
+    }
+    await audit(db, { origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: ws, reason: `revision ${b.revision}, tier ${b.tier}, data_class ${b.data_class}` })
+    return reply.code(201).send(state)
+  })
+
+  app.get('/v1/tasks/:id', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    return orch('GET', `/internal/v1/tasks/${t.task_id}`)
+  })
+  app.get('/v1/tasks/:id/events', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    const after = String((req.query as Record<string, string | undefined>).after ?? '0')
+    if (!/^\d+$/.test(after)) throw new HttpError(400, 'invalid_request', 'after must be a non-negative integer')
+    return orch('GET', `/internal/v1/tasks/${t.task_id}/events?after=${after}`)
+  })
+  app.post('/v1/tasks/:id/pause', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    return orch('POST', `/internal/v1/tasks/${t.task_id}/pause`)
+  })
+  app.post('/v1/tasks/:id/resume', async req => {
+    const a = await deviceAuth(req)
+    const t = await ownTask(req, a)
+    const b = body(req, 'api#/$defs/task_resume')
+    // The lease must be with the device the task returns to (or nobody); the resume takes it from there.
+    const back = t.return_to ?? { kind: 'device', id: a.device! }
+    const lease = await handover(a.user, t.workspace_id, async () => {
+      const current = await getLease(a.user, t.workspace_id)
+      if (current?.state === 'held' && !(current.holder.kind === back.kind && current.holder.id === back.id))
+        throw new HttpError(409, 'lease_conflict', 'the workspace lease is held elsewhere', { current })
+      return takeFromDevice(a, t.workspace_id, t.task_id, `resume ${t.task_id}`)
+    })
+    try {
+      return await orch('POST', `/internal/v1/tasks/${t.task_id}/resume`, { ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), ...(b.tier ? { tier: b.tier } : {}), lease_token: lease.lease_token })
+    } catch (e) {
+      await giveBack(a.user, t.workspace_id, lease.lease_token, back)
+      throw e
+    }
+  })
+  app.post('/v1/tasks/:id/cancel', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    return orch('POST', `/internal/v1/tasks/${t.task_id}/cancel`)
+  })
+  // Approvals and answers go to the runner in the sandbox as one JSON line on its stdin.
+  app.post('/v1/tasks/:id/approve', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    const b = body(req, 'api#/$defs/task_approve')
+    await orch('POST', `/internal/v1/tasks/${t.task_id}/input`, { type: 'approval', approval_id: b.approval_id, decision: b.decision, ...(b.note ? { note: b.note } : {}) })
+    return orch('GET', `/internal/v1/tasks/${t.task_id}`)
+  })
+  app.post('/v1/tasks/:id/answer', async req => {
+    const t = await ownTask(req, await deviceAuth(req))
+    const b = body(req, 'api#/$defs/task_answer')
+    await orch('POST', `/internal/v1/tasks/${t.task_id}/input`, { type: 'answer', question_id: b.question_id, answer: b.answer })
+    return orch('GET', `/internal/v1/tasks/${t.task_id}`)
+  })
+  app.get('/v1/snapshots/:id', async req => {
+    const a = await deviceAuth(req)
+    const snapId = params(req).id
+    const r = ID_RE.test(snapId) ? await db.query('SELECT org_user_id FROM task_snapshots WHERE snapshot_id = $1', [snapId]) : { rows: [] }
+    if (r.rows[0]?.org_user_id !== a.user) throw new HttpError(404, 'not_found', 'snapshot not found')
+    return orch('GET', `/internal/v1/snapshots/${snapId}`)
+  })
+
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+  return app
+}
+
+/** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */
+function bizClaims(key: KeyObject, tok: string): { sub: string; org_id: string; scope: string; task_id?: string } | null {
+  const [h, b, s] = tok.split('.')
+  if (!h || !b || !s) return null
+  try {
+    if (!verify(null, Buffer.from(`${h}.${b}`), key, Buffer.from(s, 'base64url'))) return null
+    const c = JSON.parse(Buffer.from(b, 'base64url').toString())
+    if (c.iss !== 'cloister-orchestrator' || typeof c.exp !== 'number' || c.exp * 1000 <= Date.now()) return null
+    return c
+  } catch { return null }
+}

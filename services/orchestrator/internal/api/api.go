@@ -113,12 +113,13 @@ func (a *API) Handler() http.Handler {
 		var body struct {
 			SnapshotID string `json:"snapshot_id"`
 			LeaseToken string `json:"lease_token"`
+			Tier       string `json:"tier"`
 		}
 		if err := decode(r, &body); err != nil {
 			writeErr(w, err)
 			return
 		}
-		t, err := a.M.Resume(r.Context(), r.PathValue("id"), body.SnapshotID, body.LeaseToken)
+		t, err := a.M.Resume(r.Context(), r.PathValue("id"), body.SnapshotID, body.LeaseToken, body.Tier)
 		if err != nil {
 			writeErr(w, err)
 			return

@@ -162,7 +162,11 @@ func (s *Store) AppendEvent(ctx context.Context, e *spec.Event) error {
 			return err
 		}
 		b, _ := json.Marshal(e)
-		_, err := tx.Exec(ctx, "INSERT INTO task_events(task_id, seq, event) VALUES ($1, $2, $3)", e.TaskID, e.Seq, b)
+		if _, err := tx.Exec(ctx, "INSERT INTO task_events(task_id, seq, event) VALUES ($1, $2, $3)", e.TaskID, e.Seq, b); err != nil {
+			return err
+		}
+		// Sent on commit: bothost pushes the new events to the user's devices (task.event).
+		_, err := tx.Exec(ctx, "SELECT pg_notify('cloister_task_events', $1)", e.TaskID)
 		return err
 	})
 }
