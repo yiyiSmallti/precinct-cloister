@@ -113,6 +113,8 @@ try {
   step('org_token is an EdDSA JWT with org_id, org_user_id, device_id, policy_version', claims.org_id === 'org_e2e' && claims.sub === 'zhangsan' && claims.device_id === deviceId && claims.policy_version >= 1 && claims.exp - claims.iat === 900, claims)
   const replay = await call('POST', '/v1/access/refresh', { body: { refresh_token: join1.json.refresh_token } })
   step('refresh tokens rotate: the used one is rejected', replay.status === 401, replay.json)
+  const race = await Promise.all([0, 1, 2].map(() => call('POST', '/v1/access/refresh', { body: { refresh_token: grant.json.refresh_token } })))
+  step('concurrent refreshes with one token: exactly one succeeds', race.filter(r => r.status === 200).length === 1 && race.filter(r => r.status === 401).length === 2, race.map(r => r.status))
 
   const pol = await call('GET', '/v1/access/policy', { token: org })
   const joinMs = Date.now() - joinStart

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { V1_DIR } from '@precinct/cloister-contracts'
-import { type Db, tx } from './db.ts'
+import { type Db, tx, type Queryable } from './db.ts'
 
 export interface Layer { level: string; target: string; version: number; rules: any; updated_at: string; updated_by: string }
 
@@ -18,12 +18,12 @@ export async function ensureEdition(db: Db, file?: string) {
   await db.query("INSERT INTO policy_layers(level, target, version, rules, updated_by) VALUES ('edition', 'default', $1, $2, 'bootstrap') ON CONFLICT DO NOTHING", [v, rules])
 }
 
-export async function layers(db: Db): Promise<Layer[]> {
+export async function layers(db: Queryable): Promise<Layer[]> {
   const r = await db.query('SELECT level, target, version, rules, updated_at, updated_by FROM policy_layers ORDER BY level, target')
   return r.rows.map(x => ({ ...x, version: Number(x.version), updated_at: new Date(x.updated_at).toISOString() }))
 }
 
-export async function snapshot(db: Db, orgId: string, user: { org_user_id: string; department: string }) {
+export async function snapshot(db: Queryable, orgId: string, user: { org_user_id: string; department: string }) {
   // Rules and version come from the same row, so a concurrent update can't pair old rules with a new version.
   // While only the edition layer is served, its version is the org policy version.
   const edition = (await layers(db)).find(l => l.level === 'edition')!

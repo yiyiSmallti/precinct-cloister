@@ -5,7 +5,7 @@ import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
-import { type Db, tx } from './db.ts'
+import { type Db, type Queryable, tx } from './db.ts'
 import type { EventHub } from './events.ts'
 import { layers, putLayer, snapshot } from './policy.ts'
 import { Wecom, WecomError } from './wecom.ts'
@@ -66,36 +66,36 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     registered_at: new Date(d.registered_at).toISOString(), ...(d.approved_at ? { approved_at: new Date(d.approved_at).toISOString() } : {})
   })
 
-  async function workspaceKey(orgUserId: string, graceDays: number) {
-    const r = await db.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])
+  async function workspaceKey(q: Queryable, orgUserId: string, graceDays: number) {
+    const r = await q.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])
     let row = r.rows[0]
     if (!row) {
       const enc = seal(cfg.kek, randomBytes(32))
-      await db.query('INSERT INTO workspace_keys(org_user_id, key_version, key_enc) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING', [orgUserId, enc])
-      row = (await db.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])).rows[0]
+      await q.query('INSERT INTO workspace_keys(org_user_id, key_version, key_enc) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING', [orgUserId, enc])
+      row = (await q.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])).rows[0]
     }
     return { key_version: row.key_version, alg: 'AES-256-GCM', key_b64: unseal(cfg.kek, row.key_enc).toString('base64'), not_after: new Date(Date.now() + graceDays * 86400e3).toISOString() }
   }
 
   /** Issues a new refresh token (and, once approved, an org_token and keys) for a device. */
-  async function grant(deviceId: string) {
-    const r = await db.query('SELECT d.*, u.display_name, u.department FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [deviceId])
+  async function grant(deviceId: string, q: Queryable = db) {
+    const r = await q.query('SELECT d.*, u.display_name, u.department FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [deviceId])
     const d = r.rows[0]
     const refresh = secret('rt')
-    await db.query('INSERT INTO refresh_tokens(token_hash, device_id) VALUES ($1, $2)', [sha256(refresh), deviceId])
+    await q.query('INSERT INTO refresh_tokens(token_hash, device_id) VALUES ($1, $2)', [sha256(refresh), deviceId])
     const out: Record<string, unknown> = {
       org_id: cfg.orgId, org_user_id: d.org_user_id, display_name: d.display_name, ...(d.department ? { department: d.department } : {}),
       device_id: deviceId, device_state: d.state === 'approved' ? 'approved' : 'pending', refresh_token: refresh
     }
     if (d.state === 'approved') {
-      const snap = await snapshot(db, cfg.orgId, { org_user_id: d.org_user_id, department: d.department })
+      const snap = await snapshot(q, cfg.orgId, { org_user_id: d.org_user_id, department: d.department })
       const version = snap.policy_version
       const grace = snap.rules?.workspaces?.local_org_workspace?.offline_grace_days ?? DEFAULT_GRACE_DAYS
       const now = Math.floor(Date.now() / 1000)
       out.org_token = signer.sign({ iss: 'cloister', sub: d.org_user_id, org_id: cfg.orgId, device_id: deviceId, policy_version: version, iat: now, exp: now + ORG_TOKEN_TTL_S, jti: id('jti') })
       out.expires_at = new Date((now + ORG_TOKEN_TTL_S) * 1000).toISOString()
       out.policy_version = version
-      out.workspace_keys = [await workspaceKey(d.org_user_id, grace)]
+      out.workspace_keys = [await workspaceKey(q, d.org_user_id, grace)]
     }
     return out
   }
@@ -160,15 +160,18 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
 
   app.post('/v1/access/refresh', async req => {
     const b = body(req, 'api#/$defs/refresh_request')
-    const r = await db.query('SELECT rt.device_id, rt.used_at, d.state FROM refresh_tokens rt JOIN devices d USING (device_id) WHERE rt.token_hash = $1', [sha256(b.refresh_token)])
-    const row = r.rows[0]
-    if (!row) throw new HttpError(401, 'unauthorized', 'unknown refresh_token')
-    if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
-    if (row.state === 'pending') throw new HttpError(403, 'device_pending', 'waiting for admin approval')
-    // Single use: only the first concurrent refresh with this token wins.
-    const used = await db.query('UPDATE refresh_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL', [sha256(b.refresh_token)])
-    if (!used.rowCount) throw new HttpError(401, 'unauthorized', 'refresh_token already used')
-    return grant(row.device_id)
+    // Consuming the old token and issuing the new grant commit together: if the grant fails, the old token still works.
+    return tx(db, async c => {
+      const r = await c.query('SELECT rt.device_id, rt.used_at, d.state FROM refresh_tokens rt JOIN devices d USING (device_id) WHERE rt.token_hash = $1 FOR UPDATE OF rt', [sha256(b.refresh_token)])
+      const row = r.rows[0]
+      if (!row) throw new HttpError(401, 'unauthorized', 'unknown refresh_token')
+      if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+      if (row.state === 'pending') throw new HttpError(403, 'device_pending', 'waiting for admin approval')
+      // Single use: the row lock makes concurrent refreshes with this token queue, and only the first finds it unused.
+      if (row.used_at) throw new HttpError(401, 'unauthorized', 'refresh_token already used')
+      await c.query('UPDATE refresh_tokens SET used_at = now() WHERE token_hash = $1', [sha256(b.refresh_token)])
+      return grant(row.device_id, c)
+    })
   })
 
   app.post('/v1/access/leave', async (req, reply) => {

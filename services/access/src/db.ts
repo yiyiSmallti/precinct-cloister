@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 
 export type Db = pg.Pool
+/** A pool or a transaction's client: anything that can run a query. */
+export type Queryable = pg.Pool | pg.PoolClient
 
 export function connect(url: string): Db {
   return new pg.Pool({ connectionString: url, max: 10 })
