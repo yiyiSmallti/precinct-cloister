@@ -258,11 +258,15 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const probe = { level, target, version: 1, rules }
     const r = contracts.validate('policy#/$defs/layer', probe)
     if (!r.ok) throw new HttpError(400, 'invalid_request', `policy layer: ${r.errors.join('; ')}`)
-    const served = (await layers(db)).find(l => l.level === 'edition')?.target
-    if (level !== 'edition' || target !== served) throw new HttpError(400, 'invalid_request', `only the served edition layer (edition/${served}) can be changed before services/org lands (M5)`)
-    const version = await putLayer(db, level, target, rules, admin)
-    await audit(db, { origin: 'policy', actor: admin, action: 'policy.update', resource: `policy:${level}:${target}`, policy_version: version })
-    await events.publishAll({ type: 'policy.updated', policy_version: version })
+    // The new rules, their audit record and the policy.updated events commit together (events go out on commit).
+    const version = await tx(db, async c => {
+      const served = (await layers(c)).find(l => l.level === 'edition')?.target
+      if (level !== 'edition' || target !== served) throw new HttpError(400, 'invalid_request', `only the served edition layer (edition/${served}) can be changed before services/org lands (M5)`)
+      const v = await putLayer(c, level, target, rules, admin)
+      await audit(c, { origin: 'policy', actor: admin, action: 'policy.update', resource: `policy:${level}:${target}`, policy_version: v })
+      await events.publishAll({ type: 'policy.updated', policy_version: v }, c)
+      return v
+    })
     return { policy_version: version }
   })
 

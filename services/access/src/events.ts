@@ -87,9 +87,9 @@ export class EventHub {
     const devs = await this.db.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved'", [orgUserId])
     for (const d of devs.rows) await this.publish(d.device_id, ev)
   }
-  async publishAll(ev: Record<string, unknown>) {
-    const devs = await this.db.query("SELECT device_id FROM devices WHERE state = 'approved'")
-    for (const d of devs.rows) await this.publish(d.device_id, ev)
+  async publishAll(ev: Record<string, unknown>, inTx?: pg.PoolClient) {
+    const devs = await (inTx ?? this.db).query("SELECT device_id FROM devices WHERE state = 'approved' ORDER BY device_id")
+    for (const d of devs.rows) await this.publish(d.device_id, ev, inTx)
   }
 
   private frame(row: Row) {
