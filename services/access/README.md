@@ -1,0 +1,40 @@
+# services/access
+
+Cloister 接入层（PRD 3.1，验收 C1）：企微登录与加入组织、设备注册与审批、org_token 签发/刷新/撤销、工作区密钥下发、策略下发与推送、设备事件流，以及控制台最小管理端点。接口见 [`contracts/v1/api.md`](../../contracts/v1/api.md) 的"接入"和"控制台"两节，请求与响应都按 contracts v1 校验。
+
+## 运行
+
+```sh
+npm install                      # 仓库根目录，Node ≥ 22.18
+DATABASE_URL=postgres://... CLOISTER_KEK=... CLOISTER_SIGNING_KEY="$(cat key.pem)" \
+CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... npm run access
+```
+
+单机部署见 [`deploy/compose`](../../deploy/compose/docker-compose.yml)。启动时自动执行 `migrations/`，并在没有 edition 策略时写入默认策略（`CLOISTER_EDITION_POLICY_FILE`，缺省用 contracts 里的示例策略）。
+
+| 变量 | 说明 |
+| --- | --- |
+| `DATABASE_URL` | Postgres |
+| `CLOISTER_PUBLIC_URL` | 本服务对外地址；企微回调为 `<地址>/v1/access/wecom/callback`，域名须是企微应用的可信域名 |
+| `CLOISTER_ORG_ID` | 组织 id，写进 org_token |
+| `CLOISTER_SIGNING_KEY` / `CLOISTER_SIGNING_KEY_FILE` | Ed25519 私钥（PKCS#8 PEM），签 org_token |
+| `CLOISTER_KEK` | 32 字节 base64，工作区密钥落库前用它 AES-256-GCM 加密 |
+| `CLOISTER_ADMIN_TOKEN` | 控制台登录上线前的管理员令牌 |
+| `WECOM_CORP_ID` / `WECOM_AGENT_ID` / `WECOM_SECRET` | 企微自建应用 |
+| `WECOM_API_BASE` / `WECOM_OPEN_BASE` / `WECOM_LOGIN_BASE` | 企微接口地址，e2e 指向假企微 |
+| `CLOISTER_CLIENT_REDIRECT_ALLOW` | 允许接收企微 code 的客户端回跳地址（正则），默认只允许本机回环与 `alcove://` |
+
+## 设计要点
+
+- 企微流程：客户端打开 `/v1/access/wecom/authorize`，跳转企微扫码（或企微内网页授权），企微回跳本服务的 callback，本服务再把 code 转给客户端的本机回环地址，客户端用 code 调 `/v1/access/join`。code 单次有效；非组织成员（只有 openid）不能加入。
+- 设备审批由策略 `devices.require_admin_approval` 决定；`devices.max_devices_per_user` 限制每人设备数。待审批期间 refresh 返回 403 `device_pending`。
+- org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
+- refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。
+- 工作区密钥：每用户一把 AES-256 key，落库时用 KEK 加密；随 grant 下发，`not_after` = 现在 + 策略 `workspaces.local_org_workspace.offline_grace_days`（默认 7 天）。
+- 事件流：`device_events` 表加 `LISTEN/NOTIFY`，多副本都能推送；SSE 支持 `Last-Event-ID` 续传。
+- 审计：设备注册（含拒绝）、审批、撤销、退出、策略变更都写 `audit` 表，记录形状为 contracts `AuditRecord`。
+
+## 暂未包含
+
+- 策略三级合并（edition → 部门 → 用户，下级只能收紧）属于 services/org（M5）；现在只下发 edition 层，`PUT /v1/admin/policy/layers` 也只接受 edition。
+- 企微通讯录同步、控制台登录与前端、工作区密钥轮换。

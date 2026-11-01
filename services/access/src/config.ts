@@ -1,0 +1,63 @@
+// Access service configuration, from environment variables.
+import { readFileSync } from 'node:fs'
+
+export interface Config {
+  port: number
+  host: string
+  /** Public base URL of this service, used to build the WeCom callback URL. */
+  publicUrl: string
+  databaseUrl: string
+  orgId: string
+  /** Ed25519 private key (PKCS#8 PEM) that signs org_token. */
+  signingKeyPem: string
+  /** 32-byte key-encryption key (base64) for workspace keys at rest. */
+  kek: Buffer
+  /** Bearer token for /v1/admin/* until console login lands. */
+  adminToken: string
+  wecom: {
+    corpId: string
+    agentId: string
+    secret: string
+    apiBase: string
+    openBase: string
+    loginBase: string
+  }
+  /** Allowed client redirect targets after the WeCom round trip. */
+  clientRedirectAllow: RegExp
+  /** Initial edition policy rules (JSON file), loaded when no edition layer exists. */
+  editionPolicyFile?: string
+}
+
+function need(name: string): string {
+  const v = process.env[name]
+  if (!v) throw new Error(`missing required environment variable ${name}`)
+  return v
+}
+
+export function loadConfig(env = process.env): Config {
+  const kek = Buffer.from(need('CLOISTER_KEK'), 'base64')
+  if (kek.length !== 32) throw new Error('CLOISTER_KEK must be 32 bytes, base64')
+  const keyPem = env.CLOISTER_SIGNING_KEY_FILE ? readFileSync(env.CLOISTER_SIGNING_KEY_FILE, 'utf8') : need('CLOISTER_SIGNING_KEY')
+  const port = Number(env.PORT ?? 8080)
+  return {
+    port,
+    host: env.HOST ?? '0.0.0.0',
+    publicUrl: env.CLOISTER_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
+    databaseUrl: need('DATABASE_URL'),
+    orgId: env.CLOISTER_ORG_ID ?? 'org_default',
+    signingKeyPem: keyPem,
+    kek,
+    adminToken: need('CLOISTER_ADMIN_TOKEN'),
+    wecom: {
+      corpId: need('WECOM_CORP_ID'),
+      agentId: need('WECOM_AGENT_ID'),
+      secret: need('WECOM_SECRET'),
+      apiBase: env.WECOM_API_BASE ?? 'https://qyapi.weixin.qq.com',
+      openBase: env.WECOM_OPEN_BASE ?? 'https://open.weixin.qq.com',
+      loginBase: env.WECOM_LOGIN_BASE ?? 'https://login.work.weixin.qq.com'
+    },
+    // Alcove listens on loopback or registers a custom scheme; nothing else may receive a WeCom code.
+    clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
+    editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE
+  }
+}

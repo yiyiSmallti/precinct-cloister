@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.0.0 · 2026-11-01 · 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.1.0 · 2026-11-01（1.1.0 增加企微回调与控制台端点）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -14,7 +14,8 @@
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页，回跳 `redirect_uri?code=&state=` |
+| GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页（`qr` 为外部浏览器扫码，默认；`web` 为企微内网页授权）。`redirect_uri` 只能是本机回环地址或 `alcove://` |
+| GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
 | POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant` |
 | POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
 | POST | `/v1/access/leave` | org | — | 204；撤销本设备与 refresh，按策略处理云端数据 |
@@ -88,6 +89,18 @@
 | --- | --- | --- | --- | --- |
 | POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403 |
 | POST | `/v1/gateway/audit` | gw | `api#/$defs/audit_ingest` | `api#/$defs/accepted` |
+
+## 控制台（管理员）
+
+控制台登录落地前用部署时配置的管理员令牌（`CLOISTER_ADMIN_TOKEN`），下表 "令牌" 记作 `admin`。
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/admin/devices?state=` | admin | — | `api#/$defs/device` 数组 |
+| POST | `/v1/admin/devices/{device_id}/approve\|reject\|revoke` | admin | — | `api#/$defs/device`；推 `device.state`，revoke 另推 `wipe` |
+| GET | `/v1/admin/audit?actor=&action=&since=&limit=` | admin | — | `audit-record.schema.json` 数组，按时间倒序 |
+| GET | `/v1/admin/policy/layers` | admin | — | `policy#/$defs/layer` 数组 |
+| PUT | `/v1/admin/policy/layers/{level}/{target}` | admin | `{ "rules": policy#/$defs/rules }` | `{ "policy_version": n }`；推 `policy.updated`。三级合并上线前只接受 `edition` |
 
 ## 健康
 

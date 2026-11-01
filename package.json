@@ -2,12 +2,21 @@
   "name": "precinct-cloister",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.18" },
-  "workspaces": ["contracts", "fake"],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "workspaces": [
+    "contracts",
+    "fake",
+    "services/*",
+    "e2e"
+  ],
   "scripts": {
     "contracts:check": "npm run check -w @precinct/cloister-contracts",
     "contracts:types": "npm run types -w @precinct/cloister-contracts",
     "fake": "npm start -w @precinct/cloister-fake",
-    "fake:smoke": "npm run smoke -w @precinct/cloister-fake"
+    "fake:smoke": "npm run smoke -w @precinct/cloister-fake",
+    "access": "npm start -w @precinct/cloister-access",
+    "e2e:c1": "npm run c1 -w @precinct/cloister-e2e"
   }
 }
