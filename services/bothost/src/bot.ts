@@ -282,5 +282,63 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return reply.code(204).send()
   })
 
-  return { route, fanOut, lockUser }
+  // ---------- local tasks (1.3.0; the engine side is in daily.ts) ----------
+  /** Publishes to one device of the user, under the same lock order as toUser. */
+  async function toDevice(c: pg.PoolClient, user: string, device: string, ev: Record<string, unknown>) {
+    await lockDevices(c, user)
+    await events.publish(device, ev, c)
+  }
+  /** The user's approved devices whose event stream is live. */
+  async function onlineDevices(q: Queryable, user: string) {
+    const out: string[] = []
+    for (const dev of await approvedDevices(q, user)) if (await online(q, dev)) out.push(dev)
+    return out
+  }
+  const localTask = async (c: pg.PoolClient, user: string, taskId: string) =>
+    (await c.query('SELECT * FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2 FOR UPDATE', [user, taskId])).rows[0]
+  app.post('/v1/bot/local-tasks/:id/answer', async req => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/local_task_answer')
+    const taskId = (req.params as Record<string, string>).id
+    if (!a.device) throw new HttpError(403, 'forbidden', 'only a device answers a local task')
+    if (b.accepted && !b.workspace_id) throw new HttpError(400, 'invalid_request', 'workspace_id is required to accept')
+    await tx(db, async c => {
+      await lockUser(c, a.user)
+      const row = await localTask(c, a.user, taskId)
+      if (!row) throw new HttpError(404, 'not_found', 'no such local task')
+      const want = b.accepted ? 'accepted' : 'declined'
+      if (row.state !== 'requested') {
+        // A retry of this device's own answer is fine; anything else was settled already.
+        if (row.device_id === a.device && row.state === want) return
+        throw new HttpError(409, 'conflict', `local task ${taskId} is already ${row.state}`)
+      }
+      if (new Date(row.expires_at).getTime() < Date.now()) throw new HttpError(409, 'conflict', `local task ${taskId} expired`)
+      await c.query(`UPDATE bot_local_tasks SET state = $3, device_id = $4, workspace_id = $5, reason = $6, answered_at = now()
+        WHERE org_user_id = $1 AND task_id = $2`, [a.user, taskId, want, a.device, b.accepted ? b.workspace_id : null, b.reason ?? null])
+      await toUser(c, a.user, { type: 'local_task', local_task: { task_id: taskId, op: 'settled', state: want, device_id: a.device } })
+      await audit(c, { origin: 'bothost', actor: a.user, action: `bot.local_task_${b.accepted ? 'accept' : 'decline'}`, resource: `local_task:${taskId}`, workspace_id: b.workspace_id, reason: b.reason ?? `device ${a.device}` })
+    })
+    return { accepted: 1 }
+  })
+  app.post('/v1/bot/local-tasks/:id/updates', async req => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/local_task_update')
+    const taskId = (req.params as Record<string, string>).id
+    const n = await tx(db, async c => {
+      const row = await localTask(c, a.user, taskId)
+      if (!row) throw new HttpError(404, 'not_found', 'no such local task')
+      if (row.device_id !== a.device || (row.state !== 'accepted' && row.state !== 'ended')) throw new HttpError(403, 'forbidden', 'only the device that accepted the task reports on it')
+      const ins = await c.query('INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
+        [a.user, taskId, b.event.id, b.event])
+      const e = b.event
+      if (e.kind === 'failed' || e.kind === 'ended' || (e.kind === 'report' && e.final && e.state !== 'blocked' && e.state !== 'progress'))
+        await c.query("UPDATE bot_local_tasks SET state = 'ended' WHERE org_user_id = $1 AND task_id = $2", [a.user, taskId])
+      // The replica holding the engine relays it (or one starts a runner).
+      if (ins.rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [a.user])
+      return ins.rowCount ?? 0
+    })
+    return { accepted: n }
+  })
+
+  return { route, fanOut, lockUser, toUser, toDevice, onlineDevices }
 }

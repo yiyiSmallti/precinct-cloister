@@ -28,6 +28,13 @@ export interface Config {
   scheduleTickMs: number
   /** A reminder fired later than this after its time says when it was due. */
   scheduleLateS: number
+  /**
+   * Local tasks (task.local): `online` declares the capability to engines that start while one of the user's devices
+   * is online, so their tickets run on the device once the user confirms; `off` keeps every ticket in the cloud runner.
+   */
+  localTasks: 'online' | 'off'
+  /** A local task request nobody answered by then counts as declined (expired). */
+  localTaskAnswerS: number
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -56,6 +63,8 @@ export function loadConfig(env = process.env): Config {
     dailyHostPort: Number(env.CLOISTER_DAILY_HOST_PORT ?? 8084),
     dailyIdleS: Number(env.CLOISTER_DAILY_IDLE_S ?? 300),
     scheduleTickMs: Number(env.CLOISTER_SCHEDULE_TICK_MS ?? 1000),
-    scheduleLateS: Number(env.CLOISTER_SCHEDULE_LATE_S ?? 60)
+    scheduleLateS: Number(env.CLOISTER_SCHEDULE_LATE_S ?? 60),
+    localTasks: env.CLOISTER_LOCAL_TASKS === 'off' ? 'off' : 'online',
+    localTaskAnswerS: Number(env.CLOISTER_LOCAL_TASK_ANSWER_S ?? 300)
   }
 }

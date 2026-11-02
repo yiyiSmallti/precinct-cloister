@@ -72,6 +72,7 @@ export async function startFake(opts: FakeOptions = {}) {
   const auditIds = new Set<string>()
   const outbox: Json[] = []
   const triggers: Json[] = []
+  const localTasks = new Map<string, { user: string; task: Json; updates: Json[] }>() // `${user}|${task_id}`
   const streamsByDevice = new Map<string, Set<ServerResponse>>()
   const eventLog: { device: string; ev: Json }[] = []
   let eventSeq = 0
@@ -581,6 +582,36 @@ export async function startFake(opts: FakeOptions = {}) {
     for (const m of b.messages) if (!outbox.some(o => o.user === a.user && o.id === m.id)) { fanOut(a.user, m); n++ }
     return { ref: 'api#/$defs/accepted', body: { accepted: n } }
   })
+  // local tasks (1.3.0): the engine side is driven with /_fake/local-tasks
+  const localTask = (user: string, id: string) => {
+    const t = localTasks.get(`${user}|${id}`); if (!t) throw new HttpError(404, 'not_found', 'no such local task')
+    return t
+  }
+  on('POST', '/v1/bot/local-tasks/{id}/answer', async c => {
+    const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/local_task_answer')
+    if (b.accepted && !b.workspace_id) throw new HttpError(400, 'invalid_request', 'workspace_id is required to accept')
+    const t = localTask(a.user, c.params[0]).task
+    const want = b.accepted ? 'accepted' : 'declined'
+    if (t.state !== 'requested') {
+      if (t.device_id === a.device && t.state === want) return { ref: 'api#/$defs/accepted', body: { accepted: 1 } }
+      throw new HttpError(409, 'conflict', `local task ${t.task_id} is already ${t.state}`)
+    }
+    if (Date.parse(t.expires_at) < Date.now()) throw new HttpError(409, 'conflict', `local task ${t.task_id} expired`)
+    Object.assign(t, { state: want, device_id: a.device, workspace_id: b.workspace_id, reason: b.reason, answered_at: iso() })
+    pushUser(a.user, { type: 'local_task', local_task: { task_id: t.task_id, op: 'settled', state: want, device_id: a.device } })
+    addAudit({ origin: 'bothost', actor: a.user, action: `bot.local_task_${b.accepted ? 'accept' : 'decline'}`, resource: `local_task:${t.task_id}`, ...(b.workspace_id ? { workspace_id: b.workspace_id } : {}) })
+    return { ref: 'api#/$defs/accepted', body: { accepted: 1 } }
+  })
+  on('POST', '/v1/bot/local-tasks/{id}/updates', async c => {
+    const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/local_task_update')
+    const lt = localTask(a.user, c.params[0])
+    if (lt.task.device_id !== a.device || (lt.task.state !== 'accepted' && lt.task.state !== 'ended')) throw new HttpError(403, 'forbidden', 'only the device that accepted the task reports on it')
+    if (lt.updates.some(u => u.id === b.event.id)) return { ref: 'api#/$defs/accepted', body: { accepted: 0 } }
+    lt.updates.push(b.event)
+    const e = b.event
+    if (e.kind === 'failed' || e.kind === 'ended' || (e.kind === 'report' && e.final && e.state !== 'blocked' && e.state !== 'progress')) lt.task.state = 'ended'
+    return { ref: 'api#/$defs/accepted', body: { accepted: 1 } }
+  })
   on('POST', '/v1/deliveries', async c => {
     const t = bizAuth(c.req, 'inbox.post:'); const b = await json(c, 'api#/$defs/delivery_request')
     if (t.scope !== `inbox.post:${b.to_org_user_id}`) throw new HttpError(403, 'forbidden', `scope ${t.scope} does not cover ${b.to_org_user_id}`)
@@ -656,6 +687,41 @@ export async function startFake(opts: FakeOptions = {}) {
     const ev = emit(t.state.task_id, b)
     if (b.type === 'finished' || b.type === 'failed' || b.type === 'dropped') { t.state.state = b.type === 'finished' ? 'finished' : b.type === 'failed' ? 'failed' : 'cancelled'; returnLease(t.state.task_id) }
     return { ref: 'event', body: ev }
+  })
+  on('POST', '/_fake/local-tasks', async c => {
+    const b = await c.body()
+    if (!b?.org_user_id || !b?.task_id || !b?.title || !b?.prompt) throw new HttpError(400, 'invalid_request', 'org_user_id, task_id, title and prompt required')
+    ensureUser(b.org_user_id)
+    const key = `${b.org_user_id}|${b.task_id}`
+    if (!localTasks.has(key)) {
+      const task = { task_id: b.task_id, ticket_id: b.ticket_id ?? `tkt_${b.task_id}`, title: b.title, prompt: b.prompt, state: 'requested', expires_at: plus(b.answer_s ?? 300) }
+      localTasks.set(key, { user: b.org_user_id, task, updates: [] })
+      pushUser(b.org_user_id, { type: 'local_task', local_task: { task_id: task.task_id, op: 'launch', title: task.title, prompt: task.prompt, expires_at: task.expires_at } })
+    }
+    return { ref: null, body: localTasks.get(key)!.task }
+  })
+  on('GET', '/_fake/local-tasks', async () => ({ ref: null, body: [...localTasks.values()].map(t => ({ org_user_id: t.user, ...t.task, updates: t.updates })) }))
+  on('POST', '/_fake/local-tasks/{id}/{op}', async c => {
+    const b = (await c.body()) ?? {}
+    const lt = [...localTasks.values()].find(t => t.task.task_id === c.params[0] && (!b.org_user_id || t.user === b.org_user_id))
+    if (!lt) throw new HttpError(404, 'not_found', 'no such local task')
+    const t = lt.task
+    if (c.params[1] === 'input') {
+      if (t.state !== 'accepted') return { ref: null, body: { delivered: false } }
+      push(t.device_id, { type: 'local_task', local_task: { task_id: t.task_id, op: 'input', input_id: b.input_id ?? rid('in'), text: String(b.text ?? '') } })
+      return { ref: null, body: { delivered: true } }
+    }
+    if (c.params[1] === 'stop') {
+      const ev = { type: 'local_task', local_task: { task_id: t.task_id, op: 'stop', reason: String(b.reason ?? '') } }
+      if (t.state === 'requested') pushUser(lt.user, ev); else if (t.state === 'accepted') push(t.device_id, ev)
+      if (t.state === 'requested' || t.state === 'accepted') t.state = 'ended'
+      return { ref: null, body: { ok: true } }
+    }
+    if (c.params[1] === 'expire') {
+      if (t.state === 'requested') { t.state = 'expired'; pushUser(lt.user, { type: 'local_task', local_task: { task_id: t.task_id, op: 'settled', state: 'expired' } }) }
+      return { ref: null, body: t }
+    }
+    throw new HttpError(400, 'invalid_request', 'op: input | stop | expire')
   })
   on('POST', '/_fake/triggers', async c => {
     const b = await c.body(); const user = b.org_user_id; if (!user) throw new HttpError(400, 'invalid_request', 'org_user_id required')

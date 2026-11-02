@@ -25,6 +25,7 @@
     "bothost": "npm start -w @precinct/cloister-bothost",
     "e2e:c3": "npm run c3 -w @precinct/cloister-e2e",
     "e2e:bot": "npm run bot -w @precinct/cloister-e2e",
-    "e2e:daily": "npm run daily -w @precinct/cloister-e2e"
+    "e2e:daily": "npm run daily -w @precinct/cloister-e2e",
+    "e2e:local-tasks": "npm run local-tasks -w @precinct/cloister-e2e"
   }
 }

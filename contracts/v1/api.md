@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.2.0 · 2026-11-02（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.3.0 · 2026-11-02（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -87,6 +87,10 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 端点与 sync 的服
 | POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎 |
 | POST | `/v1/bot/outbox` | org | `api#/$defs/outbox_post` | `api#/$defs/accepted`；仅本机激活实例可调用 |
 | POST | `/v1/deliveries` | biz:`inbox.post:<user>` | `api#/$defs/delivery_request` | 202 `trigger.schema.json`（对方的 source `delivery`） |
+| POST | `/v1/bot/local-tasks/{task_id}/answer` | org | `api#/$defs/local_task_answer` | `api#/$defs/accepted`；先到先得，已答过 409 `conflict`，过期 409 |
+| POST | `/v1/bot/local-tasks/{task_id}/updates` | org | `api#/$defs/local_task_update` | `api#/$defs/accepted`；只有接下任务的设备可调用，按 `event.id` 幂等 |
+
+本机任务（1.3.0，架构文档"云端 bot 发起的本地任务"）：云端 daily 引擎的 `task.launch`（daily-tools 宿主接口 `task.local`）只在引擎握手时本人有设备在线（且 `CLOISTER_LOCAL_TASKS` 不是 `off`）才声明，此后这次运行里新开的 Ticket 都交给设备；握手时没有设备在线则照旧在云端 runner 里跑。`task.launch`在 bothost 变成推给本人所有已批准设备的 `local_task` 事件（`op: launch`）。没有在线设备时直接回 `{accepted: false, reason}`，引擎让主会话告诉用户可改派云端或等设备上线，不替用户决定。设备弹确认卡，用户选工作区并同意或拒绝（`answer`）；第一个回答生效，其余设备收到 `op: settled` 关卡片；超过 `expires_at`（`CLOISTER_LOCAL_TASK_ANSWER_S`，默认 300 秒）没人回答按拒绝处理。之后的 `task.input`/`task.stop` 以 `op: input`/`stop` 只推给接下任务的设备；该设备把 worker 事件逐条 `updates` 回来，bothost 存下并转成 `task.update` 给引擎，引擎不在时拉起 runner 后重放，直到引擎确认。
 
 ## 网关策略（services/gateway-policy，供 `gatehouse-cloister`）
 

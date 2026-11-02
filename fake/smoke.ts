@@ -133,6 +133,16 @@ try {
   ac.abort()
   step('policy.updated pushed on the device stream', seen.includes('event: policy.updated'), seen.slice(-300))
 
+  // local tasks (1.3.0): launch card → accept → input → updates
+  await call('POST', '/_fake/local-tasks', { body: { org_user_id: 'zhangsan', task_id: 'asg_1', title: '整理周报', prompt: '{"ticket_id":"tkt_1"}' } })
+  const noWs = await call('POST', '/v1/bot/local-tasks/asg_1/answer', { token: org, body: { accepted: true } })
+  const acc = await call('POST', '/v1/bot/local-tasks/asg_1/answer', { token: org, body: { accepted: true, workspace_id: 'ws_report' } })
+  const fed = await call('POST', '/_fake/local-tasks/asg_1/input', { body: { text: '加上下周计划' } })
+  const upd = await call('POST', '/v1/bot/local-tasks/asg_1/updates', { token: org, body: { event: { id: 'ev_1', kind: 'report', text: '写好了', final: true } } })
+  const lts = await call('GET', '/_fake/local-tasks')
+  step('local task: accept needs a workspace, input reaches the device, a final report ends it',
+    noWs.status === 400 && acc.status === 200 && fed.json.delivered === true && upd.json.accepted === 1 && lts.json[0].state === 'ended' && lts.json[0].updates[0].text === '写好了', lts.json)
+
   // C8 slice: revoke → wipe
   await call('POST', `/_fake/devices/${device}/revoke`)
   const revoked = await call('GET', '/v1/access/policy', { token: org })

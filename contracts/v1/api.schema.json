@@ -236,7 +236,8 @@
             "bot.turn",
             "outbox.message",
             "task.event",
-            "device.state"
+            "device.state",
+            "local_task"
           ]
         },
         "policy_version": {
@@ -281,6 +282,9 @@
             "rejected",
             "revoked"
           ]
+        },
+        "local_task": {
+          "$ref": "#/$defs/local_task_event"
         }
       }
     },
@@ -905,6 +909,149 @@
         },
         "data_class": {
           "$ref": "common.schema.json#/$defs/data_class"
+        }
+      }
+    },
+    "local_task_event": {
+      "description": "local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.",
+      "type": "object",
+      "required": [
+        "task_id",
+        "op"
+      ],
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "op": {
+          "enum": [
+            "launch",
+            "settled",
+            "input",
+            "stop"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "prompt": {
+          "description": "launch: the worker's first input (JSON text from the engine, includes the mandate limits).",
+          "type": "string",
+          "maxLength": 262144
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "state": {
+          "description": "settled: the outcome.",
+          "enum": [
+            "accepted",
+            "declined",
+            "expired"
+          ]
+        },
+        "device_id": {
+          "description": "settled: the device that answered.",
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "input_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "text": {
+          "description": "input: the user's follow-up for the running worker.",
+          "type": "string",
+          "maxLength": 65536
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "local_task_answer": {
+      "description": "POST /v1/bot/local-tasks/{task_id}/answer: the user confirmed or declined a local_task launch on this device. The first answer wins (409 conflict afterwards).",
+      "type": "object",
+      "required": [
+        "accepted"
+      ],
+      "properties": {
+        "accepted": {
+          "type": "boolean"
+        },
+        "workspace_id": {
+          "description": "The local workspace the worker runs in (Alcove workspace id, device-local).",
+          "type": "string",
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      }
+    },
+    "local_task_update": {
+      "description": "POST /v1/bot/local-tasks/{task_id}/updates: one worker event from the device that accepted the task, relayed to the engine as task.update (idempotent by event.id).",
+      "type": "object",
+      "required": [
+        "event"
+      ],
+      "properties": {
+        "event": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "started",
+                "report",
+                "failed",
+                "ended"
+              ]
+            },
+            "sessionRef": {
+              "type": "string",
+              "maxLength": 500
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "final": {
+              "type": "boolean"
+            },
+            "state": {
+              "enum": [
+                "progress",
+                "ready",
+                "blocked",
+                "failed",
+                "dropped"
+              ]
+            },
+            "question": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "maxLength": 65536
+            },
+            "answers": {
+              "description": "The Trigger ids of the people's messages this report answers (daily-tools task.update).",
+              "type": "string",
+              "maxLength": 20000
+            },
+            "reason": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          }
         }
       }
     }
