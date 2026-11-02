@@ -187,11 +187,15 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const ws = workspaceParam(req)
     const b = body<{ name: string; data_class: string }>(req, 'api#/$defs/workspace_meta')
     const created = await tx(db, async c => {
-      const cur = (await c.query('SELECT data_class FROM org_workspaces WHERE org_user_id = $1 AND workspace_id = $2 FOR UPDATE', [a.user, ws])).rows[0]
+      // Insert first: a concurrent registration of the same id then waits on the row lock below instead of
+      // both seeing no row and the later one overwriting the class.
+      const ins = await c.query(`INSERT INTO org_workspaces(org_user_id, workspace_id, name, data_class) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (org_user_id, workspace_id) DO NOTHING RETURNING workspace_id`, [a.user, ws, b.name, b.data_class])
+      const cur = ins.rowCount ? undefined
+        : (await c.query('SELECT data_class FROM org_workspaces WHERE org_user_id = $1 AND workspace_id = $2 FOR UPDATE', [a.user, ws])).rows[0]
       if (cur && CLASS_RANK[b.data_class] < CLASS_RANK[cur.data_class])
         throw new HttpError(403, 'forbidden', `data_class can only become stricter (${cur.data_class} → ${b.data_class})`)
-      await c.query(`INSERT INTO org_workspaces(org_user_id, workspace_id, name, data_class) VALUES ($1, $2, $3, $4)
-        ON CONFLICT (org_user_id, workspace_id) DO UPDATE SET name = EXCLUDED.name, data_class = EXCLUDED.data_class, updated_at = now()`, [a.user, ws, b.name, b.data_class])
+      if (cur) await c.query('UPDATE org_workspaces SET name = $3, data_class = $4, updated_at = now() WHERE org_user_id = $1 AND workspace_id = $2', [a.user, ws, b.name, b.data_class])
       if (!cur || cur.data_class !== b.data_class)
         await audit(c, { origin: 'sync', actor: a.user, action: cur ? 'workspace.reclassify' : 'workspace.register', resource: `workspace:${ws}`, workspace_id: ws, reason: b.data_class })
       return !cur

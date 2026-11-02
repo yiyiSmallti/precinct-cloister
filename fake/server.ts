@@ -57,7 +57,7 @@ export async function startFake(opts: FakeOptions = {}) {
   const refresh = new Map<string, string>()                    // refresh_token -> device_id
   const orgTokens = new Map<string, { user: string; device: string; exp: number }>()
   const bizTokens = new Map<string, { user: string; scope: string; exp: number }>()
-  const gwTokens = new Map<string, { user: string; exp: number; instance?: string; workspace?: string; data_class: string; department?: string }>()
+  const gwTokens = new Map<string, { user: string; exp: number; device?: string; instance?: string; workspace?: string; data_class: string; department?: string }>()
   const workspaceKeys = new Map<string, Json>()                // user -> workspace_key
   const policy = { version: basePolicy.policy_version as number, rules: structuredClone(basePolicy.rules) as Json }
   const leases = new Map<string, { lease: Json; token: string }>() // `${user}|${resource}`
@@ -308,7 +308,7 @@ export async function startFake(opts: FakeOptions = {}) {
     const r = policy.rules
     if (r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
     const tok = rid('gwt'); const exp = Date.now() + 3600e3
-    gwTokens.set(tok, { user: a.user, exp, instance: a.device, workspace: b.workspace_id, data_class: w.data_class })
+    gwTokens.set(tok, { user: a.user, exp, device: a.device, instance: a.device, workspace: b.workspace_id, data_class: w.data_class })
     return { ref: 'api#/$defs/gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), workspace_id: b.workspace_id, data_class: w.data_class } }
   })
   // sync: revisions
@@ -596,6 +596,7 @@ export async function startFake(opts: FakeOptions = {}) {
     gwAuth(c.req); const b = await json(c, 'gateway-context#/$defs/resolve_request')
     const t = gwTokens.get(b.token)
     if (!t || t.exp < Date.now()) throw new HttpError(401, 'unauthorized', 'unknown or expired gateway_token')
+    if (t.device && devices.get(t.device)?.state !== 'approved') throw new HttpError(401, 'unauthorized', 'device is no longer approved')
     const u = users.get(t.user)!; const r = policy.rules
     const model = b.request_meta?.model
     const ctx = {

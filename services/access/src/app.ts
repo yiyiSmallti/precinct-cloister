@@ -246,12 +246,20 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     return {
       tenant: cfg.orgId, user: t.org_user_id, ...(t.department ? { department: t.department } : {}), on_behalf_of: t.org_user_id,
       instance_id: t.device_id, workspace_id: t.workspace_id, data_class: t.data_class,
-      allowed_groups: rules.models?.allowed_groups ?? [],
+      allowed_groups: allowedGroups(rules, t.data_class),
       byo_api: { enabled: !!rules.byo_api?.enabled, ...(rules.byo_api?.max_data_class ? { max_class: rules.byo_api.max_data_class } : {}) },
       ...(rules.redaction ? { redaction: rules.redaction } : {}),
       policy_version: snap.policy_version, expires_at: new Date(t.expires_at).toISOString()
     }
   })
+  /** models.allowed_groups narrowed by models.data_class_routing for the workspace's class (glob patterns, e.g. local-*). */
+  function allowedGroups(rules: any, dataClass: string): string[] {
+    const groups: string[] = rules.models?.allowed_groups ?? []
+    const pats: string[] | undefined = rules.models?.data_class_routing?.[dataClass]
+    if (!pats) return groups
+    const res = pats.map(p => new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$'))
+    return groups.filter(g => res.some(r => r.test(g)))
+  }
   app.post('/v1/gateway/audit', async req => {
     gatewayAuth(req)
     const b = body<{ records: any[] }>(req, 'api#/$defs/audit_ingest')
