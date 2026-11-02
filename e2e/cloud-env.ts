@@ -97,6 +97,8 @@ export interface CloudEnv {
   /** The bot host's daily-host endpoint (host:port) and the orchestrator's bot workspace root. */
   dailyHost: string; botDir: string
   serviceToken: string; adminToken: string; secretsRoot: string; namespace: string
+  /** Secret gatehouse-cloister presents on /v1/gateway/* (CLOISTER_GATEWAY_SECRET); gatewayUrl is handed to devices. */
+  gatewaySecret: string; gatewayUrl: string
   /** Requests the sandbox gateway forwarded to the fake upstream. */
   seen: { path: string; task?: string; auth?: boolean }[]
   procs: { name: string; p: ChildProcess; exited: Promise<unknown>; log: string }[]
@@ -129,6 +131,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
   const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
+  const gatewaySecret = randomBytes(24).toString('hex'), gatewayUrl = 'http://gatehouse.e2e.invalid'
   const secretsRoot = `/dev/shm/cloister-${name}-${randomBytes(3).toString('hex')}`
   const namespace = `cloister-e2e-${randomBytes(3).toString('hex')}`
 
@@ -190,7 +193,8 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
       CLOISTER_SIGNING_KEY: orgKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
       CLOISTER_KEK: randomBytes(32).toString('base64'), CLOISTER_ADMIN_TOKEN: adminToken,
       WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret,
-      WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
+      WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url,
+      CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl
     })
     await ready(access, acc)
     const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {
@@ -230,7 +234,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
 
   const svc = (method: string, path: string, body?: unknown) => call(method, orch + path, { token: serviceToken, body })
   return {
-    access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, secretsRoot, namespace, seen, procs, svc, stop,
+    access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, gatewaySecret, gatewayUrl, secretsRoot, namespace, seen, procs, svc, stop,
     async enroll(userid, dname) {
       wecom.setLogin(userid)
       const a1 = await call('GET', `${access}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)

@@ -932,3 +932,83 @@ export interface AuditRecord {
 export interface Accepted {
   accepted: number
 }
+/**
+ * PUT /v1/sync/workspaces/{workspace_id}: registers an org workspace in the caller's namespace or renames it. data_class may only move to a stricter class (public < internal < confidential).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "workspace_meta".
+ */
+export interface WorkspaceMeta {
+  name: string
+  /**
+   * Data classification of a workspace or request. confidential is routed to organization-local models only.
+   */
+  data_class: 'public' | 'internal' | 'confidential'
+}
+/**
+ * An org workspace in the caller's namespace (GET /v1/sync/workspaces, PUT /v1/sync/workspaces/{workspace_id}).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "org_workspace".
+ */
+export interface OrgWorkspace {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  workspace_id: string
+  name: string
+  /**
+   * Data classification of a workspace or request. confidential is routed to organization-local models only.
+   */
+  data_class: 'public' | 'internal' | 'confidential'
+  /**
+   * 0 before the first revision.
+   */
+  latest_revision: number
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  created_at: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  updated_at: string
+}
+/**
+ * POST /v1/access/gateway-token: a gateway_token for running a registered org workspace on this device (local execution through the org gateway).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "gateway_token_request".
+ */
+export interface GatewayTokenRequest {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  workspace_id: string
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "gateway_token_grant".
+ */
+export interface GatewayTokenGrant {
+  /**
+   * Opaque; Gatehouse resolves it through POST /v1/gateway/resolve. TTL at most 1 h.
+   */
+  gateway_token: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
+  /**
+   * Base URL of the org gateway (OpenAI/Anthropic-compatible), when the deployment configures one.
+   */
+  gateway_url?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  workspace_id: string
+  /**
+   * Data classification of a workspace or request. confidential is routed to organization-local models only.
+   */
+  data_class: 'public' | 'internal' | 'confidential'
+}

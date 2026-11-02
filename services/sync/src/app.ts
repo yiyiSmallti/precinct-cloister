@@ -169,6 +169,37 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
 
   // ---------- blobs ----------
+  // ---------- org workspaces ----------
+  const CLASS_RANK: Record<string, number> = { public: 0, internal: 1, confidential: 2 }
+  const workspaceView = (w: any) => ({
+    workspace_id: w.workspace_id, name: w.name, data_class: w.data_class, latest_revision: Number(w.latest_revision ?? 0),
+    created_at: iso(w.created_at), updated_at: iso(w.updated_at)
+  })
+  const WS_SELECT = `SELECT w.*, (SELECT COALESCE(max(revision), 0) FROM revisions r WHERE r.org_user_id = w.org_user_id AND r.workspace_id = w.workspace_id) AS latest_revision
+    FROM org_workspaces w`
+  app.get('/v1/sync/workspaces', async req => {
+    const a = await orgAuth(req)
+    const r = await db.query(`${WS_SELECT} WHERE w.org_user_id = $1 ORDER BY w.created_at, w.workspace_id`, [a.user])
+    return r.rows.map(workspaceView)
+  })
+  app.put('/v1/sync/workspaces/:ws', async (req, reply) => {
+    const a = await orgAuth(req)
+    const ws = workspaceParam(req)
+    const b = body<{ name: string; data_class: string }>(req, 'api#/$defs/workspace_meta')
+    const created = await tx(db, async c => {
+      const cur = (await c.query('SELECT data_class FROM org_workspaces WHERE org_user_id = $1 AND workspace_id = $2 FOR UPDATE', [a.user, ws])).rows[0]
+      if (cur && CLASS_RANK[b.data_class] < CLASS_RANK[cur.data_class])
+        throw new HttpError(403, 'forbidden', `data_class can only become stricter (${cur.data_class} → ${b.data_class})`)
+      await c.query(`INSERT INTO org_workspaces(org_user_id, workspace_id, name, data_class) VALUES ($1, $2, $3, $4)
+        ON CONFLICT (org_user_id, workspace_id) DO UPDATE SET name = EXCLUDED.name, data_class = EXCLUDED.data_class, updated_at = now()`, [a.user, ws, b.name, b.data_class])
+      if (!cur || cur.data_class !== b.data_class)
+        await audit(c, { origin: 'sync', actor: a.user, action: cur ? 'workspace.reclassify' : 'workspace.register', resource: `workspace:${ws}`, workspace_id: ws, reason: b.data_class })
+      return !cur
+    })
+    const r = await db.query(`${WS_SELECT} WHERE w.org_user_id = $1 AND w.workspace_id = $2`, [a.user, ws])
+    return reply.code(created ? 201 : 200).send(workspaceView(r.rows[0]))
+  })
+
   app.post('/v1/sync/blobs/missing', async req => {
     const a = await orgAuth(req)
     const b = body(req, 'api#/$defs/blobs_missing_request')

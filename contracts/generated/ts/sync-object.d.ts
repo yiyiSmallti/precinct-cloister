@@ -6,7 +6,7 @@
 export type SyncObject = Blob | Revision | Segment | SqliteChange
 
 /**
- * File content, addressed by sha256 and deduplicated within the namespace. Bytes travel separately (PUT/GET /v1/sync/blobs/{sha256}). Org workspace content is encrypted client-side with the workspace key; sha256 is of the stored (encrypted) bytes.
+ * File content, addressed by sha256 and deduplicated within the namespace. Bytes travel separately (PUT/GET /v1/sync/blobs/{sha256}). Org workspace content is synced in plaintext because cloud sandboxes run on it (architecture 4.5); the device encrypts its own local copy with the workspace key (4.4). sha256 is of the stored bytes.
  */
 export interface Blob {
   kind: 'blob'

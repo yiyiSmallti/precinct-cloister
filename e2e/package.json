@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "c1": "node c1.ts",
+    "c2": "node c2.ts",
     "fake-wecom": "node fake-wecom.ts",
     "sync": "node sync.ts",
     "c5": "node c5.ts",

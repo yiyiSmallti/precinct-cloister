@@ -285,6 +285,32 @@ export async function startFake(opts: FakeOptions = {}) {
     if (!data) throw new HttpError(404, 'not_found', 'blob not found')
     return { rawBody: data }
   })
+  // sync: org workspace registry
+  const orgWorkspaces = new Map<string, Json>()
+  on('GET', '/v1/sync/workspaces', async c => {
+    const a = orgAuth(c.req)
+    const list = [...orgWorkspaces.entries()].filter(([k]) => k.startsWith(`${a.user}|`)).map(([, w]) => ({ ...w, latest_revision: (revisions.get(`${a.user}|${w.workspace_id}`) ?? []).at(-1)?.revision ?? 0 }))
+    return { body: list }
+  })
+  on('PUT', '/v1/sync/workspaces/{ws}', async c => {
+    const a = orgAuth(c.req); const ws = decodeURIComponent(c.params[0]); const b = await json(c, 'api#/$defs/workspace_meta')
+    const order = ['public', 'internal', 'confidential']
+    const prev = orgWorkspaces.get(`${a.user}|${ws}`)
+    if (prev && order.indexOf(b.data_class) < order.indexOf(prev.data_class)) throw new HttpError(403, 'forbidden', 'data_class cannot be lowered')
+    const w = { workspace_id: ws, name: b.name, data_class: b.data_class, created_at: prev?.created_at ?? iso(), updated_at: iso() }
+    orgWorkspaces.set(`${a.user}|${ws}`, w)
+    return { status: prev ? 200 : 201, ref: 'api#/$defs/org_workspace', body: { ...w, latest_revision: (revisions.get(`${a.user}|${ws}`) ?? []).at(-1)?.revision ?? 0 } }
+  })
+  on('POST', '/v1/access/gateway-token', async c => {
+    const a = orgAuth(c.req); const b = await json(c, 'api#/$defs/gateway_token_request')
+    const w = orgWorkspaces.get(`${a.user}|${b.workspace_id}`)
+    if (!w) throw new HttpError(404, 'not_found', `org workspace ${b.workspace_id} is not registered`)
+    const r = policy.rules
+    if (r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
+    const tok = rid('gwt'); const exp = Date.now() + 3600e3
+    gwTokens.set(tok, { user: a.user, exp, instance: a.device, workspace: b.workspace_id, data_class: w.data_class })
+    return { ref: 'api#/$defs/gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), workspace_id: b.workspace_id, data_class: w.data_class } }
+  })
   // sync: revisions
   on('POST', '/v1/sync/workspaces/{ws}/revisions', async c => {
     const a = orgAuth(c.req); const ws = decodeURIComponent(c.params[0]); const b = await json(c, 'api#/$defs/revision_commit')

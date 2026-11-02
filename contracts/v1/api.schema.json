@@ -814,6 +814,99 @@
           "minimum": 0
         }
       }
+    },
+    "workspace_meta": {
+      "description": "PUT /v1/sync/workspaces/{workspace_id}: registers an org workspace in the caller's namespace or renames it. data_class may only move to a stricter class (public < internal < confidential).",
+      "type": "object",
+      "required": [
+        "name",
+        "data_class"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        }
+      }
+    },
+    "org_workspace": {
+      "description": "An org workspace in the caller's namespace (GET /v1/sync/workspaces, PUT /v1/sync/workspaces/{workspace_id}).",
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "name",
+        "data_class",
+        "latest_revision",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        },
+        "latest_revision": {
+          "description": "0 before the first revision.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
+    "gateway_token_request": {
+      "description": "POST /v1/access/gateway-token: a gateway_token for running a registered org workspace on this device (local execution through the org gateway).",
+      "type": "object",
+      "required": [
+        "workspace_id"
+      ],
+      "properties": {
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        }
+      }
+    },
+    "gateway_token_grant": {
+      "type": "object",
+      "required": [
+        "gateway_token",
+        "expires_at",
+        "workspace_id",
+        "data_class"
+      ],
+      "properties": {
+        "gateway_token": {
+          "description": "Opaque; Gatehouse resolves it through POST /v1/gateway/resolve. TTL at most 1 h.",
+          "type": "string",
+          "minLength": 1
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "gateway_url": {
+          "description": "Base URL of the org gateway (OpenAI/Anthropic-compatible), when the deployment configures one.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        }
+      }
     }
   }
 }
