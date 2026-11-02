@@ -22,6 +22,8 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_ADMIN_TOKEN` | 控制台登录上线前的管理员令牌 |
 | `WECOM_CORP_ID` / `WECOM_AGENT_ID` / `WECOM_SECRET` | 企微自建应用 |
 | `WECOM_API_BASE` / `WECOM_OPEN_BASE` / `WECOM_LOGIN_BASE` | 企微接口地址，e2e 指向假企微 |
+| `CLOISTER_GATEWAY_SECRET` | gatehouse-cloister 调 `/v1/gateway/*` 时带的服务密钥；不设则这两个接口返回 503 |
+| `CLOISTER_GATEWAY_URL` | 下发给设备的 Gatehouse 地址（`gateway_token` 响应的 `gateway_url`） |
 | `CLOISTER_CLIENT_REDIRECT_ALLOW` | 允许接收企微 code 的客户端回跳地址（正则），默认只允许本机回环与 `alcove://` |
 
 ## 设计要点
@@ -31,6 +33,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 - org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
 - refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。
 - 工作区密钥：每用户一把 AES-256 key，落库时用 KEK 加密；随 grant 下发，`not_after` = 现在 + 策略 `workspaces.local_org_workspace.offline_grace_days`（默认 7 天）。
+- 本机跑组织工作区：设备先在 sync 登记工作区（`PUT /v1/sync/workspaces/{ws}`），再用 `POST /v1/access/gateway-token` 换 1 小时有效的 `gateway_token`（只存哈希，绑定设备、工作区和 data_class）。策略关掉本机执行（`executors.local.enabled` 或 `workspaces.local_org_workspace.enabled` 为 false）时返回 403 并记审计。Gatehouse 经 gatehouse-cloister 调 `/v1/gateway/resolve` 换 GatewayContext；设备被撤销或令牌过期返回 401。`/v1/gateway/audit` 按记录 id 幂等写入审计。架构里网关策略是单独的 gateway-policy 服务，一期先放在 access 里。
 - 事件流：`device_events` 表加 `LISTEN/NOTIFY`，多副本都能推送；SSE 支持 `Last-Event-ID` 续传。
 - 审计：设备注册（含拒绝）、审批、撤销、退出、策略变更都写 `audit` 表，记录形状为 contracts `AuditRecord`。
 

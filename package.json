@@ -18,6 +18,7 @@
     "fake:smoke": "npm run smoke -w @precinct/cloister-fake",
     "access": "npm start -w @precinct/cloister-access",
     "e2e:c1": "npm run c1 -w @precinct/cloister-e2e",
+    "e2e:c2": "npm run c2 -w @precinct/cloister-e2e",
     "sync": "npm start -w @precinct/cloister-sync",
     "e2e:sync": "npm run sync -w @precinct/cloister-e2e",
     "e2e:c5": "npm run c5 -w @precinct/cloister-e2e",

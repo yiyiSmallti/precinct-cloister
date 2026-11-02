@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.1.1 · 2026-11-01（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.2.0 · 2026-11-02（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -22,13 +22,16 @@
 | GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
 | GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
+| POST | `/v1/access/gateway-token` | org | `api#/$defs/gateway_token_request` | `api#/$defs/gateway_token_grant`；工作区未登记 404；策略关了本机执行或本机组织工作区 403 `forbidden` |
 
 ## 同步（services/sync）
 
-`{ws}` 为组织工作区 id。blob 字节可为客户端加密后的密文，sha256 按存储字节计算。
+`{ws}` 为组织工作区 id，先经 `PUT /v1/sync/workspaces/{ws}` 登记（名称与数据分级）。组织工作区的 blob 按明文同步：云沙盒任务要读工作区（架构 4.5）；组织密钥加密的是设备上的落盘副本（架构 4.4），由 cloister 插件负责。sha256 按存储字节计算；`key_version` 留给以后的客户端加密。
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
+| GET | `/v1/sync/workspaces` | org | — | `api#/$defs/org_workspace` 数组 |
+| PUT | `/v1/sync/workspaces/{ws}` | org | `api#/$defs/workspace_meta` | `api#/$defs/org_workspace`（新登记 201）；把 data_class 调低 403 `forbidden` |
 | POST | `/v1/sync/blobs/missing` | org | `api#/$defs/blobs_missing_request` | `api#/$defs/blobs_missing_response` |
 | PUT | `/v1/sync/blobs/{sha256}` | org | 原始字节（`application/octet-stream`） | `sync-object#/$defs/blob`；摘要不符 400 |
 | GET | `/v1/sync/blobs/{sha256}` | org | — | 原始字节 |

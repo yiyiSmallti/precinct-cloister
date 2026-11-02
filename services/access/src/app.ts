@@ -13,6 +13,7 @@ import { Wecom, WecomError } from './wecom.ts'
 const ORG_TOKEN_TTL_S = 15 * 60
 const OAUTH_STATE_TTL_S = 10 * 60
 const DEFAULT_GRACE_DAYS = 7
+const GATEWAY_TOKEN_TTL_S = 60 * 60
 
 export class HttpError extends Error {
   status: number; code: string; extra: Record<string, unknown>
@@ -205,6 +206,76 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
   })
 
   // ---------- console (admin) ----------
+  // ---------- local org-workspace execution: gateway_token, and the gateway policy Gatehouse calls ----------
+  app.post('/v1/access/gateway-token', async req => {
+    const a = await orgAuth(req)
+    const b = body<{ workspace_id: string }>(req, 'api#/$defs/gateway_token_request')
+    const ws = (await db.query('SELECT data_class FROM org_workspaces WHERE org_user_id = $1 AND workspace_id = $2', [a.user, b.workspace_id])).rows[0]
+    if (!ws) throw new HttpError(404, 'not_found', `org workspace ${b.workspace_id} is not registered`)
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
+    const r = snap.rules ?? {}
+    if (localDisabled(r)) {
+      await audit(db, { origin: 'access', actor: a.user, action: 'gateway.token', resource: `workspace:${b.workspace_id}`, result: 'denied', reason: 'local execution disabled by policy', workspace_id: b.workspace_id, policy_version: snap.policy_version })
+      throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
+    }
+    const token = secret('gwt')
+    const exp = new Date(Date.now() + GATEWAY_TOKEN_TTL_S * 1000)
+    await db.query('INSERT INTO gateway_tokens(token_hash, org_user_id, device_id, workspace_id, data_class, expires_at) VALUES ($1, $2, $3, $4, $5, $6)',
+      [sha256(token), a.user, a.device, b.workspace_id, ws.data_class, exp])
+    // Expired tokens are of no use to anyone; drop them as new ones are issued.
+    await db.query("DELETE FROM gateway_tokens WHERE expires_at < now() - interval '1 day'")
+    return { gateway_token: token, expires_at: exp.toISOString(), ...(cfg.gatewayUrl ? { gateway_url: cfg.gatewayUrl } : {}), workspace_id: b.workspace_id, data_class: ws.data_class }
+  })
+
+  const localDisabled = (r: any) => r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false
+  function gatewayAuth(req: FastifyRequest) {
+    if (!cfg.gatewaySecret) throw new HttpError(503, 'unavailable', 'gateway policy is not configured (CLOISTER_GATEWAY_SECRET)')
+    const t = bearer(req)
+    const x = Buffer.from(t), y = Buffer.from(cfg.gatewaySecret)
+    if (!t || x.length !== y.length || !timingSafeEqual(x, y)) throw new HttpError(401, 'unauthorized', 'gateway service secret required')
+  }
+  app.post('/v1/gateway/resolve', async req => {
+    gatewayAuth(req)
+    const b = body<{ token: string }>(req, 'gateway-context#/$defs/resolve_request')
+    // The workspace's current class (it may have been raised since the token was issued), not the one at issue.
+    const r = await db.query(`SELECT g.*, COALESCE(w.data_class, g.data_class) AS data_class, d.state AS device_state, u.department FROM gateway_tokens g
+      JOIN devices d USING (device_id) JOIN users u ON u.org_user_id = g.org_user_id
+      LEFT JOIN org_workspaces w ON w.org_user_id = g.org_user_id AND w.workspace_id = g.workspace_id WHERE g.token_hash = $1`, [sha256(b.token)])
+    const t = r.rows[0]
+    if (!t || new Date(t.expires_at).getTime() <= Date.now()) throw new HttpError(401, 'unauthorized', 'unknown or expired gateway_token')
+    if (t.device_state !== 'approved') throw new HttpError(401, 'unauthorized', `device ${t.device_state}`)
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: t.org_user_id, department: t.department })
+    const rules = snap.rules ?? {}
+    // Policy changes apply to tokens already issued, not only to new ones.
+    if (localDisabled(rules)) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
+    return {
+      tenant: cfg.orgId, user: t.org_user_id, ...(t.department ? { department: t.department } : {}), on_behalf_of: t.org_user_id,
+      instance_id: t.device_id, workspace_id: t.workspace_id, data_class: t.data_class,
+      allowed_groups: allowedGroups(rules, t.data_class),
+      byo_api: { enabled: !!rules.byo_api?.enabled, ...(rules.byo_api?.max_data_class ? { max_class: rules.byo_api.max_data_class } : {}) },
+      ...(rules.redaction ? { redaction: rules.redaction } : {}),
+      policy_version: snap.policy_version, expires_at: new Date(t.expires_at).toISOString()
+    }
+  })
+  /** models.allowed_groups narrowed by models.data_class_routing for the workspace's class (glob patterns, e.g. local-*). */
+  function allowedGroups(rules: any, dataClass: string): string[] {
+    const groups: string[] = rules.models?.allowed_groups ?? []
+    const pats: string[] | undefined = rules.models?.data_class_routing?.[dataClass]
+    if (!pats) return groups
+    const res = pats.map(p => new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$'))
+    return groups.filter(g => res.some(r => r.test(g)))
+  }
+  app.post('/v1/gateway/audit', async req => {
+    gatewayAuth(req)
+    const b = body<{ records: any[] }>(req, 'api#/$defs/audit_ingest')
+    let n = 0
+    for (const rec of b.records) {
+      const ins = await db.query('INSERT INTO audit(id, ts, actor, action, record) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING', [rec.id, rec.ts, rec.actor, rec.action, rec])
+      n += ins.rowCount ?? 0
+    }
+    return { accepted: n }
+  })
+
   app.get('/v1/admin/devices', async req => {
     adminAuth(req)
     const q = req.query as Record<string, string>

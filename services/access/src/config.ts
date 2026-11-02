@@ -26,6 +26,10 @@ export interface Config {
   clientRedirectAllow: RegExp
   /** Initial edition policy rules (JSON file), loaded when no edition layer exists. */
   editionPolicyFile?: string
+  /** Bearer secret gatehouse-cloister presents on /v1/gateway/*; unset disables those routes (503). */
+  gatewaySecret?: string
+  /** Org gateway base URL handed to devices with a gateway_token. */
+  gatewayUrl?: string
 }
 
 function need(name: string): string {
@@ -58,6 +62,8 @@ export function loadConfig(env = process.env): Config {
     },
     // Alcove listens on loopback or registers a custom scheme; nothing else may receive a WeCom code.
     clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
-    editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE
+    editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE,
+    gatewaySecret: env.CLOISTER_GATEWAY_SECRET || undefined,
+    gatewayUrl: env.CLOISTER_GATEWAY_URL || undefined
   }
 }
