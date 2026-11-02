@@ -220,6 +220,7 @@ export interface ServerEvent {
     | 'outbox.message'
     | 'task.event'
     | 'device.state'
+    | 'local_task'
   policy_version?: number
   lease?: Lease
   instance?: BotInstance
@@ -236,6 +237,7 @@ export interface ServerEvent {
   message?: OutboxMessage
   event?: Event
   device_state?: 'pending' | 'approved' | 'rejected' | 'revoked'
+  local_task?: LocalTaskEvent
 }
 /**
  * Single-writer lease on an organization workspace or a bot workspace (same mechanism). Writes to sync carry lease_token; sync rejects a token whose generation is not current (fencing). Architecture 4.5, SPEC 3.2.
@@ -419,6 +421,45 @@ export interface OutboxMessage {
     label: string
     url?: string
   }[]
+}
+/**
+ * local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "local_task_event".
+ */
+export interface LocalTaskEvent {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  task_id: string
+  op: 'launch' | 'settled' | 'input' | 'stop'
+  title?: string
+  /**
+   * launch: the worker's first input (JSON text from the engine, includes the mandate limits).
+   */
+  prompt?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at?: string
+  /**
+   * settled: the outcome.
+   */
+  state?: 'accepted' | 'declined' | 'expired'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  device_id?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  input_id?: string
+  /**
+   * input: the user's follow-up for the running worker.
+   */
+  text?: string
+  reason?: string
 }
 /**
  * POST /v1/tasks. Cloud task dispatch from platform-core (task.launch cloud) or the cloister plugin. Cloister fills tokens, executor, dsh_version and lease to build the TaskSpec.
@@ -1011,4 +1052,43 @@ export interface GatewayTokenGrant {
    * Data classification of a workspace or request. confidential is routed to organization-local models only.
    */
   data_class: 'public' | 'internal' | 'confidential'
+}
+/**
+ * POST /v1/bot/local-tasks/{task_id}/answer: the user confirmed or declined a local_task launch on this device. The first answer wins (409 conflict afterwards).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "local_task_answer".
+ */
+export interface LocalTaskAnswer {
+  accepted: boolean
+  /**
+   * The local workspace the worker runs in (Alcove workspace id, device-local).
+   */
+  workspace_id?: string
+  reason?: string
+}
+/**
+ * POST /v1/bot/local-tasks/{task_id}/updates: one worker event from the device that accepted the task, relayed to the engine as task.update (idempotent by event.id).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "local_task_update".
+ */
+export interface LocalTaskUpdate {
+  event: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    id: string
+    kind: 'started' | 'report' | 'failed' | 'ended'
+    sessionRef?: string
+    text?: string
+    final?: boolean
+    state?: 'progress' | 'ready' | 'blocked' | 'failed' | 'dropped'
+    question?: string | null
+    /**
+     * The Trigger ids of the people's messages this report answers (daily-tools task.update).
+     */
+    answers?: string
+    reason?: string
+  }
 }

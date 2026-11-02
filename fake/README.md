@@ -41,4 +41,7 @@ npm run fake:smoke   # 跑一遍 C1/C3/C4/C8 的切片与 Gatehouse 两个端点
 | GET | `/_fake/outbox` | 全部出站消息 |
 | POST | `/_fake/outbox` | `{org_user_id, ...OutboxMessage}`，模拟引擎发一条消息（可带 `actions`、`ticketId`） |
 | GET | `/_fake/triggers` | bot 宿主收到或生成的全部 Trigger（含按钮落账后补发的 Trigger） |
+| POST | `/_fake/local-tasks` | `{org_user_id, task_id, title, prompt, ticket_id?, answer_s?}`，模拟云端引擎 `task.launch`：向该用户所有设备推 `local_task`（`op: launch`）确认卡；同 task_id 重复调用不再推 |
+| GET | `/_fake/local-tasks` | 全部本机任务请求：状态（requested/accepted/declined/expired/ended）、接下任务的设备与工作区、设备回报的 worker 事件 `updates` |
+| POST | `/_fake/local-tasks/{task_id}/input\|stop\|expire` | 模拟引擎 `task.input`（`{text, input_id?}`，只推给接下任务的设备）、`task.stop`（`{reason}`，未回答时推给所有设备关卡片）、请求超时（推 `settled expired`） |
 | GET | `/_fake/task-specs` | Cloister 为每个任务生成的 TaskSpec |

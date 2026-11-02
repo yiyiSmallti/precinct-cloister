@@ -28,6 +28,8 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `CLOISTER_DAILY_IDLE_S` | 引擎无往来且无待交付 Trigger 这么久后发 `engine.idle`，默认 300 |
 | `CLOISTER_SCHEDULE_TICK_MS` | 查到点日程的间隔，默认 1000 |
 | `CLOISTER_SCHEDULE_LATE_S` | 晚于原定时间这么久才发出的提醒在文本前注明原定时间，默认 60 |
+| `CLOISTER_LOCAL_TASKS` | `online`（默认）：引擎握手时用户有设备在线就声明 `task.local`，这次运行里的任务交给设备、用户确认后在本机跑；`off`：任务一律在云端 runner 里跑 |
+| `CLOISTER_LOCAL_TASK_ANSWER_S` | 本机任务确认卡没人回答多久按拒绝处理，默认 300 |
 
 ## 行为
 
@@ -51,12 +53,21 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 
 按 Dovetail daily-tools 宿主接口 v1（`bundles/daily-tools/HOST-INTERFACE.md`），本服务是宿主，引擎是客户端。
 
-- 连接：orchestrator 为每个用户起一个 daily 档位沙盒跑 `dsh --profile daily`，cwd 为该用户的 bot 工作区；沙盒没有网络，`DAILY_TOOLS_HOST` 是沙盒里的 unix socket，orchestrator 把每条连接原样转到本服务的 daily 宿主端口。`DAILY_TOOLS_HOST_TOKEN` 由 orchestrator 用服务令牌签（HMAC，含用户与 runner id），任一副本都能校验，不用存状态。每个用户同时只接受一条引擎连接（`-32010`）。宿主声明 `mode: org`、能力只有 `schedule`（本机任务归 Alcove，云端任务由引擎里的 platform-core 经网关派发，沙盒里有 `task.launch` 的 business_token），并在 hello 结果里带 `trustedSources: ["org", "wecom", "schedule"]`：Trigger 进库前 bot 宿主已做过准入，引擎不再按自己的成员表拦。
+- 连接：orchestrator 为每个用户起一个 daily 档位沙盒跑 `dsh --profile daily`，cwd 为该用户的 bot 工作区；沙盒没有网络，`DAILY_TOOLS_HOST` 是沙盒里的 unix socket，orchestrator 把每条连接原样转到本服务的 daily 宿主端口。`DAILY_TOOLS_HOST_TOKEN` 由 orchestrator 用服务令牌签（HMAC，含用户与 runner id），任一副本都能校验，不用存状态。每个用户同时只接受一条引擎连接（`-32010`）。宿主声明 `mode: org`、能力 `schedule`，握手时用户有设备在线再加 `task.local`（见下面"本机任务"），并在 hello 结果里带 `trustedSources: ["org", "wecom", "schedule"]`：Trigger 进库前 bot 宿主已做过准入，引擎不再按自己的成员表拦。
 - 唤醒：云端激活时，新 Trigger 在入库事务里发 `cloister_bot_wake` 通知。持有该用户引擎连接的副本按顺序 `source.deliver`，引擎应答即视为交付完成；没有副本持有时，由一个副本（`bot_daily_runners.wake_at` 抢占，20 s 内不重复）调 orchestrator 起沙盒，握手后再交付。每 10 s 扫一遍有待交付 Trigger 的云端用户，补漏掉的通知和没连上的沙盒。
 - Source 映射：引擎只认 `chat`、`wecom`、`org`、`schedule` 四种来源。`client`、`delivery` 等其他来源交付时改写成 `org`（`threads[].source` 一并改），原来源记在 `meta.cloisterSource` 和 `channel.address.cloisterSource`；引擎在这个 channel 上回复，`channel.send` 和到点的 `notify` 日程据此恢复原来源、去掉该地址键。设备侧 cloister 插件对 org link 做同样的改写（Dovetail `plugins/alcove/cloister`）。
 - Outbox：`channel.send` 按消息 id 幂等，发给该用户所有已批准设备，回 `sent`；临时失败回 `-32020`。未发出的消息由引擎在下次握手后重发（宿主接口规定宿主不读引擎 SQLite，这一点替代了 SPEC 原写的"宿主读 SQLite 补发"）。
 - 空闲退出：引擎连续 `CLOISTER_DAILY_IDLE_S` 无往来、没有待交付 Trigger 时发 `engine.idle`；引擎回 `quiescent` 后自行退出，沙盒随之删除。回 `quiescent: false` 时按 `retryAfterMs` 再问。连接断开后若还有待交付的，立刻起下一个。
 - 切换：bot 从云端切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
+
+## 本机任务
+
+API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用户有已批准设备在线（且 `CLOISTER_LOCAL_TASKS` 不是 `off`），hello 结果带 `task.local`，这次运行里新开的 Ticket 由引擎经 `task.launch` 交给宿主；握手时没有设备在线就不声明，任务照旧在云端 runner 里跑（引擎按 Ticket 第一次开始时的选择一直跑下去）。
+
+- `task.launch`：存 `bot_local_tasks`（`requested`），向用户所有设备推 `local_task`（`op: launch`，带标题、prompt、`expires_at`）。设备弹确认卡，用户选工作区后 `POST /v1/bot/local-tasks/{id}/answer`；第一个回答生效，其余设备收到 `op: settled` 关卡片。宿主等到有回答才回引擎 `{accepted}`（这期间引擎的其它请求照常处理），超过 `CLOISTER_LOCAL_TASK_ANSWER_S` 没人回答按拒绝处理（`expired`），此时设备都不在线则立即回 `{accepted: false}`。同 taskId 重复 launch 返回同一结果。
+- `task.input`、`task.stop`：只推给接下任务的设备（`op: input` / `stop`）；还没人回答时 stop 推给所有设备关卡片，等着的 launch 回 `{accepted: false}`。
+- worker 事件：接下任务的设备逐条 `POST .../updates`，存 `bot_local_task_updates`（按 `event.id` 幂等），由持有引擎的副本转成 `task.update`，引擎应答后才算送达；引擎不在时拉起 runner 并在握手后重放。`failed`、`ended` 或最终报告让任务进入 `ended`。
+- 回答记审计 `bot.local_task_accept` / `bot.local_task_decline`。
 
 ## 日程
 
@@ -67,4 +78,4 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 
 ## 测试
 
-`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。
+`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。

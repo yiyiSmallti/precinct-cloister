@@ -17,6 +17,10 @@
 // Schedules (schedule.sync/set/cancel) are kept by the host and fired here whether or not an engine runs: notify
 // reminders go straight to the user's devices, trigger schedules become a `schedule` Trigger. Each occurrence fires
 // once (bot_schedule_fired); the engine hears schedule.fired now or after its next handshake.
+// Local tasks (task.local, declared when cfg.localTasks is on and one of the user's devices is online at hello): task.launch
+// becomes a local_task request on the user's devices and is answered once a device accepts or declines it, or after
+// localTaskAnswerS (expired). The accepting device runs the worker; its events (POST .../updates) are replayed to the
+// engine as task.update until answered. task.input and task.stop go to that device.
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import net from 'node:net'
 import { StringDecoder } from 'node:string_decoder'
@@ -86,6 +90,8 @@ class EngineConn {
   hello = false; closed = false
   lastActivity = Date.now()
   idleAsked = false; retryAt = 0
+  /** task.launch requests waiting for the user's answer. */
+  launching = 0
   private buf = ''
   inbound: Promise<unknown> = Promise.resolve()
   // A multibyte character can be split across chunks.
@@ -205,7 +211,7 @@ export class DailyHost {
   private async maybeStart(user: string) {
     const { db, cfg } = this.d
     if (!(await this.cloudActive(user))) return
-    if (!(await db.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [user])).rowCount) return
+    if (!(await this.pending(user))) return
     // One replica asks, and not again while an engine is attached (fresh heartbeat) or a start is under way.
     const claim = await db.query(`INSERT INTO bot_daily_runners(org_user_id, wake_at) VALUES ($1, now())
       ON CONFLICT (org_user_id) DO UPDATE SET wake_at = now()
@@ -217,10 +223,17 @@ export class DailyHost {
     const r = await this.d.orch('POST', `/internal/v1/daily/${encodeURIComponent(user)}`, { org_id: cfg.orgId, dsh_version: cfg.dshVersion, ...(lease ? { lease_token: lease } : {}) })
     this.log(`daily: runner ${r?.runner_id} for ${user} ${r?.started ? 'started' : 'already running'}`)
   }
-  /** Users with pending triggers on the cloud instance that no engine here is taking. */
+  /** Whether the user's engine has work waiting: a trigger, or a local task event it has not taken. */
+  private async pending(user: string) {
+    return (await this.d.db.query(`SELECT EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
+      OR EXISTS (SELECT 1 FROM bot_local_task_updates WHERE org_user_id = $1 AND NOT acked) AS p`, [user])).rows[0].p as boolean
+  }
+  /** Users with pending work on the cloud instance that no engine here is taking. */
   private async rescan() {
-    const r = await this.d.db.query(`SELECT DISTINCT t.org_user_id FROM bot_triggers t
-      JOIN bot_instances i ON i.org_user_id = t.org_user_id AND i.state = 'active' AND i.kind = 'cloud' WHERE NOT t.done`)
+    await this.expireLocalTasks()
+    const r = await this.d.db.query(`SELECT DISTINCT p.org_user_id FROM (
+        SELECT org_user_id FROM bot_triggers WHERE NOT done UNION SELECT org_user_id FROM bot_local_task_updates WHERE NOT acked) p
+      JOIN bot_instances i ON i.org_user_id = p.org_user_id AND i.state = 'active' AND i.kind = 'cloud'`)
     for (const row of r.rows) this.wake(row.org_user_id)
   }
   private async heartbeat() {
@@ -249,6 +262,16 @@ export class DailyHost {
       await db.query('UPDATE bot_schedule_fired SET acked = true WHERE org_user_id = $1 AND schedule_id = $2 AND at = $3', [user, f.schedule_id, f.at])
     }
     for (;;) {
+      const updates = (await db.query(`SELECT u.seq, u.task_id, u.event, t.ticket_id FROM bot_local_task_updates u
+        JOIN bot_local_tasks t USING (org_user_id, task_id) WHERE u.org_user_id = $1 AND NOT u.acked ORDER BY u.seq LIMIT 50`, [user])).rows
+      if (!updates.length) break
+      for (const u of updates) {
+        const conn = this.live(user); if (!conn) return
+        await conn.request('task.update', { taskId: u.task_id, ticketId: u.ticket_id, event: u.event })
+        await db.query('UPDATE bot_local_task_updates SET acked = true WHERE seq = $1', [u.seq])
+      }
+    }
+    for (;;) {
       if (!this.live(user) || !(await this.cloudActive(user))) return
       const pending = (await db.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done ORDER BY seq LIMIT 50', [user])).rows
       if (!pending.length) return
@@ -271,9 +294,9 @@ export class DailyHost {
   private async idleCheck() {
     const idleMs = this.d.cfg.dailyIdleS * 1000
     for (const c of this.conns.values()) {
-      if (!c.hello || c.closed || c.idleAsked || c.busy || this.flushing.has(c.user)) continue
+      if (!c.hello || c.closed || c.idleAsked || c.busy || c.launching || this.flushing.has(c.user)) continue
       if (Date.now() - c.lastActivity < idleMs || Date.now() < c.retryAt) continue
-      if ((await this.d.db.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [c.user])).rowCount) continue
+      if (await this.pending(c.user)) continue
       c.idleAsked = true
       c.request('engine.idle', {}, 120000).then(res => {
         if (res?.quiescent) this.log(`daily: ${c.user} engine idle, exiting (pending outbox ${res.pendingOutbox ?? 0})`)
@@ -308,6 +331,8 @@ export class DailyHost {
     let f: any
     try { f = JSON.parse(line) } catch { return c.write({ jsonrpc: '2.0', id: null, error: { code: E.parse, message: 'parse error' } }) }
     if (f && typeof f === 'object' && !f.method && f.id !== undefined) return c.answer(f.id, f)
+    // A launch waits for the user (minutes); it must not hold up the engine's other requests.
+    if (f?.method === 'task.launch') { void this.handle(c, f); return }
     c.inbound = c.inbound.then(() => this.handle(c, f), () => this.handle(c, f))
   }
   private async handle(c: EngineConn, f: any) {
@@ -349,11 +374,14 @@ export class DailyHost {
       await this.d.db.query('UPDATE bot_daily_runners SET attached = false WHERE org_user_id = $1 AND runner_id = $2 AND replica = $3', [tok.u, tok.r, this.replica])
       throw new RpcError(E.invalid, 'connection closed during hello')
     }
+    // Fixed for this engine run: a ticket started while a device is online runs there (the user confirms), otherwise in
+    // the runner. Asked before delivery is scheduled, so the hello result is sent before any flushed request.
+    const local = this.d.cfg.localTasks === 'online' && (await this.d.bot.onlineDevices(this.d.db, c.user)).length > 0
     c.hello = true
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
-    return { host: HOST, mode: 'org', capabilities: ['schedule'], trustedSources: TRUSTED_SOURCES, now: new Date().toISOString() }
+    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, now: new Date().toISOString() }
   }
 
   private async method(c: EngineConn, method: string, p: any) {
@@ -377,10 +405,89 @@ export class DailyHost {
         if (typeof p.id !== 'string') throw new RpcError(E.params, 'id is required')
         await this.d.db.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND schedule_id = $2', [c.user, p.id])
         return { ok: true }
-      case 'task.launch': case 'task.input': case 'task.stop':
-        throw new RpcError(E.unsupported, 'this host has no task.local capability (cloud tasks go through platform-core)')
+      case 'task.launch': return this.launch(c, p)
+      case 'task.input': return this.taskInput(c.user, p)
+      case 'task.stop': return this.taskStop(c.user, p)
       default: throw new RpcError(E.method, `method ${method} not found`)
     }
+  }
+
+  // ---------- local tasks ----------
+  /**
+   * Asks the user's devices to run the task and answers once one of them did, or the request expired. Idempotent by
+   * taskId: a repeat after a reconnect waits for (or returns) the same request's answer.
+   */
+  private async launch(c: EngineConn, p: any) {
+    if (this.d.cfg.localTasks !== 'online') throw new RpcError(E.unsupported, 'local tasks are off on this host')
+    for (const k of ['taskId', 'ticketId', 'prompt', 'title']) if (typeof p[k] !== 'string' || !p[k]) throw new RpcError(E.params, `${k} is required`)
+    const user = c.user
+    const opened = await tx(this.d.db, async q => {
+      await this.d.bot.lockUser(q, user)
+      const row = (await q.query('SELECT state FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+      if (row) return true
+      if (!(await this.d.bot.onlineDevices(q, user)).length) return false
+      const expires = new Date(Date.now() + this.d.cfg.localTaskAnswerS * 1000)
+      const launch = { title: p.title, prompt: p.prompt, ticketId: p.ticketId, assignmentId: p.assignmentId ?? p.taskId, ...(p.workspace ? { workspace: p.workspace } : {}) }
+      await q.query('INSERT INTO bot_local_tasks(org_user_id, task_id, ticket_id, launch, expires_at) VALUES ($1, $2, $3, $4, $5)',
+        [user, p.taskId, p.ticketId, launch, expires])
+      await this.d.bot.toUser(q, user, { type: 'local_task', local_task: { task_id: p.taskId, op: 'launch', title: p.title, prompt: p.prompt, expires_at: expires.toISOString() } })
+      return true
+    })
+    if (!opened) return { accepted: false, reason: '用户的设备都不在线，本机任务没有发出' }
+    c.launching++
+    try {
+      for (;;) {
+        const row = (await this.d.db.query('SELECT state, reason, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+        if (!row) return { accepted: false, reason: 'the request is gone' }
+        if (row.state === 'accepted') return { accepted: true }
+        if (row.state === 'declined') return { accepted: false, reason: row.reason ? `用户拒绝了本机任务：${row.reason}` : '用户拒绝了本机任务' }
+        if (row.state === 'expired') return { accepted: false, reason: '没有设备在时限内确认本机任务' }
+        // A device that accepted and finished (or was stopped) within one poll interval still ran the task.
+        if (row.state === 'ended') return row.device_id ? { accepted: true } : { accepted: false, reason: row.reason ?? 'the task was stopped' }
+        if (c.closed) throw new Error('engine disconnected')
+        await new Promise(r => setTimeout(r, 1000))
+        await this.expireLocalTasks(user)
+      }
+    } finally { c.launching-- }
+  }
+  /** Requests nobody answered in time count as declined; the devices drop their cards. */
+  async expireLocalTasks(user?: string) {
+    const due = (await this.d.db.query(`SELECT org_user_id, task_id FROM bot_local_tasks WHERE state = 'requested' AND expires_at <= now()
+      ${user ? 'AND org_user_id = $1' : ''} LIMIT 100`, user ? [user] : [])).rows
+    for (const t of due) {
+      await tx(this.d.db, async q => {
+        await this.d.bot.lockUser(q, t.org_user_id)
+        const r = await q.query(`UPDATE bot_local_tasks SET state = 'expired', answered_at = now() WHERE org_user_id = $1 AND task_id = $2 AND state = 'requested'`,
+          [t.org_user_id, t.task_id])
+        if (r.rowCount) await this.d.bot.toUser(q, t.org_user_id, { type: 'local_task', local_task: { task_id: t.task_id, op: 'settled', state: 'expired' } })
+      })
+    }
+  }
+  private async taskInput(user: string, p: any) {
+    if (typeof p.taskId !== 'string' || typeof p.inputId !== 'string' || typeof p.text !== 'string') throw new RpcError(E.params, 'taskId, inputId and text are required')
+    return tx(this.d.db, async q => {
+      await this.d.bot.lockUser(q, user)
+      const row = (await q.query('SELECT state, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+      if (row?.state !== 'accepted') return { delivered: false }
+      // Kept on the device's event stream, so it arrives when the device reconnects.
+      await this.d.bot.toDevice(q, user, row.device_id, { type: 'local_task', local_task: { task_id: p.taskId, op: 'input', input_id: p.inputId, text: p.text } })
+      return { delivered: true }
+    })
+  }
+  private async taskStop(user: string, p: any) {
+    if (typeof p.taskId !== 'string') throw new RpcError(E.params, 'taskId is required')
+    const reason = typeof p.reason === 'string' ? p.reason : ''
+    await tx(this.d.db, async q => {
+      await this.d.bot.lockUser(q, user)
+      const row = (await q.query('SELECT state, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+      if (!row || (row.state !== 'requested' && row.state !== 'accepted')) return
+      await q.query("UPDATE bot_local_tasks SET state = 'ended', reason = $3 WHERE org_user_id = $1 AND task_id = $2", [user, p.taskId, reason || 'stopped'])
+      const ev = { type: 'local_task', local_task: { task_id: p.taskId, op: 'stop', reason } }
+      // Not answered yet: every device drops the card. Running: the device stops the worker.
+      if (row.state === 'requested') await this.d.bot.toUser(q, user, ev)
+      else await this.d.bot.toDevice(q, user, row.device_id, ev)
+    })
+    return { ok: true }
   }
 
   // ---------- schedules ----------

@@ -44,6 +44,11 @@ jobs:
         run: npm run e2e:bot
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Local tasks (cloud bot asks a device to run a task)
+        if: always()
+        run: npm run e2e:local-tasks
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:
