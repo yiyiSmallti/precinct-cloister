@@ -374,12 +374,13 @@ export class DailyHost {
       await this.d.db.query('UPDATE bot_daily_runners SET attached = false WHERE org_user_id = $1 AND runner_id = $2 AND replica = $3', [tok.u, tok.r, this.replica])
       throw new RpcError(E.invalid, 'connection closed during hello')
     }
+    // Fixed for this engine run: a ticket started while a device is online runs there (the user confirms), otherwise in
+    // the runner. Asked before delivery is scheduled, so the hello result is sent before any flushed request.
+    const local = this.d.cfg.localTasks === 'online' && (await this.d.bot.onlineDevices(this.d.db, c.user)).length > 0
     c.hello = true
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
-    // Fixed for this engine run: a ticket started while a device is online runs there (the user confirms), otherwise in the runner.
-    const local = this.d.cfg.localTasks === 'online' && (await this.d.bot.onlineDevices(this.d.db, c.user)).length > 0
     return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, now: new Date().toISOString() }
   }
 
@@ -436,12 +437,13 @@ export class DailyHost {
     c.launching++
     try {
       for (;;) {
-        const row = (await this.d.db.query('SELECT state, reason FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+        const row = (await this.d.db.query('SELECT state, reason, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
         if (!row) return { accepted: false, reason: 'the request is gone' }
         if (row.state === 'accepted') return { accepted: true }
         if (row.state === 'declined') return { accepted: false, reason: row.reason ? `用户拒绝了本机任务：${row.reason}` : '用户拒绝了本机任务' }
         if (row.state === 'expired') return { accepted: false, reason: '没有设备在时限内确认本机任务' }
-        if (row.state === 'ended') return { accepted: false, reason: row.reason ?? 'the task was stopped' }
+        // A device that accepted and finished (or was stopped) within one poll interval still ran the task.
+        if (row.state === 'ended') return row.device_id ? { accepted: true } : { accepted: false, reason: row.reason ?? 'the task was stopped' }
         if (c.closed) throw new Error('engine disconnected')
         await new Promise(r => setTimeout(r, 1000))
         await this.expireLocalTasks(user)
