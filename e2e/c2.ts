@@ -50,6 +50,9 @@ try {
   const gi = await call('POST', `${access}/v1/access/gateway-token`, { token: L.token, body: { workspace_id: 'ws_notes' } })
   const ci = await gw('/v1/gateway/resolve', { token: gi.json?.gateway_token })
   step('internal workspace keeps the external groups', ci.status === 200 && ci.json.allowed_groups.some((g: string) => !g.startsWith('local-')), ci.json?.allowed_groups)
+  await call('PUT', `${sync}/v1/sync/workspaces/ws_notes`, { token: L.token, body: { name: '内部笔记', data_class: 'confidential' } })
+  const ci2 = await gw('/v1/gateway/resolve', { token: gi.json?.gateway_token })
+  step('raising the class applies to tokens already issued', ci2.json?.data_class === 'confidential' && ci2.json.allowed_groups.every((g: string) => g.startsWith('local-')), ci2.json)
   const race = await Promise.all(['confidential', 'public'].map(dc => call('PUT', `${sync}/v1/sync/workspaces/ws_race`, { token: L.token, body: { name: 'race', data_class: dc } })))
   const raced = (await call('GET', `${sync}/v1/sync/workspaces`, { token: L.token })).json.find((w: any) => w.workspace_id === 'ws_race')
   const codes = race.map(r => r.status).sort().join()
@@ -74,6 +77,8 @@ try {
   const pol = await call('GET', `${access}/v1/access/policy`, { token: L.token })
   const off = { ...pol.json.rules, executors: { ...pol.json.rules.executors, local: { ...pol.json.rules.executors?.local, enabled: false } } }
   const put = await call('PUT', `${access}/v1/admin/policy/layers/edition/default`, { token: adminToken, body: { rules: off } })
+  const stale = await gw('/v1/gateway/resolve', { token: g.json.gateway_token })
+  step('policy without local execution → an issued token no longer resolves (403)', stale.status === 403, stale.json)
   const denied = await call('POST', `${access}/v1/access/gateway-token`, { token: L.token, body: { workspace_id: 'ws_report' } })
   const deniedAud = (await call('GET', `${access}/v1/admin/audit?actor=zhangsan`, { token: adminToken })).json
   step('policy without local execution → gateway_token 403, denial audited', put.status === 200 && denied.status === 403 && deniedAud.some((r: any) => r.action === 'gateway.token' && r.result === 'denied'), [put.json, denied.json])

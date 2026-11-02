@@ -214,7 +214,7 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     if (!ws) throw new HttpError(404, 'not_found', `org workspace ${b.workspace_id} is not registered`)
     const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
     const r = snap.rules ?? {}
-    if (r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false) {
+    if (localDisabled(r)) {
       await audit(db, { origin: 'access', actor: a.user, action: 'gateway.token', resource: `workspace:${b.workspace_id}`, result: 'denied', reason: 'local execution disabled by policy', workspace_id: b.workspace_id, policy_version: snap.policy_version })
       throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
     }
@@ -227,6 +227,7 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     return { gateway_token: token, expires_at: exp.toISOString(), ...(cfg.gatewayUrl ? { gateway_url: cfg.gatewayUrl } : {}), workspace_id: b.workspace_id, data_class: ws.data_class }
   })
 
+  const localDisabled = (r: any) => r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false
   function gatewayAuth(req: FastifyRequest) {
     if (!cfg.gatewaySecret) throw new HttpError(503, 'unavailable', 'gateway policy is not configured (CLOISTER_GATEWAY_SECRET)')
     const t = bearer(req)
@@ -236,13 +237,17 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
   app.post('/v1/gateway/resolve', async req => {
     gatewayAuth(req)
     const b = body<{ token: string }>(req, 'gateway-context#/$defs/resolve_request')
-    const r = await db.query(`SELECT g.*, d.state AS device_state, u.department FROM gateway_tokens g
-      JOIN devices d USING (device_id) JOIN users u ON u.org_user_id = g.org_user_id WHERE g.token_hash = $1`, [sha256(b.token)])
+    // The workspace's current class (it may have been raised since the token was issued), not the one at issue.
+    const r = await db.query(`SELECT g.*, COALESCE(w.data_class, g.data_class) AS data_class, d.state AS device_state, u.department FROM gateway_tokens g
+      JOIN devices d USING (device_id) JOIN users u ON u.org_user_id = g.org_user_id
+      LEFT JOIN org_workspaces w ON w.org_user_id = g.org_user_id AND w.workspace_id = g.workspace_id WHERE g.token_hash = $1`, [sha256(b.token)])
     const t = r.rows[0]
     if (!t || new Date(t.expires_at).getTime() <= Date.now()) throw new HttpError(401, 'unauthorized', 'unknown or expired gateway_token')
     if (t.device_state !== 'approved') throw new HttpError(401, 'unauthorized', `device ${t.device_state}`)
     const snap = await snapshot(db, cfg.orgId, { org_user_id: t.org_user_id, department: t.department })
     const rules = snap.rules ?? {}
+    // Policy changes apply to tokens already issued, not only to new ones.
+    if (localDisabled(rules)) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
     return {
       tenant: cfg.orgId, user: t.org_user_id, ...(t.department ? { department: t.department } : {}), on_behalf_of: t.org_user_id,
       instance_id: t.device_id, workspace_id: t.workspace_id, data_class: t.data_class,
