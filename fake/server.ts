@@ -310,7 +310,7 @@ export async function startFake(opts: FakeOptions = {}) {
     if (r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
     const tok = rid('gwt'); const exp = Date.now() + 3600e3
     gwTokens.set(tok, { user: a.user, exp, device: a.device, instance: a.device, workspace: b.workspace_id, data_class: w.data_class })
-    return { ref: 'api#/$defs/gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), workspace_id: b.workspace_id, data_class: w.data_class } }
+    return { ref: 'api#/$defs/gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), ...(process.env.FAKE_GATEWAY_URL ? { gateway_url: process.env.FAKE_GATEWAY_URL } : {}), workspace_id: b.workspace_id, data_class: w.data_class } }
   })
   // sync: revisions
   on('POST', '/v1/sync/workspaces/{ws}/revisions', async c => {
