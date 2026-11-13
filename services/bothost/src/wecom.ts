@@ -244,8 +244,12 @@ export class WecomChannel {
       else if (p === 'result' && !(await devicesOnline())) proactive = true
       else return false
     }
-    const touser = m.channel?.source === 'wecom' && typeof m.channel.address?.touser === 'string' ? m.channel.address.touser : user
-    return this.queue(c, user, touser, m, proactive)
+    // A member's bot speaks on WeCom to that member only (their WeCom userid is their org_user_id). The address in the
+    // message comes from the engine, on a device or in the cloud; one that names somebody else is not sent, or any
+    // member could have the organization's app write to a colleague. Reaching a colleague is what deliveries are for.
+    const named = m.channel?.source === 'wecom' ? m.channel.address?.touser : undefined
+    if (named !== undefined && named !== user) { this.log(`wecom: ${m.id} of ${user} names another recipient; not sent`); return false }
+    return this.queue(c, user, user, m, proactive)
   }
   /** Queues a message straight to a WeCom user (host notices to people who are not members yet). */
   async queue(c: Queryable, user: string, touser: string, m: any, proactive = false) {

@@ -83,7 +83,19 @@ try {
     before.zhangsan >= 6 && before.wangwu >= 6 && copies >= 2 && wl.status === 200 && gw.status === 200 && resolveBefore.status === 200, { before, copies, gw: gw.status, resolve: resolveBefore.status })
 
   // ---------- zhangsan leaves from the laptop ----------
+  // A write of the desktop that has passed authentication but waits for the bot workspace's lock (held here), so it
+  // reaches its transaction only after the departure.
+  const hold = new pg.Client({ connectionString: env.databaseUrl })
+  await hold.connect()
+  await hold.query('BEGIN')
+  await hold.query("SELECT pg_advisory_xact_lock(727004, hashtext('zhangsan|bot:zhangsan'))")
+  const stale = call('POST', `${sync}/v1/sync/bot/changes`, { token: A2.token, body: { lease_token: 'lt_none', changes: [
+    { table: 'memory', pk: 'mem_stale', op: 'insert', row: { id: 'mem_stale', kind: 'fact', content: '退出之后才写进来的记忆' }, origin_instance: 'bi_dev_a2', at: new Date().toISOString() }] } })
+  await sleep(500)
   const leave = await call('POST', `${access}/v1/access/leave`, { token: A1.token })
+  await sleep(500)
+  await hold.query('COMMIT'); await hold.end()
+  const staleRes = await stale
   const wipe1 = await s1.waitFor(f => f.type === 'wipe', 10000)
   const wipe2 = await s2.waitFor(f => f.type === 'wipe', 10000)
   step('POST /v1/access/leave → 204; both of zhangsan\'s devices get device.state revoked and wipe on their streams, also the one that did not ask',
@@ -134,6 +146,8 @@ try {
   const evRows = (await db.query(`SELECT e.event->>'type' AS type, count(*)::int AS n FROM device_events e JOIN devices d USING (device_id) WHERE d.org_user_id = 'zhangsan' GROUP BY 1`)).rows
   step('the copies of the bot\'s messages and turns in the device event log are gone too; only the revocation and wipe events of zhangsan\'s devices remain',
     evRows.length > 0 && evRows.every(r => r.type === 'wipe' || r.type === 'device.state') && evRows.find(r => r.type === 'wipe')?.n === 3, evRows)
+  step('a bot workspace write that was already authenticated when zhangsan left is refused once it gets to write (401 revoked): it cannot put memory back',
+    staleRes.status === 401 && staleRes.json?.error === 'revoked' && Number((await db.query("SELECT count(*) AS n FROM bot_changes WHERE org_user_id = 'zhangsan'")).rows[0].n) === 0, [staleRes.status, staleRes.json])
   const left = await botRows('zhangsan')
   step('then everything is destroyed: no bot record of zhangsan is left in the bot host or in sync, and the orchestrator was told to purge the bot workspace',
     left === 0 && orch.dailyStopped.some(x => x.user === 'zhangsan' && x.purge), { left, stopped: orch.dailyStopped })

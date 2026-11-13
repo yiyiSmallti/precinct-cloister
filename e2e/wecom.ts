@@ -194,11 +194,16 @@ try {
   const row = (await db.query("SELECT attempts FROM bot_wecom_out WHERE message_id = 'out_b1'")).rows[0]
   step('three failures in a row pause the adapter (breaker open 4 s); the message goes out after the pause',
     !!b1 && row?.attempts === 3 && b1.at - tb >= 4000, { waited: b1 ? b1.at - tb : null, row })
-  await eng.send({ id: 'out_ghost', channel: { source: 'wecom', thread: 'ghost', address: { touser: 'ghost' } }, kind: 'reply', text: '发给不存在的人' })
-  await eng.send({ id: 'out_after_ghost', channel: wecomCh('zhangsan'), kind: 'reply', text: '后面的照常' })
+  const toOther = await eng.send({ id: 'out_to_lisi', channel: { source: 'wecom', thread: 'lisi', address: { touser: 'lisi' } }, kind: 'reply', text: '冒用应用发给李四' })
+  await eng.send({ id: 'out_after_other', channel: wecomCh('zhangsan'), kind: 'reply', text: '后面的照常' })
   const ag = await waitSent('zhangsan', s => s.text === '后面的照常')
-  const ghost = (await db.query("SELECT state, last_error FROM bot_wecom_out WHERE message_id = 'out_ghost'")).rows[0]
-  step('a recipient WeCom does not know is dropped (not retried) and does not block what follows', !!ag && ghost?.state === 'dropped' && /81013/.test(ghost.last_error), ghost)
+  const viaDevice = await sL.waitFor(f => f.type === 'outbox.message' && f.message.id === 'out_to_lisi')
+  step('a member\'s bot cannot make the app write to a colleague: a message whose WeCom address names someone else is not sent on WeCom (it only reaches the member\'s own devices)',
+    toOther.result?.status === 'sent' && !!ag && !!viaDevice && !wecom.sent.some(s => s.text === '冒用应用发给李四') &&
+    Number((await db.query("SELECT count(*) AS n FROM bot_wecom_out WHERE message_id = 'out_to_lisi'")).rows[0].n) === 0, wecom.sent.filter(s => s.touser === 'lisi'))
+  await wecom.say('ghost', '我不在通讯录里')
+  const ghost = await until(async () => (await db.query("SELECT state, attempts, last_error FROM bot_wecom_out WHERE org_user_id = 'ghost' AND state <> 'pending'")).rows[0])
+  step('a recipient WeCom does not know (the notice to someone outside the directory) is dropped, not retried', ghost?.state === 'dropped' && ghost.attempts === 0 && /81013/.test(ghost.last_error), ghost)
 
   // ---------- who may talk to the bot ----------
   const t0 = eng.triggers.length

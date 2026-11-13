@@ -334,6 +334,11 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const b = body(req, 'api#/$defs/bot_changes_push')
     return tx(db, async c => {
       const l = await loadLease(c, a.user, `bot:${a.user}`, true)
+      // Checked again under the resource lock the purge takes: a request that passed authentication before the member
+      // left must not put records back once their bot workspace is destroyed (inserts into immutable tables need no lease).
+      const out = (await c.query(`SELECT (SELECT left_at IS NOT NULL FROM users WHERE org_user_id = $1) AS left,
+        (SELECT state FROM devices WHERE device_id = $2) AS device`, [a.user, a.device || null])).rows[0]
+      if (out.left || (a.device && out.device !== 'approved')) throw new HttpError(401, 'revoked', 'the member left the organization or the device was revoked', { wipe: true })
       const holder = !!l && effectiveState(l) === 'held' && l.token_hash === sha256hex(b.lease_token)
       await c.query('INSERT INTO bot_change_heads(org_user_id) VALUES ($1) ON CONFLICT DO NOTHING', [a.user])
       let seq = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1 FOR UPDATE', [a.user])).rows[0].last_seq)
