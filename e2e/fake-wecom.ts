@@ -31,6 +31,7 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   const sent: { touser: string; msgtype: string; text?: string; card?: any; response_code?: string; at: number }[] = []
   const cardUpdates: { userids: string[]; response_code: string; label: string }[] = []
   let failSends = 0
+  let sendDelayMs = 0
   let cards = true
   let cb: { url: string; token: string; aesKey: string; agentId: string } | undefined
   let msgSeq = 7300000000000000000n
@@ -94,7 +95,9 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       if (!members.has(b.touser)) return json({ errcode: 81013, errmsg: 'user & party & tag all invalid' })
       if (b.msgtype === 'template_card' && !cards) return json({ errcode: 40008, errmsg: 'invalid message type' })
       const response_code = b.msgtype === 'template_card' ? randomBytes(8).toString('hex') : undefined
+      // The member sees the message now; the app gets its answer after the delay, if one is set.
       sent.push({ touser: b.touser, msgtype: b.msgtype, text: b.text?.content, card: b.template_card, response_code, at: Date.now() })
+      if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs))
       return json({ errcode: 0, errmsg: 'ok', msgid: randomBytes(8).toString('hex'), ...(response_code ? { response_code } : {}) })
     }
     if (url.pathname === '/cgi-bin/message/update_template_card' && req.method === 'POST') {
@@ -117,6 +120,8 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     setLogin(userid: string) { nextLogin = userid },
     /** Where the app's callback lives and its Token / EncodingAESKey. */
     setCallback(c: { url: string; token: string; aesKey: string; agentId: string }) { cb = c },
+    /** Message sends are delivered at once but answered to the app this much later. */
+    delaySends(ms: number) { sendDelayMs = ms },
     /** The next n message sends fail with HTTP 502. */
     failSends(n: number) { failSends = n },
     /** false makes template_card sends fail with errcode 40008, as for an app or client without card support. */

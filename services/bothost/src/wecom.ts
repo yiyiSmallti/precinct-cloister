@@ -133,9 +133,12 @@ export function renderText(m: any, opts: Option[], numbered: boolean): string {
 }
 export function renderCard(user: string, m: any, opts: Option[]) {
   const [title, ...rest] = String(m.text).split('\n')
+  // The card's buttons are the actions the host settles; links (to look at something in Alcove before deciding) go
+  // into the text, as in the plain rendering.
+  const links = (m.actions ?? []).filter((a: any) => a.kind === 'deeplink' && a.id !== SWITCH_ACTION).map((a: any) => `${a.label}：${a.url}`)
   return {
     card_type: 'button_interaction', task_id: taskIdOf(user, m.id),
-    main_title: { title: title.slice(0, 36) || '待确认' }, sub_title_text: (rest.join('\n') || m.text).slice(0, 600),
+    main_title: { title: title.slice(0, 36) || '待确认' }, sub_title_text: [(rest.join('\n') || m.text).slice(0, 600), ...links].join('\n'),
     button_list: opts.map(o => ({ text: o.label.slice(0, 10), style: o.kind === 'reject' ? 3 : o.kind === 'later' ? 2 : 1, key: `a:${o.action_id}` }))
   }
 }
@@ -301,10 +304,15 @@ export class WecomChannel {
   private async deliver(c: pg.PoolClient, row: any) {
     const m = row.message
     const opts = optionsOf(m)
+    // The prompt (what a click or a number on this message means) is committed before the message goes out, on its own
+    // connection: WeCom can show the message, and the member can answer it, before the send call returns here.
+    const prompt = (mode: 'card' | 'text') => this.d.db.query(`INSERT INTO bot_wecom_prompts(org_user_id, task_id, message_id, mode, options) VALUES ($1, $2, $3, $4, $5)
+      ON CONFLICT (org_user_id, message_id) DO UPDATE SET mode = EXCLUDED.mode`, [row.org_user_id, taskIdOf(row.org_user_id, m.id), m.id, mode, JSON.stringify(opts)])
     try {
       let mode: 'card' | 'text' = opts.length && this.w.buttons ? 'card' : 'text'
       let res: any
       if (mode === 'card') {
+        await prompt('card')
         try { res = await this.api.send({ touser: row.touser, msgtype: 'template_card', template_card: renderCard(row.org_user_id, m, opts) }) }
         catch (e) {
           // Cards are not available to every app and client; anything but a transport or rate problem degrades to text.
@@ -312,15 +320,16 @@ export class WecomChannel {
           mode = 'text'
         }
       }
-      if (mode === 'text') res = await this.api.send({ touser: row.touser, msgtype: 'text', text: { content: renderText(m, opts, opts.length > 0) } })
-      if (opts.length) {
-        await c.query(`INSERT INTO bot_wecom_prompts(org_user_id, task_id, message_id, mode, options, response_code) VALUES ($1, $2, $3, $4, $5, $6)
-          ON CONFLICT (org_user_id, message_id) DO UPDATE SET mode = EXCLUDED.mode, response_code = EXCLUDED.response_code`,
-        [row.org_user_id, taskIdOf(row.org_user_id, m.id), m.id, mode, JSON.stringify(opts), res?.response_code ?? null])
+      if (mode === 'text') {
+        if (opts.length) await prompt('text')
+        res = await this.api.send({ touser: row.touser, msgtype: 'text', text: { content: renderText(m, opts, opts.length > 0) } })
       }
+      if (opts.length && res?.response_code) await this.d.db.query('UPDATE bot_wecom_prompts SET response_code = $3 WHERE org_user_id = $1 AND message_id = $2', [row.org_user_id, m.id, res.response_code])
       await this.finish(c, row, 'sent')
       this.failures = 0
     } catch (e) {
+      // The message did not go out: its prompt must not stand for a question the member never saw.
+      if (opts.length) await this.d.db.query('DELETE FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2 AND settled_at IS NULL', [row.org_user_id, m.id]).catch(() => {})
       const err = e as WecomApiError
       if (err instanceof WecomApiError && PERMANENT.has(err.errcode)) return this.finish(c, row, 'dropped', err.message)
       // Transient: back off this message and count towards the breaker.
@@ -396,7 +405,9 @@ export class WecomChannel {
       }
       let ans = await bound()
       if (!ans) {
+        // The latest numbered question still open: not answered here, and not settled on another surface (Alcove) either.
         const p = (await db.query(`SELECT p.* FROM bot_wecom_prompts p WHERE p.org_user_id = $1 AND p.mode = 'text' AND p.settled_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM bot_actions a WHERE a.org_user_id = p.org_user_id AND a.message_id = p.message_id)
           AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [from])).rows[0]
         const opt = p?.options.find((o: Option) => o.n === Number(n))
         if (opt) {

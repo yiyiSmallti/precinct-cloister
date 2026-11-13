@@ -136,6 +136,17 @@ try {
     (await audit('bot.action_reject')).length === 0 && (await audit('bot.action_confirm')).length === 1 && viaClient.status === 409 &&
     wecom.cardUpdates.some(u => u.label === '这条已经处理过了'), wecom.cardUpdates)
 
+  // ---------- a link beside the buttons; a click that beats the send's answer ----------
+  wecom.delaySends(1500)
+  await eng.send({ id: 'out_card_link', channel: wecomCh('zhangsan'), kind: 'reply', text: '报价单要发给客户吗？', actions: [
+    { id: 'send_it', kind: 'confirm', label: '发送' }, { id: 'see', kind: 'deeplink', label: '先看报价单', url: 'alcove://task/tsk_quote' }] })
+  const cl = await waitSent('zhangsan', s => s.msgtype === 'template_card' && s.card.main_title.title.includes('报价单'))
+  step('a card keeps the message\'s deeplink: the link line is in the card text next to the buttons', !!cl && cl.card.sub_title_text.includes('先看报价单：alcove://task/tsk_quote') && cl.card.button_list.length === 1, cl?.card)
+  await wecom.click('zhangsan', cl!.card.task_id, cl!.card.button_list[0].key, cl!.response_code)
+  const early = (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_card_link/send_it')
+  wecom.delaySends(0)
+  step('a click that arrives before WeCom has answered the send (the card is already on the member\'s screen) is settled, not lost', early, await audit('bot.action_confirm'))
+
   // ---------- numbered text when cards are not available ----------
   wecom.setCards(false)
   await eng.send({ id: 'out_card2', channel: wecomCh('zhangsan'), kind: 'reply', text: '周五的团建你参加吗？', actions: [{ id: 'go', kind: 'confirm', label: '参加' }, { id: 'nogo', kind: 'reject', label: '不参加' }] })
@@ -168,6 +179,16 @@ try {
   await wecom.say('zhangsan', '2', { msgId: '7300000000000000302' })
   const older = await waitSent('zhangsan', s => s.text === '已选择：先不提交')
   step('a new message with a number then answers the question that is still open', !!older && (await audit('bot.action_reject')).some(r => r.resource === 'message:out_num_old/hold'), older)
+  await eng.send({ id: 'out_cs_old', channel: wecomCh('zhangsan'), kind: 'reply', text: '周报抄送给部门经理吗？', actions: [{ id: 'cc', kind: 'confirm', label: '抄送' }, { id: 'nocc', kind: 'reject', label: '不抄送' }] })
+  await waitSent('zhangsan', s => !!s.text?.includes('部门经理'))
+  await sleep(50)
+  await eng.send({ id: 'out_cs_new', channel: wecomCh('zhangsan'), kind: 'reply', text: '下周一的日程要我先排上吗？', actions: [{ id: 'plan', kind: 'confirm', label: '排上' }, { id: 'noplan', kind: 'reject', label: '先不排' }] })
+  await waitSent('zhangsan', s => !!s.text?.includes('下周一的日程'))
+  const inClient = await pub('POST', '/v1/bot/actions/noplan', L.token, { message_id: 'out_cs_new', kind: 'reject' })
+  await wecom.say('zhangsan', '1')
+  const ccAck = await waitSent('zhangsan', s => s.text === '已选择：抄送')
+  step('a numbered question answered in Alcove is no longer the open one: the next number on WeCom answers the older question that is still open',
+    inClient.status === 204 && !!ccAck && (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_cs_old/cc') && !sentTo('zhangsan').some(s => s.text === '这条已经处理过了' && s.at > ccAck!.at - 3000), ccAck)
   wecom.setCards(true)
 
   // ---------- a reminder asked for on WeCom ----------
