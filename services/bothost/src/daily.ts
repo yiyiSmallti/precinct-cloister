@@ -586,16 +586,30 @@ export class DailyHost {
   }
   replaceSchedules(user: string, list: unknown[]) { return this.upsertSchedules(user, list, true) }
 
-  /** Fires due occurrences, one schedule per transaction. Several replicas share the work (SKIP LOCKED). */
+  /**
+   * Fires due occurrences, one schedule per transaction. Several replicas share the work: each takes the schedule's
+   * owner first and skips an owner someone else is working on.
+   *
+   * The user lock comes before the schedule row, the order every other writer of these tables uses (schedule writes
+   * from the engine, the departure cleanup). Locking the row first would let this transaction and a `schedule.set`
+   * wait on each other, and Postgres would abort one of them.
+   */
   async tick() {
     if (this.ticking) return
     this.ticking = true
+    const busy: string[] = []
     try {
       for (let i = 0; i < 100; i++) {
         const fired = await tx(this.d.db, async q => {
-          const row = (await q.query(`SELECT org_user_id, schedule_id, schedule, last_at FROM bot_schedules WHERE next_at <= now()
-            ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED`)).rows[0]
-          if (!row) return undefined
+          const due = (await q.query(`SELECT org_user_id, schedule_id FROM bot_schedules WHERE next_at <= now() AND NOT (org_user_id = ANY($1))
+            ORDER BY next_at LIMIT 1`, [busy])).rows[0]
+          if (!due) return undefined
+          // Another replica (or a write of the same user) holds the lock: leave this owner to it and look further.
+          if (!(await this.d.bot.tryLockUser(q, due.org_user_id))) { busy.push(due.org_user_id); return { user: undefined } }
+          const row = (await q.query(`SELECT org_user_id, schedule_id, schedule, last_at FROM bot_schedules
+            WHERE org_user_id = $1 AND schedule_id = $2 AND next_at <= now() FOR UPDATE`, [due.org_user_id, due.schedule_id])).rows[0]
+          // Gone or no longer due while we were taking the lock.
+          if (!row) return { user: undefined }
           const s = row.schedule as Schedule
           const now = Date.now()
           const last = row.last_at ? new Date(row.last_at).getTime() : null

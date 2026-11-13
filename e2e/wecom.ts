@@ -226,6 +226,25 @@ try {
   const remC = await sL.waitFor(f => f.type === 'outbox.message' && f.message.text === '该交周报了')
   step('a reminder set from the WeCom conversation fires to WeCom and to the client', !!remW && !!remC, [remW, remC?.message])
 
+  // ---------- one member's lock must not hold up everyone's reminders ----------
+  // A write of zhangsan's holds his bot lock; both members have a reminder due, his the earlier one.
+  const hold = new pg.Client({ connectionString: env.databaseUrl })
+  await hold.connect()
+  await hold.query('BEGIN')
+  await hold.query("SELECT pg_advisory_xact_lock(727006, hashtext('zhangsan'))")
+  const due = (user: string, id: string, text: string, secondsAgo: number) => db.query(
+    `INSERT INTO bot_schedules(org_user_id, schedule_id, schedule, next_at) VALUES ($1, $2, $3, now() - make_interval(secs => $4))`,
+    [user, id, { id, at: new Date(Date.now() - secondsAgo * 1000).toISOString(), timezone: 'Asia/Shanghai', action: { kind: 'notify', text }, createdBy: { source: 'client', id: user } }, secondsAgo])
+  await due('zhangsan', 'sch_locked', '被锁住的人的提醒', 30)
+  await due('lisi', 'sch_free', '另一个人的提醒', 10)
+  const free = await until(() => wecom.sent.find(s => s.touser === 'lisi' && s.text === '另一个人的提醒'), 15000)
+  const blocked = sentTo('zhangsan').some(s => s.text === '被锁住的人的提醒')
+  step('一个成员的 bot 锁被别的写入占着时，到点检查跳过他、继续处理别人：另一个人的提醒照常发出，他自己的还没发',
+    !!free && !blocked, { free: !!free, blocked })
+  await hold.query('COMMIT'); await hold.end()
+  const freed = await until(() => sentTo('zhangsan').find(s => s.text === '被锁住的人的提醒'), 15000)
+  step('锁放开后，他的提醒补上', !!freed)
+
   // ---------- retries, order, breaker, unknown recipient ----------
   wecom.failSends(2)
   await eng.send({ id: 'out_o1', channel: wecomCh('zhangsan'), kind: 'reply', text: '顺序一' })

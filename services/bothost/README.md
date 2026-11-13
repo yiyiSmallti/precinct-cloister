@@ -81,6 +81,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 ## 日程
 
 - 引擎经 `schedule.sync`（全量替换）、`schedule.set`、`schedule.cancel` 把日程交给宿主，存 `bot_schedules`，带下一次时间 `next_at`。重复规则支持宿主接口规定的 RRULE 子集（`FREQ=DAILY|WEEKLY|MONTHLY`、`INTERVAL`、`BYDAY`（每周）、`UNTIL`、`COUNT`），按日程时区保持当地钟点（跨夏令时不变）；每月 31 号这类规则跳过没有这一天的月份。
+- 锁序：日程的写入、到点触发、退出清理都先拿成员锁再碰 `bot_schedules` 的行；到点检查用的是"拿不到就跳过"，所以一个成员的锁被占着时，别人的提醒照常到点。
 - 到点：不经模型、不需要引擎在跑。`notify` 直接作为 notice（`purpose: attention`）发给用户所有设备；`trigger` 生成一个 `source: schedule` 的 Trigger（actor 为日程创建者），channel 和首个 thread 取日程 action 带的 channel（提出这个定时任务的会话，宿主接口 v1；没带时为客户端主线程），走正常唤醒。每次发生只触发一次（`bot_schedule_fired` 记 `id@at`，引擎回显日程时从上次处理过的发生次之后算起）；错过多次只补最近一次，并在文本前注明原定时间。多副本靠 `FOR UPDATE SKIP LOCKED` 分摊。
 - 回执：触发后通知持有引擎的副本发 `schedule.fired`，引擎不在时下次握手后补发。
 - 设备激活时，云端建的日程仍由云端触发并发到所有设备。设备上建的日程只有设备知道，由设备侧 daily 边车触发（cloister 插件在 bot 工作区同步做出来之前总是告诉它 `org.primary: true`），两边不会重复；同步上线后改为持租约的一方触发。
