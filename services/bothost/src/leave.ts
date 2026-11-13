@@ -13,9 +13,13 @@ import type { BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import type { DailyHost } from './daily.ts'
 
-/** Tables of the bot host that hold a member's bot state, all keyed by org_user_id. */
+/**
+ * Tables of the bot host that hold a member's bot state, all keyed by org_user_id. `bot_wecom_out` comes before the
+ * WeCom prompts and answers, the order the sender takes those two locks in (wecom.ts), so cleanup and a send in
+ * flight queue behind one another instead of waiting on each other.
+ */
 const BOT_TABLES = ['bot_local_task_updates', 'bot_local_tasks', 'bot_schedule_fired', 'bot_schedules', 'bot_daily_runners', 'bot_actions', 'bot_outbox', 'bot_turns',
-  'bot_triggers', 'bot_cloud_leases', 'bot_instances', 'bot_wecom_answers', 'bot_wecom_prompts', 'bot_wecom_out']
+  'bot_triggers', 'bot_cloud_leases', 'bot_instances', 'bot_wecom_out', 'bot_wecom_prompts', 'bot_wecom_answers']
 
 export interface LeaveDeps {
   cfg: Config; db: Db; bot: BotApi; daily: DailyHost

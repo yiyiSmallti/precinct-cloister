@@ -144,8 +144,16 @@ try {
   step('a card keeps the message\'s deeplink: the link line is in the card text next to the buttons', !!cl && cl.card.sub_title_text.includes('先看报价单：alcove://task/tsk_quote') && cl.card.button_list.length === 1, cl?.card)
   await wecom.click('zhangsan', cl!.card.task_id, cl!.card.button_list[0].key, cl!.response_code)
   const early = (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_card_link/send_it')
-  wecom.delaySends(0)
   step('a click that arrives before WeCom has answered the send (the card is already on the member\'s screen) is settled, not lost', early, await audit('bot.action_confirm'))
+  // While that send is still in flight, the next message of the same member must wait for it.
+  await eng.send({ id: 'out_behind', channel: wecomCh('zhangsan'), kind: 'reply', text: '排在它后面的消息' })
+  await sleep(600)
+  const notYet = !sentTo('zhangsan').some(s => s.text === '排在它后面的消息')
+  const inflight = (await db.query("SELECT state FROM bot_wecom_out WHERE message_id = 'out_card_link'")).rows[0]
+  wecom.delaySends(0)
+  const behind = await waitSent('zhangsan', s => s.text === '排在它后面的消息')
+  step('a message queued while an earlier one of the same member is still on its way waits for it, and goes out after it',
+    notYet && inflight?.state === 'sending' && !!behind && behind.at >= cl!.at, { notYet, inflight })
 
   // ---------- numbered text when cards are not available ----------
   wecom.setCards(false)
@@ -179,6 +187,14 @@ try {
   await wecom.say('zhangsan', '2', { msgId: '7300000000000000302' })
   const older = await waitSent('zhangsan', s => s.text === '已选择：先不提交')
   step('a new message with a number then answers the question that is still open', !!older && (await audit('bot.action_reject')).some(r => r.resource === 'message:out_num_old/hold'), older)
+  const many = Array.from({ length: 12 }, (_, i) => ({ id: `pick_${i + 1}`, kind: i === 11 ? 'reject' : 'confirm', label: `第 ${i + 1} 个时段` }))
+  await eng.send({ id: 'out_many', channel: wecomCh('zhangsan'), kind: 'reply', text: '会议定在哪个时段？', actions: many })
+  const sm = await waitSent('zhangsan', s => !!s.text?.includes('会议定在哪个时段'))
+  await wecom.say('zhangsan', '10')
+  const pick = await waitSent('zhangsan', s => s.text === '已选择：第 10 个时段')
+  step('a question with more than nine choices is numbered past 9, and a two-digit answer picks that choice',
+    !!sm && sm.text!.includes('10. 第 10 个时段') && !!pick && (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_many/pick_10'), sm?.text?.slice(-60))
+
   await eng.send({ id: 'out_cs_old', channel: wecomCh('zhangsan'), kind: 'reply', text: '周报抄送给部门经理吗？', actions: [{ id: 'cc', kind: 'confirm', label: '抄送' }, { id: 'nocc', kind: 'reject', label: '不抄送' }] })
   await waitSent('zhangsan', s => !!s.text?.includes('部门经理'))
   await sleep(50)

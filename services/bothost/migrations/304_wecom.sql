@@ -11,15 +11,19 @@ CREATE TABLE bot_wecom_out (
   message     jsonb NOT NULL,
   proactive   boolean NOT NULL DEFAULT false,
   held        boolean NOT NULL DEFAULT false,
-  state       text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'dropped')),
+-- `sending`: taken by a sender and on its way to WeCom. It is committed before the send call, together with the
+-- message's prompt below, so a member who answers before WeCom has answered us is understood; a sender that stops
+-- mid-flight leaves the row behind, and another one puts it back in the queue after claimed_at ages out.
+  state       text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sending', 'sent', 'dropped')),
   attempts    integer NOT NULL DEFAULT 0,
   not_before  timestamptz NOT NULL DEFAULT now(),
+  claimed_at  timestamptz,
   last_error  text,
   created_at  timestamptz NOT NULL DEFAULT now(),
   sent_at     timestamptz,
   UNIQUE (org_user_id, message_id)
 );
-CREATE INDEX bot_wecom_out_pending ON bot_wecom_out(seq) WHERE state = 'pending';
+CREATE INDEX bot_wecom_out_open ON bot_wecom_out(seq) WHERE state IN ('pending', 'sending');
 
 -- A sent message whose actions the user can settle from the chat: a button card (task_id, response_code to update
 -- it) or a numbered text. options is [{n, action_id, kind, label}].

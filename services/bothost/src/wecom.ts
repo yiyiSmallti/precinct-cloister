@@ -274,45 +274,58 @@ export class WecomChannel {
       } while (this.again && !this.stopped)
     })().finally(() => { this.pumping = undefined })
   }
-  /** Sends the oldest due message whose user has nothing older waiting. Returns false when nothing was sendable. */
-  private async sendOne(): Promise<boolean> {
+  /**
+   * Takes the oldest due message whose user has nothing older in flight, writes what its buttons or numbers will
+   * mean, and marks it on its way — all committed before the send call, so a member who answers while WeCom has not
+   * answered us yet is still understood. Nothing is held while the message is sent: the lock on the outbound row is
+   * released here, and a cleanup that deletes a member's rows meanwhile is not left waiting on this replica's send.
+   * Returns the claimed message, `done` when it only settled queue bookkeeping, or undefined when nothing was due.
+   */
+  private async claim(): Promise<{ row: any; opts: Option[]; mode: 'card' | 'text' } | 'done' | undefined> {
     return tx(this.d.db, async c => {
-      // Oldest first per user: a row is taken only when no older row of the same user is still pending (and due).
+      // A send a stopped sender never finished goes back in the queue. WeCom's send has no idempotency key, so such
+      // a message may go out twice; that is better than losing it without a trace.
+      await c.query(`UPDATE bot_wecom_out SET state = 'pending', attempts = attempts + 1, not_before = clock_timestamp(),
+        last_error = 'the sender stopped while sending' WHERE state = 'sending' AND claimed_at < now() - make_interval(secs => $1)`, [this.w.sendTimeoutS])
+      // Oldest first per user: a row is taken only when no older row of the same user is still waiting or in flight.
       const rows = (await c.query(`SELECT o.* FROM bot_wecom_out o WHERE o.state = 'pending' AND o.not_before <= now()
-        AND NOT EXISTS (SELECT 1 FROM bot_wecom_out p WHERE p.org_user_id = o.org_user_id AND p.state = 'pending' AND p.seq < o.seq AND NOT (p.proactive AND p.held))
+        AND NOT EXISTS (SELECT 1 FROM bot_wecom_out p WHERE p.org_user_id = o.org_user_id AND p.state IN ('pending', 'sending') AND p.seq < o.seq AND NOT (p.proactive AND p.held))
         ORDER BY o.seq LIMIT 20 FOR UPDATE OF o SKIP LOCKED`)).rows
       for (const row of rows) {
         if (row.proactive) {
           // Push hours and the proactive switch are read when sending, so a policy change applies to queued pushes too.
           const rules = await this.rules(c, row.org_user_id)
-          if (!this.enabled(rules) || rules.channels?.proactive_push === false) { await this.finish(c, row, 'dropped', 'proactive push turned off by policy'); return true }
+          if (!this.enabled(rules) || rules.channels?.proactive_push === false) { await this.finish(c, row, 'dropped', 'proactive push turned off by policy'); return 'done' }
           const open = inHours(rules.daily_bot?.proactive_push_hours, this.d.cfg.timezone)
           // Held pushes step aside (they do not block the user's later messages) and are looked at again later.
           if (!open) { await c.query('UPDATE bot_wecom_out SET held = true, not_before = clock_timestamp() + make_interval(secs => $2) WHERE seq = $1', [row.seq, this.w.heldRecheckS]); continue }
           if (row.held) await c.query('UPDATE bot_wecom_out SET held = false WHERE seq = $1', [row.seq])
         }
-        await this.deliver(c, row)
-        return true
+        // The outbound row is locked before the prompt, the order a departure's cleanup uses (leave.ts).
+        await c.query("UPDATE bot_wecom_out SET state = 'sending', claimed_at = clock_timestamp() WHERE seq = $1", [row.seq])
+        const opts = optionsOf(row.message)
+        const mode: 'card' | 'text' = opts.length && this.w.buttons ? 'card' : 'text'
+        if (opts.length) {
+          await c.query(`INSERT INTO bot_wecom_prompts(org_user_id, task_id, message_id, mode, options) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (org_user_id, message_id) DO UPDATE SET mode = EXCLUDED.mode`,
+          [row.org_user_id, taskIdOf(row.org_user_id, row.message.id), row.message.id, mode, JSON.stringify(opts)])
+        }
+        return { row, opts, mode }
       }
-      return false
+      return undefined
     })
   }
-  private async finish(c: pg.PoolClient, row: any, state: 'sent' | 'dropped', error?: string) {
-    await c.query('UPDATE bot_wecom_out SET state = $2, last_error = $3, sent_at = now() WHERE seq = $1', [row.seq, state, error ?? null])
-    if (state === 'dropped') this.log(`wecom: dropped ${row.message_id} for ${row.touser}: ${error}`)
-  }
-  private async deliver(c: pg.PoolClient, row: any) {
+  /** Sends one claimed message. Returns false when nothing was due. */
+  private async sendOne(): Promise<boolean> {
+    const claimed = await this.claim()
+    if (!claimed) return false
+    if (claimed === 'done') return true
+    const { row, opts } = claimed
     const m = row.message
-    const opts = optionsOf(m)
-    // The prompt (what a click or a number on this message means) is committed before the message goes out, on its own
-    // connection: WeCom can show the message, and the member can answer it, before the send call returns here.
-    const prompt = (mode: 'card' | 'text') => this.d.db.query(`INSERT INTO bot_wecom_prompts(org_user_id, task_id, message_id, mode, options) VALUES ($1, $2, $3, $4, $5)
-      ON CONFLICT (org_user_id, message_id) DO UPDATE SET mode = EXCLUDED.mode`, [row.org_user_id, taskIdOf(row.org_user_id, m.id), m.id, mode, JSON.stringify(opts)])
+    let mode = claimed.mode
     try {
-      let mode: 'card' | 'text' = opts.length && this.w.buttons ? 'card' : 'text'
       let res: any
       if (mode === 'card') {
-        await prompt('card')
         try { res = await this.api.send({ touser: row.touser, msgtype: 'template_card', template_card: renderCard(row.org_user_id, m, opts) }) }
         catch (e) {
           // Cards are not available to every app and client; anything but a transport or rate problem degrades to text.
@@ -320,31 +333,42 @@ export class WecomChannel {
           mode = 'text'
         }
       }
-      if (mode === 'text') {
-        if (opts.length) await prompt('text')
-        res = await this.api.send({ touser: row.touser, msgtype: 'text', text: { content: renderText(m, opts, opts.length > 0) } })
-      }
-      if (opts.length && res?.response_code) await this.d.db.query('UPDATE bot_wecom_prompts SET response_code = $3 WHERE org_user_id = $1 AND message_id = $2', [row.org_user_id, m.id, res.response_code])
-      await this.finish(c, row, 'sent')
+      if (mode === 'text') res = await this.api.send({ touser: row.touser, msgtype: 'text', text: { content: renderText(m, opts, opts.length > 0) } })
+      await tx(this.d.db, async c => {
+        await this.finish(c, row, 'sent')
+        // The card's response_code (needed to replace its buttons later), and the mode when the card degraded to text.
+        if (opts.length) await c.query('UPDATE bot_wecom_prompts SET mode = $3, response_code = COALESCE($4, response_code) WHERE org_user_id = $1 AND message_id = $2',
+          [row.org_user_id, m.id, mode, res?.response_code ?? null])
+      })
       this.failures = 0
     } catch (e) {
-      // The message did not go out: its prompt must not stand for a question the member never saw.
-      if (opts.length) await this.d.db.query('DELETE FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2 AND settled_at IS NULL', [row.org_user_id, m.id]).catch(() => {})
       const err = e as WecomApiError
-      if (err instanceof WecomApiError && PERMANENT.has(err.errcode)) return this.finish(c, row, 'dropped', err.message)
-      // Transient: back off this message and count towards the breaker.
-      const attempts = row.attempts + 1
-      if (attempts >= this.w.maxAttempts) await this.finish(c, row, 'dropped', `gave up after ${attempts} attempts: ${err.message}`)
-      // Counted from now, not from the start of this transaction (which a send that timed out leaves behind).
-      else await c.query("UPDATE bot_wecom_out SET attempts = $2, last_error = $3, not_before = clock_timestamp() + make_interval(secs => $4) WHERE seq = $1",
-        [row.seq, attempts, err.message, Math.min(this.w.retryMaxS, this.w.retryBaseS * 2 ** (attempts - 1))])
-      if (++this.failures >= this.w.breakerThreshold) {
+      await tx(this.d.db, async c => {
+        if (err instanceof WecomApiError && PERMANENT.has(err.errcode)) await this.finish(c, row, 'dropped', err.message)
+        else {
+          // Transient: back off this message and count towards the breaker. The delay is counted from now, not from
+          // the start of this transaction (a send that ran into its timeout left that far behind).
+          const attempts = row.attempts + 1
+          if (attempts >= this.w.maxAttempts) await this.finish(c, row, 'dropped', `gave up after ${attempts} attempts: ${err.message}`)
+          else await c.query("UPDATE bot_wecom_out SET state = 'pending', attempts = $2, last_error = $3, not_before = clock_timestamp() + make_interval(secs => $4) WHERE seq = $1",
+            [row.seq, attempts, err.message, Math.min(this.w.retryMaxS, this.w.retryBaseS * 2 ** (attempts - 1))])
+        }
+        // The message did not go out: its prompt must not stand for a question the member never saw.
+        if (opts.length) await c.query('DELETE FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2 AND settled_at IS NULL', [row.org_user_id, m.id])
+      })
+      if (!(err instanceof WecomApiError && PERMANENT.has(err.errcode)) && ++this.failures >= this.w.breakerThreshold) {
         this.openUntil = Date.now() + this.w.breakerOpenS * 1000
         this.failures = 0
         this.log(`wecom: ${this.w.breakerThreshold} sends failed in a row, pausing the adapter for ${this.w.breakerOpenS}s (${err.message})`)
       }
     }
+    return true
   }
+  private async finish(c: pg.PoolClient, row: any, state: 'sent' | 'dropped', error?: string) {
+    await c.query('UPDATE bot_wecom_out SET state = $2, last_error = $3, sent_at = now() WHERE seq = $1', [row.seq, state, error ?? null])
+    if (state === 'dropped') this.log(`wecom: dropped ${row.message_id} for ${row.touser}: ${error}`)
+  }
+
   get breakerOpen() { return Date.now() < this.openUntil }
 
   // ---------- inbound ----------
@@ -395,7 +419,7 @@ export class WecomChannel {
     if (type !== 'text') { await this.notice(from, 'type', msgId, '目前只能处理文字消息。'); return }
     // A number answering the latest numbered text settles it here. What this message answered is fixed by its MsgId
     // the first time it is seen, so a repeated callback settles the same prompt again (a no-op) and nothing else.
-    const n = /^\s*([1-9])\s*$/.exec(text)?.[1]
+    const n = /^\s*(\d{1,3})\s*$/.exec(text)?.[1]
     if (n) {
       const bound = async () => {
         const a = (await db.query('SELECT message_id, action_id FROM bot_wecom_answers WHERE org_user_id = $1 AND msg_id = $2', [from, msgId])).rows[0]
@@ -409,7 +433,7 @@ export class WecomChannel {
         const p = (await db.query(`SELECT p.* FROM bot_wecom_prompts p WHERE p.org_user_id = $1 AND p.mode = 'text' AND p.settled_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM bot_actions a WHERE a.org_user_id = p.org_user_id AND a.message_id = p.message_id)
           AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [from])).rows[0]
-        const opt = p?.options.find((o: Option) => o.n === Number(n))
+        const opt = Number(n) >= 1 ? p?.options.find((o: Option) => o.n === Number(n)) : undefined
         if (opt) {
           await db.query("DELETE FROM bot_wecom_answers WHERE created_at < now() - interval '7 days'")
           await db.query('INSERT INTO bot_wecom_answers(org_user_id, msg_id, message_id, action_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [from, msgId, p.message_id, opt.action_id])

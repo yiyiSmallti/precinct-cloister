@@ -52,6 +52,8 @@ export interface Config {
     inboundPerMin: number
     /** A push waiting for the push hours is looked at again after this long. */
     heldRecheckS: number
+    /** A message still on its way to WeCom after this long is taken to be the work of a sender that stopped, and queued again. */
+    sendTimeoutS: number
     /** Messages of one group chat above this many a minute are not passed to the org bot. */
     groupPerMin: number
     /** The app's name in group chats; a message with @<name> is marked as addressed to the org bot. */
@@ -98,6 +100,7 @@ export function loadConfig(env = process.env): Config {
       breakerThreshold: Number(env.WECOM_BREAKER_THRESHOLD ?? 5), breakerOpenS: Number(env.WECOM_BREAKER_OPEN_S ?? 30),
       inboundPerMin: Number(env.WECOM_INBOUND_PER_MIN ?? 30),
       heldRecheckS: Number(env.WECOM_HELD_RECHECK_S ?? 60),
+      sendTimeoutS: Number(env.WECOM_SEND_TIMEOUT_S ?? 120),
       groupPerMin: Number(env.WECOM_GROUP_PER_MIN ?? 60),
       botName: env.WECOM_BOT_NAME || undefined
     } : undefined
