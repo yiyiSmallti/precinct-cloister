@@ -81,6 +81,7 @@ jobs:
           path: e2e/report/
   c5:
     # C5 and C3. Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
+    # The variables the scenarios need are passed to sudo by name: the runner's sudo ignores -E.
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -104,25 +105,25 @@ jobs:
         working-directory: services/orchestrator
         run: go build ./... && go vet ./...
       - name: C5 credential isolation and sandbox lifecycle
-        run: sudo -E env "PATH=$PATH" node e2e/c5.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c5.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C3 cloud task full chain
         if: always()
-        run: sudo -E env "PATH=$PATH" node e2e/c3.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c3.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C4 cloud daily runner
         if: always()
-        run: sudo -E env "PATH=$PATH" node e2e/daily.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/daily.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C7 watchdog against real sandboxes
         if: always()
-        run: sudo -E env "PATH=$PATH" node e2e/c7.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c7.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
