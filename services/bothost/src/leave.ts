@@ -86,8 +86,9 @@ export class LeaveWorker {
         await c.query("UPDATE leave_jobs SET state = 'done', done_at = now(), last_error = NULL WHERE job_id = $1", [job.job_id])
       } catch (e) {
         this.log(`leave: ${job.org_user_id}: ${(e as Error).message}`)
-        // created_at moves so the retry backs off; the steps done so far are safe to repeat.
-        await c.query('UPDATE leave_jobs SET attempts = attempts + 1, last_error = $2, created_at = now() WHERE job_id = $1', [job.job_id, (e as Error).message])
+        // created_at moves so the retry backs off, counted from now (not from when this transaction began, which a
+        // step that timed out leaves far behind); the steps done so far are safe to repeat.
+        await c.query('UPDATE leave_jobs SET attempts = attempts + 1, last_error = $2, created_at = clock_timestamp() WHERE job_id = $1', [job.job_id, (e as Error).message])
       }
       await c.query('COMMIT')
       return true

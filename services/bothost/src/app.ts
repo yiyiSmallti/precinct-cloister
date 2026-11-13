@@ -91,9 +91,17 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       if (biz.scope !== 'task.launch') throw new HttpError(403, 'forbidden', `business token scope ${biz.scope} does not cover task.launch`)
       if (biz.org_id !== cfg.orgId || !ID_RE.test(biz.sub ?? '')) throw new HttpError(401, 'unauthorized', 'business token is for another organization')
       if (biz.sub === ORG_BOT) throw new HttpError(403, 'forbidden', 'the org bot only observes; it cannot launch tasks')
+      await stillMember(biz.sub)
       return { user: biz.sub }
     }
     return deviceAuth(req)
+  }
+  /**
+   * A business token outlives the sandbox it was issued to by up to an hour; it must not act for a member who has
+   * left meanwhile (devices are refused by their revoked state, tokens have no such state).
+   */
+  async function stillMember(user: string) {
+    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [user])).rowCount) throw new HttpError(403, 'forbidden', 'the member left the organization')
   }
   async function ownTask(req: FastifyRequest, a: Caller): Promise<TaskRow> {
     const taskId = params(req).id
@@ -160,6 +168,12 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     } catch (e) {
       if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo)
       throw e
+    }
+    // A departure that committed while the task was being created scanned for the member's tasks before this one
+    // existed; one that commits after this check finds it. Either way no task of a departed member keeps running.
+    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [a.user])).rowCount) {
+      await orch('POST', `/internal/v1/tasks/${taskId}/cancel`).catch(() => {})
+      throw new HttpError(403, 'forbidden', 'the member left the organization')
     }
     await audit(db, { origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: ws, reason: `revision ${b.revision}, tier ${b.tier}, data_class ${b.data_class}` })
     return reply.code(201).send(state)
@@ -229,6 +243,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     const c = bizKey ? bizClaims(bizKey, bearer) : null
     if (!c || c.org_id !== cfg.orgId || !ID_RE.test(c.sub ?? '')) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired business token')
     if (!c.scope?.startsWith(scopePrefix)) throw new HttpError(403, 'forbidden', `business token scope ${c.scope} does not cover ${scopePrefix}`)
+    await stillMember(c.sub)
     return { user: c.sub, scope: c.scope }
   }
   const bot = registerBot(app, {

@@ -97,6 +97,12 @@ try {
   step('every later call with either device\'s org_token is 401 revoked with wipe: true, on access, the bot host and sync',
     again.every(r => r.status === 401 && r.json?.error === 'revoked' && r.json.wipe === true && conforms('api#/$defs/error', r.json)), again.map(r => [r.status, r.json]))
   const resolveAfter = await call('POST', `${access}/v1/gateway/resolve`, { token: env.gatewaySecret, body: { token: gw.json.gateway_token } })
+  // A sandbox of zhangsan's may have been handed business tokens that are still within their hour.
+  const lateTask = await call('POST', `${api}/v1/tasks`, { token: env.bizToken('zhangsan', 'task.launch'), body: {
+    workspace_id: 'ws_org', revision: 1, lease_token: wl.json.lease_token, prompt: '退出之后再派一个任务', tier: 'standard', mandate_ref: { mandate_id: 'mdt_late', policy_version: 1, strength: 'explicit' }, data_class: 'internal' } })
+  const lateDelivery = await call('POST', `${api}/v1/deliveries`, { token: env.bizToken('zhangsan', 'inbox.post:wangwu'), body: { to_org_user_id: 'wangwu', text: '退出之后的投递' } })
+  step('business tokens issued to zhangsan\'s sandboxes before the departure no longer act for them: launching a task and posting to a colleague are 403',
+    lateTask.status === 403 && lateDelivery.status === 403 && Number((await db.query("SELECT count(*) AS n FROM tasks WHERE org_user_id = 'zhangsan' AND state IN ('pending', 'running')")).rows[0].n) === 0, [lateTask.json, lateDelivery.json])
   step('the gateway token issued for the org workspace no longer resolves (Gatehouse gets 401)', resolveAfter.status === 401, resolveAfter.json)
 
   // ---------- cloud data: stopped, exported, destroyed ----------

@@ -175,10 +175,12 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
    * Makes an instance the active one (architecture 4.6). The caller is a device of the user, or the user acting from
    * WeCom (no device): that way only the cloud instance can be chosen, and the lease is taken on the user's behalf.
    */
-  async function activate(a: Caller, instanceId: string, b: { force?: boolean }, via = 'client') {
+  async function activate(a: Caller, instanceId: string, b: { force?: boolean }, via = 'client', once?: (c: pg.PoolClient) => Promise<boolean>) {
     let leftCloud = false
     const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
+      // `once` runs under the user's lock and commits with the switch; false means this request was already carried out.
+      if (once && !(await once(c))) return undefined
       const all = await instances(c, a.user)
       const target = all.find(i => i.instance_id === instanceId)
       if (!target) throw new HttpError(404, 'not_found', 'instance not found')
@@ -343,7 +345,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   async function wecomAction(user: string, messageId: string, actionId: string, kind: string): Promise<{ ok: boolean; label: string }> {
     try {
       if (actionId === SWITCH_ACTION) {
-        await activate({ user }, cloudId(user), { force: true }, 'wecom')
+        // Settled once per notice, in the transaction that makes the switch: a callback WeCom repeats, or a click on
+        // an old card, must not take the bot away from a device the member chose afterwards.
+        await activate({ user }, cloudId(user), { force: true }, 'wecom', async c =>
+          !!(await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, messageId, actionId, kind])).rowCount)
         return { ok: true, label: '已切回云端' }
       }
       const action = await tx(db, c => settle(c, user, messageId, actionId, kind, 'wecom'))

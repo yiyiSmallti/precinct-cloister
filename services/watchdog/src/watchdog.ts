@@ -99,7 +99,9 @@ export class Watchdog {
           await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, updated_at = now() WHERE task_id = $1 AND run = $2', [a.task_id, a.run, at.state, at.snapshot_id ?? null])
         } catch (e) {
           this.log(`watchdog: task ${a.task_id}: ${(e as Error).message}`)
-          await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, attempts = attempts + 1, updated_at = now() WHERE task_id = $1 AND run = $2',
+          // clock_timestamp(): the backoff starts when the attempt failed. now() is when this transaction began, which a
+          // request that ran into its timeout leaves so far behind that the action would be due again at once.
+          await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, attempts = attempts + 1, updated_at = clock_timestamp() WHERE task_id = $1 AND run = $2',
             [a.task_id, a.run, at.state, at.snapshot_id ?? null])
         }
         await c.query('COMMIT')

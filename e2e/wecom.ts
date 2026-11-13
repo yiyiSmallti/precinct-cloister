@@ -248,6 +248,12 @@ try {
     inst.json?.find((i: any) => i.kind === 'cloud')?.state === 'active' && lease.json?.holder?.kind === 'cloud_bot' &&
     forced.some(r => /via wecom/.test(r.reason)) && wecom.cardUpdates.some(u => u.label === '已切回云端'), [inst.json, lease.json, forced])
   step('the message that was waiting for the laptop is delivered to the cloud engine', !!back, eng.triggers.map(t => t.text).slice(-3))
+  const again = await pub('POST', `/v1/bot/instances/${reg.json.instance_id}/activate`, L.token, {})
+  await wecom.click('zhangsan', offCard!.card.task_id, offCard!.card.button_list[0].key, offCard!.response_code)
+  await sleep(1000)
+  const instAfter = await pub('GET', '/v1/bot/instances', L.token)
+  step('zhangsan then chooses the laptop again; the old card\'s button (or WeCom repeating its callback) does not take the bot away a second time',
+    again.status === 200 && instAfter.json?.find((i: any) => i.kind === 'device')?.state === 'active' && (await audit('bot.force_switch')).length === forced.length, instAfter.json)
   eng.close()
 } catch (err) {
   step('scenario ran to completion', false, String((err as Error).stack ?? err))

@@ -281,7 +281,7 @@ export class WecomChannel {
           if (!this.enabled(rules) || rules.channels?.proactive_push === false) { await this.finish(c, row, 'dropped', 'proactive push turned off by policy'); return true }
           const open = inHours(rules.daily_bot?.proactive_push_hours, this.d.cfg.timezone)
           // Held pushes step aside (they do not block the user's later messages) and are looked at again later.
-          if (!open) { await c.query('UPDATE bot_wecom_out SET held = true, not_before = now() + make_interval(secs => $2) WHERE seq = $1', [row.seq, this.w.heldRecheckS]); continue }
+          if (!open) { await c.query('UPDATE bot_wecom_out SET held = true, not_before = clock_timestamp() + make_interval(secs => $2) WHERE seq = $1', [row.seq, this.w.heldRecheckS]); continue }
           if (row.held) await c.query('UPDATE bot_wecom_out SET held = false WHERE seq = $1', [row.seq])
         }
         await this.deliver(c, row)
@@ -322,7 +322,8 @@ export class WecomChannel {
       // Transient: back off this message and count towards the breaker.
       const attempts = row.attempts + 1
       if (attempts >= this.w.maxAttempts) await this.finish(c, row, 'dropped', `gave up after ${attempts} attempts: ${err.message}`)
-      else await c.query("UPDATE bot_wecom_out SET attempts = $2, last_error = $3, not_before = now() + make_interval(secs => $4) WHERE seq = $1",
+      // Counted from now, not from the start of this transaction (which a send that timed out leaves behind).
+      else await c.query("UPDATE bot_wecom_out SET attempts = $2, last_error = $3, not_before = clock_timestamp() + make_interval(secs => $4) WHERE seq = $1",
         [row.seq, attempts, err.message, Math.min(this.w.retryMaxS, this.w.retryBaseS * 2 ** (attempts - 1))])
       if (++this.failures >= this.w.breakerThreshold) {
         this.openUntil = Date.now() + this.w.breakerOpenS * 1000
