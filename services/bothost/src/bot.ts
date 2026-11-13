@@ -66,6 +66,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
 
   /** All bot state changes of one user run under this lock, so turns stay serial across replicas. */
   const lockUser = (c: pg.PoolClient, user: string) => c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [BOT_LOCK, user])
+  /** The same lock, for a caller that would rather move on than wait (the schedule tick). */
+  const tryLockUser = async (c: pg.PoolClient, user: string) => !!(await c.query('SELECT pg_try_advisory_xact_lock($1, hashtext($2)) AS ok', [BOT_LOCK, user])).rows[0].ok
   async function online(q: Queryable, deviceId: string) {
     const r = await q.query('SELECT seen_at > now() - make_interval(secs => $2) AS on FROM device_presence WHERE device_id = $1', [deviceId, d.cfg.presenceWindowS])
     return !!r.rows[0]?.on
@@ -419,5 +421,5 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return { accepted: n }
   })
 
-  return { route, fanOut, lockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
+  return { route, fanOut, lockUser, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
 }
