@@ -25,9 +25,9 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_BOTHOST_URL=http://b
 
 ## 行为
 
-- 打转（`repeat`）：任务当前这次运行里，最近 N 条事件都是 progress 且是同一个工具调用（事件的 `tool.name` 与 `tool.args_hash`）；runner 没报 `tool` 时比较 `summary`。
+- 打转（`repeat`）：任务当前这次运行里，最近 N 条事件都是 progress 且是同一个工具调用（事件的 `tool.name` 与 `tool.args_hash` 都相同）；runner 没报 `tool`，或只报了工具名没给 `args_hash` 时，比较 `summary`。
 - 停滞（`stall`）：这么久没有任何事件，而且不是在等人（最后一条不是 waiting、approval_request、question、blocked）。
-- 处理：先在 `watchdog_actions` 占位（按任务和运行次数唯一，所以每次运行只处理一次，多副本也一样），再依次：调 orchestrator 暂停任务（生成快照，租约还给派发的设备）；写审计 `watchdog.pause`（origin `watchdog`，带 task_id、任务主人、规则和看到的情况）；调 bothost 的 `POST /internal/v1/bot/watchdog`，由它给任务主人的 Router 路由一条 `watchdog` Trigger 并直接通知本人。哪一步失败就留到下一轮接着做；任务在暂停前已经自己结束的记为 `skipped`。恢复后的任务是新的一次运行，再打转会再处理。
+- 处理：先在 `watchdog_actions` 占位（按任务和运行次数唯一，所以每次运行只处理一次，多副本也一样），再依次：调 orchestrator 暂停任务（生成快照，租约还给派发的设备）；写审计 `watchdog.pause`（origin `watchdog`，带 task_id、任务主人、规则和看到的情况）；调 bothost 的 `POST /internal/v1/bot/watchdog`，由它给任务主人的 Router 路由一条 `watchdog` Trigger 并直接通知本人。暂停请求带 `expected_run`：任务已经不在那次运行里（用户暂停又恢复过）就不暂停，记为 `skipped`；任务在暂停前自己结束的也是 `skipped`。哪一步失败就从做到的那一步接着做；暂停生效但应答丢了时，重试看到任务在同一次运行里已暂停，照常记审计并通知。恢复后的任务是新的一次运行，再打转会再处理。
 - 健康：结果存 `watchdog_health`（每个目标一行，`watchdog` 一行是心跳），控制台经 access 的 `GET /v1/admin/health` 读。目标由 up 变 down 或反过来时写审计 `watchdog.health_down` / `watchdog.health_up`。
 
 ## 还没做

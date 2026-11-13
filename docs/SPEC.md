@@ -67,7 +67,9 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（总 bot）：总 bot 在每用户的表里占一个伪用户 `org:bot`（冒号保证不会和企微 userid 撞），只有云端实例。企微群消息经准入（发送者须是已加入的成员；单个群每分钟超过 `WECOM_GROUP_PER_MIN` 条的丢弃）后成为它的 `wecom-group` Trigger，没有回复通道。它的引擎握手得到 `acceptMode: observe`、空的 `trustedSources`、能力只有 `decisions`；引擎用 `decision.recorded` 上报每条 Decision，存 `org_bot_decisions`，其中"would accept"的另记审计，控制台用 `GET /v1/admin/org-bot/decisions` 查看。宿主不让它做任何事：`channel.send` 一律丢弃，日程与本机任务不支持，用它的 business token 派云端任务或投递给成员都是 403。握手里的 `acceptMode` 与 `decisions` 能力、`decision.recorded` 方法是对 daily-tools 宿主接口 v1 的增补，Dovetail 的引擎还没有实现，C6 验收里用的是引擎替身。
 
-实现说明（退出组织，PRD F7）：access 在一个事务里把成员标为已退出、撤销其全部设备并各发 `wipe`、停用工作区密钥、删 gateway_token，并按当时的策略 `memory.on_leave` 留下一条 `leave_jobs`。bothost 的 leave worker 执行：停掉该成员的引擎连接、daily 回合进程和未结束的云端任务；策略为 `export_then_destroy` 时先把 bot 记录（Trigger、Outbox、落账、日程、本机任务、bot 工作区变更流）和编排器上的 bot 工作区打包存进 `leave_exports` 供管理员取走；然后删除 bothost 里该成员的全部 bot 记录、sync 里的 bot 工作区变更流与租约、编排器上的 bot 工作区目录。组织工作区留在云端（归组织）。管理员移除成员走同一条路。退出后重新加入从零开始，工作区密钥用新版本。
+实现说明（退出组织，PRD F7）：access 在一个事务里把成员标为已退出、撤销其全部设备并各发 `wipe`、停用工作区密钥、删 gateway_token，并按当时的策略 `memory.on_leave` 留下一条 `leave_jobs`。bothost 的 leave worker 执行：停掉该成员的引擎连接、daily 回合进程和未结束的云端任务；策略为 `export_then_destroy` 时先把 bot 记录（Trigger、Outbox、落账、日程、本机任务、bot 工作区变更流）和编排器上的 bot 工作区打包存进 `leave_exports`；然后删除 bothost 里该成员的全部 bot 记录、设备事件日志里发给他各设备的消息与回合副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与租约、编排器上的 bot 工作区目录。组织工作区留在云端（归组织）。管理员移除成员走同一条路。退出后重新加入从零开始，工作区密钥用新版本；加入与退出用成员行锁串行，上一次的清理没做完时加入返回 409。
+
+导出是成员自己的记忆：随这次退出被撤销的设备用它最后一个 refresh_token 取回（`POST /v1/access/export`）；更早单独被撤销的设备（丢失、被盗）取不到。管理员能看到导出存在与大小、能删除，但只有策略 `memory.admin_access` 为 `read` 时才能读内容，被拒的读取也记审计。导出目前没有自动过期，要管理员删除。
 
 ### 3.4 云沙盒编排（Go）
 
@@ -93,8 +95,8 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（`services/watchdog`）：独立进程，只读 orchestrator 的 `tasks` / `task_events`，不读引擎的 SQLite。
 
-- 已做的规则：打转（当前这次运行里最近 `WATCHDOG_REPEAT_N` 条事件都是同一个工具调用的 progress；runner 没报 `tool` 时比较 `summary`）；停滞（`WATCHDOG_STALL_S` 内没有任何事件，且不是在等人：最后一条不是 waiting / approval_request / question / blocked）。
-- 动作：每个任务的每次运行只处理一次（`watchdog_actions` 先占位，多副本和后续轮询都看得到）。暂停任务（快照、租约还给设备）→ 写审计 `watchdog.pause` → 调 bothost 的内部端点，bothost 给该成员的 Router 路由一条 `watchdog` Trigger，并直接给本人发一条带任务链接的通知（客户端和企微），不依赖模型回合。某一步失败留着下次接着做，已经暂停的不会再暂停一遍。
+- 已做的规则：打转（当前这次运行里最近 `WATCHDOG_REPEAT_N` 条事件都是同一个工具调用的 progress，即 `tool.name` 与 `tool.args_hash` 都相同；runner 没报 `tool` 或没给 `args_hash` 时比较 `summary`）；停滞（`WATCHDOG_STALL_S` 内没有任何事件，且不是在等人：最后一条不是 waiting / approval_request / question / blocked）。
+- 动作：每个任务的每次运行只处理一次（`watchdog_actions` 先占位，多副本和后续轮询都看得到）。暂停任务（快照、租约还给设备）→ 写审计 `watchdog.pause` → 调 bothost 的内部端点，bothost 给该成员的 Router 路由一条 `watchdog` Trigger，并直接给本人发一条带任务链接的通知（客户端和企微），不依赖模型回合。暂停请求带 `expected_run`，编排器在同一把任务锁里核对，所以针对上一次运行的结论不会停掉恢复后的新一次运行。某一步失败就从做到的那一步接着做（审计记录的 id 按任务和运行固定，重复写只有一条）；暂停已经生效但应答丢了时，重试会看到任务在同一次运行里已暂停，照常记审计并通知。
 - 健康：按 `WATCHDOG_HEALTH_MS` 探测 bothost、orchestrator，以及配置了地址的 access、sync、Gatehouse；连续 `WATCHDOG_HEALTH_FAILS` 次失败记为 down。结果存 `watchdog_health`，控制台用 `GET /v1/admin/health` 读；状态变化写审计 `watchdog.health_down` / `watchdog.health_up`。
 - 没做："Ticket 超过 N 分钟无 report"和"回合数超阈值无进展"要读 bot 工作区的 SQLite 副本，bot 工作区从云端回合进程到 sync 的复制还没做；"沙盒 CPU 长期打满无事件"需要编排器报 cgroup 用量，目前用"长时间没有事件"代替。
 

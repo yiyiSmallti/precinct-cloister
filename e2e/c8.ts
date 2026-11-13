@@ -59,6 +59,9 @@ try {
   step('access, sync and bothost up; the orchestrator is a stand-in', true)
   const A1 = await env.enroll('zhangsan', '张三的笔记本')
   const A2 = await env.enroll('zhangsan', '张三的台式机')
+  // A third device that was lost and revoked by the administrator on its own, before zhangsan leaves.
+  const A3 = await env.enroll('zhangsan', '张三丢了的平板')
+  await admin('POST', `/v1/admin/devices/${A3.device}/revoke`)
   const B = await env.enroll('lisi', '李四的笔记本')
   const C = await env.enroll('wangwu', '王五的笔记本')
   const s1 = openStream(access, A1.token), s2 = openStream(access, A2.token), sB = openStream(access, B.token), sC = openStream(access, C.token)
@@ -75,8 +78,9 @@ try {
   const engC = await seedBot('wangwu', C, 'dr_c')
   const before = { zhangsan: await botRows('zhangsan'), wangwu: await botRows('wangwu') }
   const resolveBefore = await call('POST', `${access}/v1/gateway/resolve`, { token: env.gatewaySecret, body: { token: gw.json.gateway_token } })
+  const copies = Number((await db.query(`SELECT count(*) AS n FROM device_events e JOIN devices d USING (device_id) WHERE d.org_user_id = 'zhangsan' AND e.event->>'type' = 'outbox.message'`)).rows[0].n)
   step('zhangsan has two devices, a bot conversation with a reminder, a synced bot workspace, an org workspace with a gateway token, a running cloud task; wangwu has a bot too',
-    before.zhangsan >= 6 && before.wangwu >= 6 && wl.status === 200 && gw.status === 200 && resolveBefore.status === 200, { before, gw: gw.status, resolve: resolveBefore.status })
+    before.zhangsan >= 6 && before.wangwu >= 6 && copies >= 2 && wl.status === 200 && gw.status === 200 && resolveBefore.status === 200, { before, copies, gw: gw.status, resolve: resolveBefore.status })
 
   // ---------- zhangsan leaves from the laptop ----------
   const leave = await call('POST', `${access}/v1/access/leave`, { token: A1.token })
@@ -101,14 +105,29 @@ try {
     !!done && orch.dailyStopped.some(x => x.user === 'zhangsan' && !x.purge) && orch.cancelled.includes(task) &&
     (await engA.request('channel.send', { message: { id: 'out_late', channel: { source: 'client', thread: 'main', address: {} }, kind: 'reply', text: '迟到的回复', at: new Date().toISOString() } }, 2000)).timeout === true,
     { stopped: orch.dailyStopped, cancelled: orch.cancelled })
-  const exp = await admin('GET', '/v1/admin/users/zhangsan/export')
-  artifacts.export = exp.json
-  const e = exp.json?.export
-  step('policy says export_then_destroy: the administrator can fetch the export with the conversation, the reminder and the bot workspace changes',
-    exp.status === 200 && e?.org_user_id === 'zhangsan' && e.bot.triggers.some((t: any) => t.text.includes('花生过敏')) && e.bot.outbox.some((m: any) => m.text === '记住了：你对花生过敏。') &&
-    e.bot.schedules.some((s: any) => s.id === 'sch_zhangsan') && e.bot_workspace_changes.some((c: any) => c.pk === 'mem_zhangsan') && exp.json.has_workspace === true, exp.json)
-  const tgz = await admin('GET', '/v1/admin/users/zhangsan/export/workspace')
+  const mine = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: A2.refresh } })
+  artifacts.export = mine.json
+  const e = mine.json?.export
+  step('policy says export_then_destroy: zhangsan fetches the export from a device the departure revoked (with its refresh token): the conversation, the reminder and the bot workspace changes',
+    mine.status === 200 && e?.org_user_id === 'zhangsan' && e.bot.triggers.some((t: any) => t.text.includes('花生过敏')) && e.bot.outbox.some((m: any) => m.text === '记住了：你对花生过敏。') &&
+    e.bot.schedules.some((s: any) => s.id === 'sch_zhangsan') && e.bot_workspace_changes.some((c: any) => c.pk === 'mem_zhangsan') && mine.json.has_workspace === true, mine.json)
+  const tgz = await call('POST', `${access}/v1/access/export/workspace`, { body: { refresh_token: A1.refresh } })
   step('the bot workspace kept by the orchestrator is part of the export, byte for byte', tgz.status === 200 && tgz.bytes.equals(orch.workspaces.get('zhangsan')!), tgz.status)
+  const lostDev = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: A3.refresh } })
+  const other = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: C.refresh } })
+  const bogus = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: 'rt_not_a_token' } })
+  step('nobody else can: the tablet revoked on its own before the departure gets 404, a current member\'s device gets 404, an unknown token 401',
+    lostDev.status === 404 && other.status === 404 && bogus.status === 401, [lostDev.status, other.status, bogus.status])
+  const meta = await admin('GET', '/v1/admin/users/zhangsan/export')
+  const adminRecords = await admin('GET', '/v1/admin/users/zhangsan/export/records')
+  const adminWs = await admin('GET', '/v1/admin/users/zhangsan/export/workspace')
+  const deniedReads = (await audit('memory.read')).filter(r => r.resource === 'user:zhangsan')
+  step('the administrator sees that the export exists and how big it is, but may not read it while policy memory.admin_access is none: both downloads are 403 and audited as denied',
+    meta.status === 200 && meta.json.counts.triggers >= 1 && meta.json.has_workspace === true && meta.json.export === undefined && adminRecords.status === 403 && adminWs.status === 403 &&
+    deniedReads.length === 2 && deniedReads.every(r => r.result === 'denied' && conforms('audit-record', r)), [meta.json, adminRecords.json, deniedReads])
+  const evRows = (await db.query(`SELECT e.event->>'type' AS type, count(*)::int AS n FROM device_events e JOIN devices d USING (device_id) WHERE d.org_user_id = 'zhangsan' GROUP BY 1`)).rows
+  step('the copies of the bot\'s messages and turns in the device event log are gone too; only the revocation and wipe events of zhangsan\'s devices remain',
+    evRows.length > 0 && evRows.every(r => r.type === 'wipe' || r.type === 'device.state') && evRows.find(r => r.type === 'wipe')?.n === 3, evRows)
   const left = await botRows('zhangsan')
   step('then everything is destroyed: no bot record of zhangsan is left in the bot host or in sync, and the orchestrator was told to purge the bot workspace',
     left === 0 && orch.dailyStopped.some(x => x.user === 'zhangsan' && x.purge), { left, stopped: orch.dailyStopped })
@@ -121,8 +140,9 @@ try {
   const keys = (await db.query("SELECT key_version, retired_at FROM workspace_keys WHERE org_user_id = 'zhangsan'")).rows
   step('the organization workspace stays (it is the organization\'s); zhangsan\'s workspace key is retired, so no device gets it again', orgWs === 1 && keys.length === 1 && !!keys[0].retired_at, { orgWs, keys })
   const trail = [...await audit('org.leave'), ...await audit('memory.export'), ...await audit('memory.destroy')].filter(r => r.resource.includes('zhangsan'))
-  step('audited: org.leave by zhangsan (with the policy version and what happens to the data), memory.export, memory.destroy (bot host and sync)',
+  step('audited: org.leave by zhangsan (with the policy version and what happens to the data), memory.export (made by the bot host, fetched by zhangsan), memory.destroy (bot host and sync)',
     trail.some(r => r.action === 'org.leave' && r.actor === 'zhangsan' && /export_then_destroy/.test(r.reason) && r.policy_version >= 1) && trail.some(r => r.action === 'memory.export' && r.on_behalf_of === 'zhangsan') &&
+    trail.filter(r => r.action === 'memory.export' && r.actor === 'zhangsan').length === 2 &&
     trail.filter(r => r.action === 'memory.destroy').map(r => r.origin).sort().join() === 'bothost,sync' && trail.every(r => conforms('audit-record', r)), trail)
 
   // ---------- others are untouched ----------
@@ -150,10 +170,33 @@ try {
   engB.close()
 
   // ---------- the export is handed over and deleted ----------
+  const layer2 = (await admin('GET', '/v1/admin/policy/layers')).json.find((l: any) => l.level === 'edition')
+  await admin('PUT', `/v1/admin/policy/layers/edition/${layer2.target}`, { rules: { ...layer2.rules, memory: { ...layer2.rules.memory, admin_access: 'read' } } })
+  const readNow = await admin('GET', '/v1/admin/users/zhangsan/export/records')
+  step('once policy sets memory.admin_access to read, the administrator can read the export (audited as memory.read, ok)',
+    readNow.status === 200 && readNow.json.bot.triggers.some((t: any) => t.text.includes('花生过敏')) && (await audit('memory.read')).some(r => r.resource === 'user:zhangsan' && r.result === 'ok'), readNow.status)
   const del = await admin('DELETE', '/v1/admin/users/zhangsan/export')
   const gone = await admin('GET', '/v1/admin/users/zhangsan/export')
-  step('the administrator deletes zhangsan\'s export once it is handed over (audited as read and as destroyed)',
-    del.status === 204 && gone.status === 404 && (await audit('memory.read')).some(r => r.resource === 'user:zhangsan') && (await audit('memory.destroy')).some(r => r.reason === 'leave export deleted'), [del.status, gone.status])
+  const goneMine = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: A2.refresh } })
+  step('the administrator deletes the export when it is no longer needed (audited as destroyed); after that nobody can fetch it',
+    del.status === 204 && gone.status === 404 && goneMine.status === 404 && (await audit('memory.destroy')).some(r => r.reason === 'leave export deleted'), [del.status, gone.status, goneMine.status])
+
+  // ---------- joining while a departure is still committing ----------
+  // A departure of lisi that holds the member's row and has written its cleanup job, but has not committed yet.
+  const dep = new pg.Client({ connectionString: env.databaseUrl })
+  await dep.connect()
+  await dep.query('BEGIN')
+  await dep.query("SELECT 1 FROM users WHERE org_user_id = 'lisi' FOR UPDATE")
+  await dep.query("INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ('leave_inflight', 'lisi', 'destroy', 'admin')")
+  const code = await env.wecomCode('lisi')
+  const joining = call('POST', `${access}/v1/access/join`, { body: { code, device: { name: '李四的新电脑', platform: 'windows' } } })
+  await sleep(800)
+  await dep.query('COMMIT'); await dep.end()
+  const joined = await joining
+  const lisiNow = (await db.query("SELECT left_at IS NOT NULL AS left, (SELECT count(*)::int FROM devices WHERE org_user_id = 'lisi' AND state IN ('pending', 'approved')) AS devices FROM users WHERE org_user_id = 'lisi'")).rows[0]
+  step('a join that overlaps a departure waits for it and is then refused (409) while the cleanup is pending: no device is registered and the member stays out',
+    joined.status === 409 && joined.json?.error === 'conflict' && lisiNow.left === true && lisiNow.devices === 0, [joined.status, joined.json, lisiNow])
+  await until(async () => (await db.query("SELECT state FROM leave_jobs WHERE job_id = 'leave_inflight'")).rows[0]?.state === 'done', 30000)
 
   // ---------- joining again starts from nothing ----------
   const R = await env.enroll('zhangsan', '张三的新电脑')

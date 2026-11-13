@@ -106,6 +106,7 @@ async function main() {
   // C7: a task going in circles (the same tool call over and over), one that works normally, and one that goes quiet.
   if (task.prompt.includes('spin')) for (;;) { emit({ type: 'progress', summary: 'read notes.md', tool: { name: 'read_file', args_hash: 'h_notes' } }); await sleep(300) }
   if (task.prompt.includes('busy')) for (let i = 1; i <= 8; i++) { emit({ type: 'progress', summary: `step ${i}`, tool: { name: 'read_file', args_hash: `h_${i}` } }); await sleep(100) }
+  if (task.prompt.includes('nohash')) { for (let i = 1; i <= 6; i++) { emit({ type: 'progress', summary: `read file ${i}`, tool: { name: 'read_file' } }); await sleep(100) } await sleep(2000) }
   if (task.prompt.includes('quiet')) { emit({ type: 'progress', summary: 'thinking' }); await sleep(3600e3) }
   say('assistant', 'work in progress')
   if (task.prompt.includes('wait') || task.prompt.includes('approve')) {

@@ -487,11 +487,17 @@ func (m *Manager) runningRun(t *store.Task) (*run, error) {
 }
 
 // Pause stops the sandbox and writes a snapshot (SPEC Pause → snapshot_id); the lease goes back to the device.
-func (m *Manager) Pause(ctx context.Context, taskID string) (*spec.Snapshot, error) {
+//
+// expectedRun, when not 0, fences the pause to that run of the task: a caller that decided on what an earlier run
+// did (the watchdog) must not stop the run that followed a resume.
+func (m *Manager) Pause(ctx context.Context, taskID string, expectedRun int) (*spec.Snapshot, error) {
 	defer m.lock(taskID)()
 	t, err := m.task(ctx, taskID)
 	if err != nil {
 		return nil, err
+	}
+	if expectedRun != 0 && t.Run != expectedRun {
+		return nil, &Error{409, "run_changed", fmt.Sprintf("task %s is in run %d, not %d", t.TaskID, t.Run, expectedRun)}
 	}
 	r, err := m.runningRun(t)
 	if err != nil {

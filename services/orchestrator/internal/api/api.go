@@ -106,7 +106,17 @@ func (a *API) Handler() http.Handler {
 		writeJSON(w, 200, evs)
 	}))
 	mux.HandleFunc("POST /internal/v1/tasks/{id}/pause", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		sn, err := a.M.Pause(r.Context(), r.PathValue("id"))
+		// Optional body {"expected_run": n}: pause only if the task is still in that run (the watchdog sends it).
+		var body struct {
+			ExpectedRun int `json:"expected_run"`
+		}
+		if r.ContentLength != 0 {
+			if err := decode(r, &body); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		sn, err := a.M.Pause(r.Context(), r.PathValue("id"), body.ExpectedRun)
 		if err != nil {
 			writeErr(w, err)
 			return

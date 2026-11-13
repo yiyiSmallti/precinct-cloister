@@ -150,6 +150,24 @@ try {
   await wecom.say('zhangsan', '2')
   const plain2 = await eng.waitTrigger(t => t.text === '2')
   step('with no numbered question open, a bare number is an ordinary message for the engine', !!plain2, eng.triggers.map(t => t.text))
+  await eng.send({ id: 'out_num_old', channel: wecomCh('zhangsan'), kind: 'reply', text: '把上周的报销单提交给财务吗？', actions: [{ id: 'submit', kind: 'confirm', label: '提交' }, { id: 'hold', kind: 'reject', label: '先不提交' }] })
+  await waitSent('zhangsan', s => !!s.text?.includes('报销单'))
+  await sleep(50)
+  await eng.send({ id: 'out_num_new', channel: wecomCh('zhangsan'), kind: 'reply', text: '明天的例会改到下午三点，可以吗？', actions: [{ id: 'ok', kind: 'confirm', label: '可以' }, { id: 'no', kind: 'reject', label: '不行' }] })
+  await waitSent('zhangsan', s => !!s.text?.includes('例会'))
+  const n1 = eng.triggers.length
+  await wecom.say('zhangsan', '1', { msgId: '7300000000000000301' })
+  await waitSent('zhangsan', s => s.text === '已选择：可以')
+  await wecom.say('zhangsan', '1', { msgId: '7300000000000000301' })
+  await wecom.say('zhangsan', '1', { msgId: '7300000000000000301' })
+  await sleep(1000)
+  const settledNum = (await db.query("SELECT message_id, action_id FROM bot_actions WHERE org_user_id = 'zhangsan' AND message_id IN ('out_num_old', 'out_num_new')")).rows
+  step('with two numbered questions open, 1 answers the newer one; WeCom repeating that callback (same MsgId) does not answer the older one, and does not reach the engine',
+    settledNum.length === 1 && settledNum[0].message_id === 'out_num_new' && settledNum[0].action_id === 'ok' && eng.triggers.length === n1 &&
+    sentTo('zhangsan').filter(s => s.text === '已选择：可以').length === 1 && !sentTo('zhangsan').some(s => s.text === '已选择：提交'), settledNum)
+  await wecom.say('zhangsan', '2', { msgId: '7300000000000000302' })
+  const older = await waitSent('zhangsan', s => s.text === '已选择：先不提交')
+  step('a new message with a number then answers the question that is still open', !!older && (await audit('bot.action_reject')).some(r => r.resource === 'message:out_num_old/hold'), older)
   wecom.setCards(true)
 
   // ---------- a reminder asked for on WeCom ----------

@@ -43,15 +43,16 @@ try {
 
   // ---------- starting tasks ----------
   /** Starts a cloud task of zhangsan whose runner behaves as `kind` says. */
-  const launch = async (kind: 'spin' | 'busy' | 'quiet' | 'wait'): Promise<string> => {
+  const launch = async (kind: 'spin' | 'busy' | 'quiet' | 'wait' | 'nohash' | 'spin_refused' | 'spin_lost'): Promise<string> => {
     const ws = `ws_c7_${kind}`
     if (!real) {
       const f = env.fakeOrch!
       const task = await f.addTask('zhangsan', ws, `tkt_${kind}`)
       await f.emit(task, { type: 'progress', summary: 'runner up' })
       void (async () => {
-        if (kind === 'spin') while ((await stateOf(task)) === 'running') { await f.emit(task, { type: 'progress', summary: 'read notes.md', tool: { name: 'read_file', args_hash: 'h_notes' } }); await sleep(300) }
+        if (kind.startsWith('spin')) while ((await stateOf(task)) === 'running') { await f.emit(task, { type: 'progress', summary: 'read notes.md', tool: { name: 'read_file', args_hash: 'h_notes' } }); await sleep(300) }
         if (kind === 'busy') { for (let i = 1; i <= 8; i++) { await f.emit(task, { type: 'progress', summary: `step ${i}`, tool: { name: 'read_file', args_hash: `h_${i}` } }); await sleep(100) } await f.finish(task) }
+        if (kind === 'nohash') { for (let i = 1; i <= 6; i++) { await f.emit(task, { type: 'progress', summary: `read file ${i}`, tool: { name: 'read_file' } }); await sleep(100) } await sleep(2000); await f.finish(task) }
         if (kind === 'quiet') await f.emit(task, { type: 'progress', summary: 'thinking' })
         if (kind === 'wait') await f.emit(task, { type: 'waiting', summary: 'waiting for input' })
       })().catch(e => console.error(`runner ${kind}: ${e}`))
@@ -75,8 +76,9 @@ try {
 
   const busy = await launch('busy')
   const wait = await launch('wait')
+  const nohash = await launch('nohash')
   const spin = await launch('spin')
-  step('three cloud tasks of zhangsan are running: one working normally, one waiting for input, one calling the same tool with the same arguments again and again', !!busy && !!wait && !!spin)
+  step('four cloud tasks of zhangsan are running: one working normally, one waiting for input, one whose runner names the tool but gives no digest of the arguments, one calling the same tool with the same arguments again and again', !!busy && !!wait && !!nohash && !!spin)
 
   // ---------- spinning task ----------
   const paused = await until(async () => (await stateOf(spin)) === 'paused', 60000)
@@ -118,6 +120,9 @@ try {
   const evBusy = await eventsOf(busy); artifacts.events.busy = evBusy; artifacts.events.wait = await eventsOf(wait)
   step('the task that made eight different tool calls ran to its end and was never paused',
     (await stateOf(busy)) === 'finished' && !evBusy.some(e => e.type === 'paused') && evBusy.filter(e => e.tool).length === 8, evBusy.map(e => [e.type, e.summary]))
+  const evNo = await eventsOf(nohash); artifacts.events.nohash = evNo
+  step('six calls of one tool reported without args_hash, each with its own summary, are not taken for the same call: that task ran to its end too',
+    (await until(async () => (await stateOf(nohash)) === 'finished', 10000)) === true && !evNo.some(e => e.type === 'paused') && evNo.filter(e => e.tool && !e.tool.args_hash).length === 6, evNo.map(e => [e.type, e.summary]))
   step(`the task waiting for input is still running long after ${STALL_S}s: waiting for a person is not a stall`,
     (await stateOf(wait)) === 'running' && Date.now() - new Date(artifacts.events.wait.at(-1).ts).getTime() > STALL_S * 1000, artifacts.events.wait.map(e => [e.type, e.ts]))
   const all = await audits(); artifacts.audit = all
@@ -125,6 +130,35 @@ try {
     all.filter(r => r.task_id === spin).length === 1 && all.filter(r => r.task_id === quiet).length === 1 && all.length === 2 &&
     fromWatchdog(spin).length === 1 && fromWatchdog(quiet).length === 1 && notices(spin).length === 1 && notices(quiet).length === 1,
     { audit: all.length, triggers: [fromWatchdog(spin).length, fromWatchdog(quiet).length], notices: [notices(spin).length, notices(quiet).length] })
+
+  // ---------- the pause is tied to the run, and a pause that was made is not lost ----------
+  if (!real) {
+    const f = env.fakeOrch!
+    step('the watchdog names the run it wants paused (expected_run 1)', f.pauses.filter(p => p.task === spin || p.task === quiet).every(p => p.expected_run === 1 && p.status === 200), f.pauses)
+    // The orchestrator refuses the first pause; before the watchdog retries, the owner pauses and resumes the task.
+    f.faults.refusePauses = 1
+    const sr = await launch('spin_refused')
+    const refused = await until(() => f.pauses.find(p => p.task === sr && p.status === 503), 20000)
+    const own = await env.svc('POST', `/internal/v1/tasks/${sr}/pause`)
+    await sleep(600) // the stand-in runner of run 1 notices the pause and stops
+    await f.resume(sr)
+    await f.emit(sr, { type: 'waiting', summary: 'waiting for input in the resumed run' })
+    const retried = await until(() => f.pauses.find(p => p.task === sr && p.expected_run === 1 && p.status === 409), 20000)
+    await sleep(1500)
+    step('a finding about run 1 does not stop run 2: the owner paused and resumed before the watchdog\'s retry, which is refused for the run (409) and dropped — no pause, audit record, Trigger or notice',
+      !!refused && own.status === 200 && !!retried && (await stateOf(sr)) === 'running' && !(await audits()).some(r => r.task_id === sr) && fromWatchdog(sr).length === 0 && notices(sr).length === 0,
+      { pauses: f.pauses.filter(p => p.task === sr), state: await stateOf(sr) })
+    // The orchestrator makes the pause but its answer is lost; the retry finds the task paused in that run.
+    f.faults.loseAnswers = 1
+    const sl = await launch('spin_lost')
+    const lost = await until(() => f.pauses.find(p => p.task === sl && p.status === 0), 20000)
+    const told = await eng.waitTrigger(t => t.meta?.cloisterSource === 'watchdog' && t.meta.task_id === sl, 30000)
+    const al = (await until(async () => { const a = (await audits()).filter(r => r.task_id === sl); return a.length ? a : undefined })) ?? []
+    await sleep(1500)
+    step('a pause whose answer was lost is still followed through: the retry sees the task paused in that run, and the audit record, the Trigger and the notice are made once',
+      !!lost && (await stateOf(sl)) === 'paused' && !!told && !!told.meta.snapshot_id && al.length === 1 && (await audits()).filter(r => r.task_id === sl).length === 1 &&
+      fromWatchdog(sl).length === 1 && notices(sl).length === 1, { pauses: f.pauses.filter(p => p.task === sl), audit: al })
+  }
 
   // ---------- health ----------
   const syncProc = env.procs.find(p => p.name === 'sync')!

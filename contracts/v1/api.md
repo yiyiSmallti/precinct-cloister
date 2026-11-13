@@ -18,7 +18,9 @@
 | GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
 | POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant` |
 | POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
-| POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁（见"控制台"的导出端点） |
+| POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁 |
+| POST | `/v1/access/export` | none | `api#/$defs/refresh_request` | 已退出的成员取回自己的导出：`{ org_user_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）。凭据是**随这次退出被撤销的设备**手里最后一个（未用过的）refresh_token；别的设备、还在组织里的成员、没有导出，一律 404；令牌不认识或已用过 401 |
+| POST | `/v1/access/export/workspace` | none | `api#/$defs/refresh_request` | 同上，返回编排器上 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar；导出里没有则 404 |
 | GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
 | GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
@@ -124,9 +126,10 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 | GET | `/v1/admin/health` | admin | — | watchdog 最近一次探测：`{ target, ok, detail?, checked_at, changed_at }` 数组；`watchdog` 一行是它自己的心跳。没有 watchdog 在跑时为空数组 |
 | GET | `/v1/admin/org-bot/decisions?would_accept=true\|false\|all&limit=` | admin | — | 总 bot 的决策，默认只列"would accept"：`{ decision_id, trigger_id, kind, would_accept, reason?, at, source, chat_id, actor, text, addressed? }` 数组，按时间倒序 |
 | POST | `/v1/admin/users/{org_user_id}/remove` | admin | — | `{ job_id, mode, devices }`；管理员移除成员，效果同成员自己 `leave`，审计为 `org.remove`。已退出 409，查无此人 404 |
-| GET | `/v1/admin/users/{org_user_id}/export` | admin | — | 退出时按策略做的导出：`{ org_user_id, job_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）；没有导出 404。读取记审计 `memory.read` |
-| GET | `/v1/admin/users/{org_user_id}/export/workspace` | admin | — | 编排器上的 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar；没有 404 |
-| DELETE | `/v1/admin/users/{org_user_id}/export` | admin | — | 204；交接完删除导出，审计 `memory.destroy` |
+| GET | `/v1/admin/users/{org_user_id}/export` | admin | — | 退出时按策略做的导出是否存在、多大：`{ org_user_id, job_id, created_at, has_workspace, counts }`，不含内容；没有导出 404 |
+| GET | `/v1/admin/users/{org_user_id}/export/records` | admin | — | 导出的内容（同成员取回的 `export`）。只有策略 `memory.admin_access` 为 `read` 时可读，否则 403 `forbidden`；读取与被拒都记审计 `memory.read` |
+| GET | `/v1/admin/users/{org_user_id}/export/workspace` | admin | — | bot 工作区的 gzip tar，权限同上；导出里没有则 404 |
+| DELETE | `/v1/admin/users/{org_user_id}/export` | admin | — | 204；不再需要时删除导出，审计 `memory.destroy` |
 | GET | `/v1/admin/policy/layers` | admin | — | `policy#/$defs/layer` 数组 |
 | PUT | `/v1/admin/policy/layers/{level}/{target}` | admin | `{ "rules": policy#/$defs/rules }` | `{ "policy_version": n }`；推 `policy.updated`。三级合并上线前只接受 `edition` |
 

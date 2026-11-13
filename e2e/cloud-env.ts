@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { startFakeOrch } from './fake-orch.ts'
+import { freePorts } from './ports.ts'
 import { startFakeWecom, type FakeMember } from './fake-wecom.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -103,7 +104,9 @@ export interface CloudEnv {
   /** Requests the sandbox gateway forwarded to the fake upstream. */
   seen: { path: string; task?: string; auth?: boolean }[]
   procs: { name: string; p: ChildProcess; exited: Promise<unknown>; log: string }[]
-  enroll(userid: string, name: string): Promise<{ device: string; token: string }>
+  enroll(userid: string, name: string): Promise<{ device: string; token: string; refresh: string }>
+  /** A single-use WeCom login code for the member, as the client gets it from the authorize round trip. */
+  wecomCode(userid: string): Promise<string>
   svc(method: string, path: string, body?: unknown): ReturnType<typeof call>
   waitEvent(taskId: string, type: string, ms?: number): Promise<{ e: any; all: any[] }>
   /** A business token signed like the orchestrator signs them (e.g. inbox.post:<user> for deliveries). */
@@ -142,7 +145,7 @@ export async function startCloud(name: string, opts: {
   const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
   const orgKey = generateKeyPairSync('ed25519')
   const bizKey = generateKeyPairSync('ed25519')
-  const port = 20000 + Math.floor(Math.random() * 20000)
+  const port = await freePorts(5)
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
   const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
@@ -264,19 +267,23 @@ export async function startCloud(name: string, opts: {
   }
 
   const svc = (method: string, path: string, body?: unknown) => call(method, orch + path, { token: serviceToken, body })
+  const wecomCode = async (userid: string) => {
+    wecom.setLogin(userid)
+    const a1 = await call('GET', `${access}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)
+    const a2 = await call('GET', a1.headers.get('location')!)
+    const a3 = await call('GET', a2.headers.get('location')!)
+    return new URL(a3.headers.get('location')!).searchParams.get('code')!
+  }
   return {
     wecom, databaseUrl: dbUrl.toString(), fakeOrch,
     access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, gatewaySecret, gatewayUrl, secretsRoot, namespace, seen, procs, svc, stop,
+    wecomCode,
     async enroll(userid, dname) {
-      wecom.setLogin(userid)
-      const a1 = await call('GET', `${access}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)
-      const a2 = await call('GET', a1.headers.get('location')!)
-      const a3 = await call('GET', a2.headers.get('location')!)
-      const code = new URL(a3.headers.get('location')!).searchParams.get('code')
+      const code = await wecomCode(userid)
       const j = await call('POST', `${access}/v1/access/join`, { body: { code, device: { name: dname, platform: 'windows' } } })
       await call('POST', `${access}/v1/admin/devices/${j.json.device_id}/approve`, { token: adminToken })
       const g = await call('POST', `${access}/v1/access/refresh`, { body: { refresh_token: j.json.refresh_token } })
-      return { device: j.json.device_id as string, token: g.json.org_token as string }
+      return { device: j.json.device_id as string, token: g.json.org_token as string, refresh: g.json.refresh_token as string }
     },
     bizToken(sub, scope, ttlS = 600) {
       const now = Math.floor(Date.now() / 1000)

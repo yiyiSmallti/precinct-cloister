@@ -40,7 +40,7 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | POST | `/internal/v1/tasks` | `{spec: TaskSpec, return_to: device_id}`；调用前租约须已转给任务（holder kind `task`） |
 | GET | `/internal/v1/tasks/{id}` | `task_state` |
 | GET | `/internal/v1/tasks/{id}/events?after=<seq>` | 事件，按 seq 升序 |
-| POST | `/internal/v1/tasks/{id}/pause` | 停沙盒、回写、记快照、交还租约 |
+| POST | `/internal/v1/tasks/{id}/pause` | 停沙盒、回写、记快照、交还租约。可带 `{expected_run: n}`：任务已不在第 n 次运行则 409 `run_changed`（watchdog 用） |
 | POST | `/internal/v1/tasks/{id}/resume` | `{snapshot_id, lease_token}`，从快照起新沙盒，同一 session |
 | POST | `/internal/v1/tasks/{id}/cancel` | 停沙盒，不回写，交还租约 |
 | POST | `/internal/v1/tasks/{id}/input` | 一行 JSON 写到沙盒 stdin |

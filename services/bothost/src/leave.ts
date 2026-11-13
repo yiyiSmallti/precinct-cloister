@@ -3,8 +3,8 @@
 // Access revokes the devices and leaves a job (leave_jobs). This worker carries it out, in this order, each step safe
 // to repeat: stop what still runs for the member (their engine connection, daily runner and cloud tasks); when policy
 // says export_then_destroy, write the export (leave_exports: the bot records as JSON, the bot workspace as a tar);
-// then destroy: the member's rows in the bot host's tables, the bot workspace change stream in sync, and the bot
-// workspace on the orchestrator. Organization workspaces stay: they belong to the organization, and the member's
+// then destroy: the member's rows in the bot host's tables, the copies of their bot's messages in the device event
+// log, the bot workspace change stream in sync, and the bot workspace on the orchestrator. Organization workspaces stay: they belong to the organization, and the member's
 // devices can no longer read their copies because the workspace key is not issued any more.
 import pg from 'pg'
 import { audit } from '@precinct/cloister-access/audit'
@@ -15,7 +15,7 @@ import type { DailyHost } from './daily.ts'
 
 /** Tables of the bot host that hold a member's bot state, all keyed by org_user_id. */
 const BOT_TABLES = ['bot_local_task_updates', 'bot_local_tasks', 'bot_schedule_fired', 'bot_schedules', 'bot_daily_runners', 'bot_actions', 'bot_outbox', 'bot_turns',
-  'bot_triggers', 'bot_cloud_leases', 'bot_instances', 'bot_wecom_prompts', 'bot_wecom_out']
+  'bot_triggers', 'bot_cloud_leases', 'bot_instances', 'bot_wecom_answers', 'bot_wecom_prompts', 'bot_wecom_out']
 
 export interface LeaveDeps {
   cfg: Config; db: Db; bot: BotApi; daily: DailyHost
@@ -151,6 +151,11 @@ export class LeaveWorker {
       await this.d.bot.lockUser(q, user)
       let n = 0
       for (const t of BOT_TABLES) n += (await q.query(`DELETE FROM ${t} WHERE org_user_id = $1`, [user])).rowCount ?? 0
+      // The device event log holds copies of what went to the member's devices (outbox messages, turns with their
+      // triggers, task events, lease tokens). All of it goes; only the revocation and the wipe stay, for a device that
+      // has not been online since to still be told.
+      n += (await q.query(`DELETE FROM device_events WHERE device_id IN (SELECT device_id FROM devices WHERE org_user_id = $1)
+        AND COALESCE(event->>'type', '') NOT IN ('wipe', 'device.state')`, [user])).rowCount ?? 0
       if (n) await audit(q, { origin: 'bothost', actor: 'bothost', action: 'memory.destroy', resource: `user:${user}`, on_behalf_of: user, reason: `on leave (${job.mode}): ${n} bot record(s) removed` })
     })
     await this.d.syncAs(user, 'DELETE', '/v1/sync/bot')

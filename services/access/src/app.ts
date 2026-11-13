@@ -141,12 +141,15 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const deviceId = id('dev')
     // Registration and its first grant commit together, so a failed grant leaves no stranded device behind.
     const out = await tx(db, async c => {
+      await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
+        ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
+      // The member's row lock is the one a departure holds: from here on a departure has either committed (its job is
+      // visible below) or has not begun (it will find this device and revoke it).
+      await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
       // Someone who just left: their cloud data must be gone before they start over, or the cleanup would take the new data.
       if ((await c.query("SELECT 1 FROM leave_jobs WHERE org_user_id = $1 AND state = 'pending'", [member.userid])).rowCount)
         throw new HttpError(409, 'conflict', 'your earlier membership is still being cleared; try again in a minute')
-      await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
-        ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, left_at = NULL, updated_at = now()`, [member.userid, member.name, member.department])
-      await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
+      await c.query('UPDATE users SET left_at = NULL WHERE org_user_id = $1 AND left_at IS NOT NULL', [member.userid])
       if (typeof maxDevices === 'number') {
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
         if (n >= maxDevices) return null
@@ -193,14 +196,14 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const snap = await snapshot(c, cfg.orgId, { org_user_id: user, department: u.department })
     const mode = snap.rules?.memory?.on_leave === 'destroy' ? 'destroy' : 'export_then_destroy'
     await c.query('UPDATE users SET left_at = now(), updated_at = now() WHERE org_user_id = $1', [user])
-    const devs = (await c.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE org_user_id = $1 AND state IN ('pending', 'approved') RETURNING device_id", [user, by])).rows
+    const jobId = id('leave')
+    const devs = (await c.query("UPDATE devices SET state = 'revoked', decided_by = $2, leave_job = $3 WHERE org_user_id = $1 AND state IN ('pending', 'approved') RETURNING device_id", [user, by, jobId])).rows
     for (const d of devs.map(r => r.device_id as string).sort()) {
       await events.publish(d, { type: 'device.state', device_state: 'revoked' }, c)
       await events.publish(d, { type: 'wipe' }, c)
     }
     await c.query('UPDATE workspace_keys SET retired_at = now() WHERE org_user_id = $1 AND retired_at IS NULL', [user])
     await c.query('DELETE FROM gateway_tokens WHERE org_user_id = $1', [user])
-    const jobId = id('leave')
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
     await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
     await c.query("SELECT pg_notify('cloister_leave', $1)", [user])
@@ -338,23 +341,51 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     return tx(db, c => depart(c, (req.params as { id: string }).id, admin, 'org.remove', 'console'))
   })
   // The export made before a departed member's cloud data was destroyed (policy memory.on_leave: export_then_destroy).
+  // It is the member's memory: an administrator always sees that it exists and how big it is, and may delete it, but
+  // reads its content only when policy memory.admin_access is `read`; a refused read is audited as denied.
+  const exportRow = async (user: string, cols: string) => {
+    const r = (await db.query(`SELECT ${cols} FROM leave_exports WHERE org_user_id = $1`, [user])).rows[0]
+    if (!r) throw new HttpError(404, 'not_found', 'no export for this member')
+    return r
+  }
+  async function adminMayRead(user: string, admin: string, what: string) {
+    const dept = (await db.query('SELECT department FROM users WHERE org_user_id = $1', [user])).rows[0]?.department ?? ''
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: user, department: dept })
+    const mode = snap.rules?.memory?.admin_access ?? 'none'
+    const rec = { origin: 'console', actor: admin, action: 'memory.read', resource: `user:${user}`, on_behalf_of: user, policy_version: snap.policy_version }
+    if (mode !== 'read') {
+      await audit(db, { ...rec, result: 'denied', reason: `${what}: policy memory.admin_access is ${mode}` })
+      throw new HttpError(403, 'forbidden', `policy does not let administrators read members' memory (memory.admin_access: ${mode})`)
+    }
+    await audit(db, { ...rec, reason: what })
+  }
   app.get('/v1/admin/users/:id/export', async req => {
+    adminAuth(req)
+    const user = (req.params as { id: string }).id
+    const r = await exportRow(user, `job_id, created_at, workspace IS NOT NULL AS has_workspace, octet_length(workspace) AS workspace_bytes,
+      jsonb_array_length(export->'bot'->'triggers') AS triggers, jsonb_array_length(export->'bot'->'outbox') AS messages,
+      jsonb_array_length(export->'bot'->'schedules') AS schedules, jsonb_array_length(export->'bot_workspace_changes') AS workspace_changes`)
+    return {
+      org_user_id: user, job_id: r.job_id, created_at: new Date(r.created_at).toISOString(), has_workspace: r.has_workspace,
+      counts: { triggers: r.triggers, messages: r.messages, schedules: r.schedules, workspace_changes: r.workspace_changes, ...(r.has_workspace ? { workspace_bytes: r.workspace_bytes } : {}) }
+    }
+  })
+  app.get('/v1/admin/users/:id/export/records', async req => {
     const admin = adminAuth(req)
     const user = (req.params as { id: string }).id
-    const r = (await db.query('SELECT job_id, export, workspace IS NOT NULL AS has_workspace, created_at FROM leave_exports WHERE org_user_id = $1', [user])).rows[0]
-    if (!r) throw new HttpError(404, 'not_found', 'no export for this member')
-    await audit(db, { origin: 'console', actor: admin, action: 'memory.read', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export' })
-    return { org_user_id: user, job_id: r.job_id, created_at: new Date(r.created_at).toISOString(), has_workspace: r.has_workspace, export: r.export }
+    const r = await exportRow(user, 'export')
+    await adminMayRead(user, admin, 'leave export')
+    return r.export
   })
   app.get('/v1/admin/users/:id/export/workspace', async (req, reply) => {
     const admin = adminAuth(req)
     const user = (req.params as { id: string }).id
-    const r = (await db.query('SELECT workspace FROM leave_exports WHERE org_user_id = $1', [user])).rows[0]
-    if (!r?.workspace) throw new HttpError(404, 'not_found', 'no bot workspace in the export of this member')
-    await audit(db, { origin: 'console', actor: admin, action: 'memory.read', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export, bot workspace' })
+    const r = await exportRow(user, 'workspace')
+    if (!r.workspace) throw new HttpError(404, 'not_found', 'no bot workspace in the export of this member')
+    await adminMayRead(user, admin, 'leave export, bot workspace')
     return reply.type('application/gzip').send(r.workspace)
   })
-  // Handed over (or not wanted): the export is deleted.
+  // No longer needed (the member has it, or does not want it): the export is deleted.
   app.delete('/v1/admin/users/:id/export', async (req, reply) => {
     const admin = adminAuth(req)
     const user = (req.params as { id: string }).id
@@ -362,6 +393,30 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'no export for this member')
     await audit(db, { origin: 'console', actor: admin, action: 'memory.destroy', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export deleted' })
     return reply.code(204).send()
+  })
+
+  // The departed member fetches their own export from one of the devices the departure revoked, which proves itself
+  // with its last refresh token (unused: a revoked device cannot refresh). Their org_token no longer works anywhere.
+  async function ownExport(req: FastifyRequest, cols: string) {
+    const b = body(req, 'api#/$defs/refresh_request')
+    const t = (await db.query(`SELECT rt.used_at, d.device_id, d.org_user_id, d.state, d.leave_job FROM refresh_tokens rt JOIN devices d USING (device_id) WHERE rt.token_hash = $1`, [sha256(b.refresh_token)])).rows[0]
+    if (!t || t.used_at) throw new HttpError(401, 'unauthorized', 'unknown or used refresh_token')
+    const r = t.state === 'revoked' && t.leave_job
+      ? (await db.query(`SELECT ${cols} FROM leave_exports WHERE org_user_id = $1 AND job_id = $2`, [t.org_user_id, t.leave_job])).rows[0] : undefined
+    // The same answer whether the device was revoked on its own, the member is still in, or nothing was exported.
+    if (!r) throw new HttpError(404, 'not_found', 'no export for this device')
+    return { r, user: t.org_user_id as string, device: t.device_id as string }
+  }
+  app.post('/v1/access/export', async req => {
+    const { r, user, device } = await ownExport(req, 'export, created_at, workspace IS NOT NULL AS has_workspace')
+    await audit(db, { origin: 'access', actor: user, action: 'memory.export', resource: `user:${user}`, reason: `leave export fetched from device ${device}` })
+    return { org_user_id: user, created_at: new Date(r.created_at).toISOString(), has_workspace: r.has_workspace, export: r.export }
+  })
+  app.post('/v1/access/export/workspace', async (req, reply) => {
+    const { r, user, device } = await ownExport(req, 'workspace')
+    if (!r.workspace) throw new HttpError(404, 'not_found', 'the export has no bot workspace')
+    await audit(db, { origin: 'access', actor: user, action: 'memory.export', resource: `user:${user}`, reason: `leave export (bot workspace) fetched from device ${device}` })
+    return reply.type('application/gzip').send(r.workspace)
   })
 
   // The watchdog's latest probe of each service, and its own heartbeat (the row `watchdog`). Empty until one runs.

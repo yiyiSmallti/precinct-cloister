@@ -2,14 +2,16 @@
 //
 // Tasks: every tick it looks at the events of each running cloud task since its current run started.
 //   repeat — the last repeatN events are progress with the same tool call (event.tool name + args_hash), or, when the
-//            runner reports no tool, the same summary: the task is going in circles.
+//            runner reports no tool or no digest of its arguments, the same summary: the task is going in circles.
 //   stall  — nothing for stallS while the task is not waiting for a person (waiting, approval_request, question, blocked).
-// A finding is claimed once per task run (watchdog_actions; replicas and later ticks see the claim), then the task is
+// A finding is claimed once per task run (watchdog_actions; replicas and later ticks see the claim), then that run is
 // paused through the orchestrator (snapshot, lease back to the device), audited, and the owner's bot host is told:
-// it routes a `watchdog` Trigger to the owner's Router and sends the owner a notice. Each step is retried until done.
+// it routes a `watchdog` Trigger to the owner's Router and sends the owner a notice. Each step is retried until done,
+// from where the action got to.
 //
 // Health: probes the configured services, keeps the latest result per target in watchdog_health (the console's health
 // panel) and audits a target going down or coming back.
+import { createHash } from 'node:crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import type { Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
@@ -22,9 +24,11 @@ export interface Finding { rule: 'repeat' | 'stall'; detail: string }
 /** What the events of a run say, newest first (already cut at the run's started / resumed event). */
 export function judge(events: any[], repeatN: number, stallS: number, runStartedAt: number, now = Date.now()): Finding | undefined {
   const head = events.slice(0, repeatN)
-  const key = (e: any) => e.tool?.name ? `tool ${e.tool.name}#${e.tool.args_hash ?? ''}` : `summary ${e.summary}`
+  // The same call needs the same arguments: without a digest of them a tool name alone says nothing (five reads of
+  // five files), so then the summaries are compared.
+  const key = (e: any) => e.tool?.name && e.tool.args_hash ? `tool ${e.tool.name}#${e.tool.args_hash}` : `summary ${e.tool?.name ?? ''} ${e.summary}`
   if (head.length === repeatN && head.every(e => e.type === 'progress' && key(e) === key(head[0]))) {
-    const t = head[0].tool?.name
+    const t = head[0].tool?.args_hash ? head[0].tool.name : undefined
     return { rule: 'repeat', detail: t ? `连续 ${repeatN} 次用同样的参数调用工具 ${t}` : `连续 ${repeatN} 次报告同样的进展：${String(head[0].summary).slice(0, 80)}` }
   }
   const last = events[0]
@@ -87,43 +91,55 @@ export class Watchdog {
         const a = (await c.query(`SELECT * FROM watchdog_actions WHERE state IN ('claimed', 'paused') AND updated_at <= now() - make_interval(secs => LEAST(attempts, 6) * 5)
           ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`)).rows[0]
         if (!a) { await c.query('COMMIT'); break }
+        // `at` is how far the action got; a failure keeps that, so a pause that was made is never forgotten or repeated.
+        let at = a
         try {
-          const next = a.state === 'claimed' ? await this.pause(a) : a
-          if (next.state === 'paused') await this.tell(next)
-          await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, updated_at = now() WHERE task_id = $1 AND run = $2',
-            [a.task_id, a.run, next.state === 'paused' ? 'done' : next.state, next.snapshot_id ?? null])
+          if (at.state === 'claimed') at = await this.pause(at)
+          if (at.state === 'paused') { await this.auditPause(at); await this.tell(at); at = { ...at, state: 'done' } }
+          await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, updated_at = now() WHERE task_id = $1 AND run = $2', [a.task_id, a.run, at.state, at.snapshot_id ?? null])
         } catch (e) {
           this.log(`watchdog: task ${a.task_id}: ${(e as Error).message}`)
-          // Keep what was reached (a pause that succeeded is not repeated) and try the rest later.
           await c.query('UPDATE watchdog_actions SET state = $3, snapshot_id = $4, attempts = attempts + 1, updated_at = now() WHERE task_id = $1 AND run = $2',
-            [a.task_id, a.run, (e as any).reached?.state ?? a.state, (e as any).reached?.snapshot_id ?? a.snapshot_id])
+            [a.task_id, a.run, at.state, at.snapshot_id ?? null])
         }
         await c.query('COMMIT')
       } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e } finally { c.release() }
     }
   }
-  /** Pauses the task. A run that is no longer running (it ended, or someone paused it) is skipped. */
+  /**
+   * Pauses the run the finding is about (the orchestrator checks the run with the pause, so a run that followed a
+   * resume is never stopped for what the earlier one did). Refused: if the task is paused in that same run, the pause
+   * was made — by an earlier attempt whose answer was lost, or by someone else at that moment — and the owner is
+   * still told; if the run ended or moved on, the action is skipped.
+   */
   private async pause(a: any) {
-    const r = await this.call(this.cfg.orchestratorUrl, 'POST', `/internal/v1/tasks/${encodeURIComponent(a.task_id)}/pause`)
-    if (r.status === 404 || r.status === 409) return { ...a, state: 'skipped' }
+    const r = await this.call(this.cfg.orchestratorUrl, 'POST', `/internal/v1/tasks/${encodeURIComponent(a.task_id)}/pause`, { expected_run: a.run })
+    if (r.status === 404 || r.status === 409) {
+      const t = (await this.db.query('SELECT state, run, snapshot_id FROM tasks WHERE task_id = $1', [a.task_id])).rows[0]
+      if (t?.state === 'paused' && t.run === a.run) return { ...a, state: 'paused', snapshot_id: t.snapshot_id ?? undefined }
+      return { ...a, state: 'skipped' }
+    }
     if (r.status >= 400) throw new Error(`pause: ${r.status} ${r.json?.message ?? ''}`)
-    const snapshotId = r.json?.snapshot_id as string | undefined
-    const t = (await this.db.query("SELECT workspace_id, spec->>'ticket_id' AS ticket_id FROM tasks WHERE task_id = $1", [a.task_id])).rows[0]
+    this.log(`watchdog: paused ${a.task_id} (run ${a.run}) of ${a.org_user_id}: ${a.rule}: ${a.detail}`)
+    return { ...a, state: 'paused', snapshot_id: r.json?.snapshot_id as string | undefined }
+  }
+  /** The audit record of a pause; its id is fixed by task and run, so repeating the step writes it once. */
+  private async auditPause(a: any) {
+    const t = (await this.db.query('SELECT workspace_id FROM tasks WHERE task_id = $1', [a.task_id])).rows[0]
     await audit(this.db, {
+      id: `aud_watchdog_${createHash('sha256').update(`${a.task_id}|${a.run}`).digest('hex').slice(0, 32)}`,
       origin: 'watchdog', actor: 'watchdog', action: 'watchdog.pause', resource: `task:${a.task_id}`, on_behalf_of: a.org_user_id, task_id: a.task_id,
       workspace_id: t?.workspace_id, reason: `${a.rule}: ${a.detail}`
     })
-    this.log(`watchdog: paused ${a.task_id} (run ${a.run}) of ${a.org_user_id}: ${a.rule}: ${a.detail}`)
-    return { ...a, state: 'paused', snapshot_id: snapshotId, ticket_id: t?.ticket_id }
   }
-  /** Tells the owner's bot host: a Trigger for the Router and a notice for the person. */
+  /** Tells the owner's bot host: a Trigger for the Router and a notice for the person (idempotent there by task and run). */
   private async tell(a: any) {
-    const ticket = a.ticket_id ?? (await this.db.query("SELECT spec->>'ticket_id' AS ticket_id FROM tasks WHERE task_id = $1", [a.task_id])).rows[0]?.ticket_id
+    const ticket = (await this.db.query("SELECT spec->>'ticket_id' AS ticket_id FROM tasks WHERE task_id = $1", [a.task_id])).rows[0]?.ticket_id
     const r = await this.call(this.cfg.bothostUrl, 'POST', '/internal/v1/bot/watchdog', {
       org_user_id: a.org_user_id, task_id: a.task_id, run: a.run, rule: a.rule, detail: a.detail,
       ...(ticket ? { ticket_id: ticket } : {}), ...(a.snapshot_id ? { snapshot_id: a.snapshot_id } : {})
-    }).catch(e => { throw Object.assign(new Error(`tell bot host: ${(e as Error).message}`), { reached: a }) })
-    if (r.status >= 400) throw Object.assign(new Error(`tell bot host: ${r.status} ${r.json?.message ?? ''}`), { reached: a })
+    })
+    if (r.status >= 400) throw new Error(`tell bot host: ${r.status} ${r.json?.message ?? ''}`)
   }
 
   // ---------- health ----------

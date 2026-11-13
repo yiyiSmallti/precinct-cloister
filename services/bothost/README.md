@@ -90,7 +90,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 - 单聊：已加入组织的成员发的文字消息成为 `wecom` Trigger，主线程是他在客户端的 `main`，回复通道是企微；同一个 `MsgId` 只算一次。没加入组织、策略关了企微对话（`channels.enabled` 不含 `wecom` 或 `daily_bot.wecom_conversation: false`）、不是文字，各回一句固定的话，不唤醒引擎。每人每分钟超过上限的消息丢弃，提示一次。
 - 发送：`channel.source` 是 `wecom` 的消息发到企微；`client` 通道上目的为 attention 的消息也推到企微，result 只在本人没有设备在线时推。推送看策略 `channels.proactive_push` 和 `daily_bot.proactive_push_hours`（发送时判断，时段外的先等，不挡后面的回复）。消息在入 Outbox 的事务里进 `bot_wecom_out`，按成员顺序发；失败退避重试，企微不认识收件人就丢弃，连续失败到阈值后暂停一会儿。
-- 按钮：confirm / reject / later 发成按钮卡片，点了由宿主落账（审计里注明 via wecom）、把卡片换成所选项，本人各设备收到 `outbox.settled`；卡片发不出去时改发编号文本，回数字落账。已经落过账的再点，卡片显示"这条已经处理过了"。
+- 按钮：confirm / reject / later 发成按钮卡片，点了由宿主落账（审计里注明 via wecom）、把卡片换成所选项，本人各设备收到 `outbox.settled`；卡片发不出去时改发编号文本，回数字落账（这条回复答的是哪条消息按 `MsgId` 记下，企微重发同一个回调不会落到别的消息上）。已经落过账的再点，卡片显示"这条已经处理过了"。
 - 切回云端：主力设备离线的提示在企微上带"切回云端"按钮，点了强制把 bot 切回云端实例，排队的消息随即交给云端。
 
 ## 总 bot
@@ -100,7 +100,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 ## watchdog 通知与退出组织
 
 - `POST /internal/v1/bot/watchdog`（服务令牌）：watchdog 暂停了某成员的云端任务后调用。给该成员路由一条 `watchdog` Trigger（`meta` 里有 task_id、ticket_id、rule、detail、snapshot_id、`notified: true`），并直接发一条带 `alcove://task/<id>` 链接的通知；按任务和运行次数幂等。
-- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、sync 里的 bot 工作区变更流（`DELETE /v1/sync/bot`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
+- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、设备事件日志里发给他各设备的副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流（`DELETE /v1/sync/bot`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
 
 ## 测试
 

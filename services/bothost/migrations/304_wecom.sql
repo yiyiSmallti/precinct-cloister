@@ -35,3 +35,14 @@ CREATE TABLE bot_wecom_prompts (
   PRIMARY KEY (org_user_id, message_id)
 );
 CREATE INDEX bot_wecom_prompts_task ON bot_wecom_prompts(org_user_id, task_id);
+
+-- Which prompt and option a number sent on WeCom answered, by the inbound MsgId: WeCom repeats a callback it got no
+-- answer to in time, and the repeat must mean the same answer, never the next open prompt.
+CREATE TABLE bot_wecom_answers (
+  org_user_id text NOT NULL,
+  msg_id      text NOT NULL,
+  message_id  text NOT NULL,
+  action_id   text NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_user_id, msg_id)
+);

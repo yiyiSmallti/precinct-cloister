@@ -379,13 +379,29 @@ export class WecomChannel {
     const rules = await this.rules(db, from)
     if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
     if (type !== 'text') { await this.notice(from, 'type', msgId, '目前只能处理文字消息。'); return }
-    // A number answering the latest numbered text settles it here.
+    // A number answering the latest numbered text settles it here. What this message answered is fixed by its MsgId
+    // the first time it is seen, so a repeated callback settles the same prompt again (a no-op) and nothing else.
     const n = /^\s*([1-9])\s*$/.exec(text)?.[1]
     if (n) {
-      const p = (await db.query(`SELECT p.* FROM bot_wecom_prompts p WHERE p.org_user_id = $1 AND p.mode = 'text' AND p.settled_at IS NULL
-        AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [from])).rows[0]
-      const opt = p?.options.find((o: Option) => o.n === Number(n))
-      if (opt) { await this.settle(from, p, opt); return }
+      const bound = async () => {
+        const a = (await db.query('SELECT message_id, action_id FROM bot_wecom_answers WHERE org_user_id = $1 AND msg_id = $2', [from, msgId])).rows[0]
+        if (!a) return undefined
+        const p = (await db.query('SELECT * FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2', [from, a.message_id])).rows[0]
+        return { p, opt: p?.options.find((o: Option) => o.action_id === a.action_id) as Option | undefined }
+      }
+      let ans = await bound()
+      if (!ans) {
+        const p = (await db.query(`SELECT p.* FROM bot_wecom_prompts p WHERE p.org_user_id = $1 AND p.mode = 'text' AND p.settled_at IS NULL
+          AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [from])).rows[0]
+        const opt = p?.options.find((o: Option) => o.n === Number(n))
+        if (opt) {
+          await db.query("DELETE FROM bot_wecom_answers WHERE created_at < now() - interval '7 days'")
+          await db.query('INSERT INTO bot_wecom_answers(org_user_id, msg_id, message_id, action_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [from, msgId, p.message_id, opt.action_id])
+          // Two deliveries of the same message at once: both follow the one that was recorded.
+          ans = await bound()
+        }
+      }
+      if (ans) { if (ans.p && ans.opt) await this.settle(from, ans.p, ans.opt); return }
     }
     // Flood guard (also the loop guard for a bot talking to the bot): above the limit, messages are dropped with one notice a minute.
     const recent = Number((await db.query(`SELECT count(*) AS n FROM bot_triggers WHERE org_user_id = $1 AND trigger->>'source' = 'wecom'

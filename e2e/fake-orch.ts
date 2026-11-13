@@ -5,14 +5,17 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { connect, migrate } from '@precinct/cloister-access/db'
+import { connect, migrate, tx, type Queryable } from '@precinct/cloister-access/db'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
 export async function startFakeOrch(databaseUrl: string, port: number, serviceToken: string) {
   const db = connect(databaseUrl)
   await migrate(db, join(here, '../services/orchestrator/migrations'))
-  const pauses: string[] = []
+  /** Faults for the next pause requests: refuse them (503) before doing anything, or make the pause and drop the answer. */
+  const faults = { refusePauses: 0, loseAnswers: 0 }
+  /** Pause requests received: the task, the run the caller expected (0: any) and the answer (0: the answer was lost). */
+  const pauses: { task: string; expected_run: number; status: number }[] = []
   /** Users the bot host asked a daily runner for (the stand-in starts none). */
   const dailyAsked: string[] = []
   /** Daily runners the bot host stopped; purge is the request to delete the bot workspace too. */
@@ -21,12 +24,12 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   /** Bot workspaces "on the orchestrator's disk" (gzipped tar bytes), for the export on leave. */
   const workspaces = new Map<string, Buffer>()
   const now = () => new Date().toISOString()
-  async function append(taskId: string, e: Record<string, unknown>) {
-    const t = (await db.query("SELECT spec->>'ticket_id' AS ticket_id FROM tasks WHERE task_id = $1", [taskId])).rows[0]
-    const r = await db.query('UPDATE tasks SET last_event_seq = last_event_seq + 1, updated_at = now() WHERE task_id = $1 RETURNING last_event_seq', [taskId])
-    const ev = { task_id: taskId, ...(t?.ticket_id ? { ticket_id: t.ticket_id } : {}), seq: r.rows[0].last_event_seq, ts: now(), summary: e.type, ...e }
-    await db.query('INSERT INTO task_events(task_id, seq, event) VALUES ($1, $2, $3)', [taskId, ev.seq, ev])
-    await db.query("SELECT pg_notify('cloister_task_events', $1)", [taskId])
+  /** Appends an event; the seq comes from the task row, whose lock also orders events against a pause. */
+  async function append(q: Queryable, taskId: string, e: Record<string, unknown>) {
+    const r = await q.query("UPDATE tasks SET last_event_seq = last_event_seq + 1, updated_at = now() WHERE task_id = $1 RETURNING last_event_seq, spec->>'ticket_id' AS ticket_id", [taskId])
+    const ev = { task_id: taskId, ...(r.rows[0].ticket_id ? { ticket_id: r.rows[0].ticket_id } : {}), seq: r.rows[0].last_event_seq, ts: now(), summary: e.type, ...e }
+    await q.query('INSERT INTO task_events(task_id, seq, event) VALUES ($1, $2, $3)', [taskId, ev.seq, ev])
+    await q.query("SELECT pg_notify('cloister_task_events', $1)", [taskId])
     return ev
   }
   const view = async (taskId: string) => {
@@ -65,14 +68,25 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
       if (!m[2] && req.method === 'GET') return json(200, t)
       if (m[2] === '/events' && req.method === 'GET') return json(200, (await db.query('SELECT event FROM task_events WHERE task_id = $1 ORDER BY seq', [m[1]])).rows.map(r => r.event))
       if (m[2] === '/pause' && req.method === 'POST') {
-        if (t.state !== 'running') return json(409, { error: 'invalid_state', message: `task is ${t.state}` })
-        const snapshotId = `snap_${randomBytes(8).toString('hex')}`
-        const snap = { snapshot_id: snapshotId, task_id: t.task_id, workspace_id: t.workspace_id, session_id: t.session_id, created_at: now() }
-        await db.query("UPDATE tasks SET state = 'paused', snapshot_id = $2 WHERE task_id = $1", [t.task_id, snapshotId])
-        await db.query('INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)', [snapshotId, t.task_id, t.org_user_id, snap])
-        await append(t.task_id, { type: 'paused', snapshot_id: snapshotId })
-        pauses.push(t.task_id)
-        return json(200, snap)
+        let raw = ''; for await (const ch of req) raw += ch
+        const expectedRun = raw ? Number(JSON.parse(raw).expected_run ?? 0) : 0
+        if (faults.refusePauses > 0) { faults.refusePauses--; pauses.push({ task: t.task_id, expected_run: expectedRun, status: 503 }); return json(503, { error: 'unavailable', message: 'orchestrator is restarting' }) }
+        // State, snapshot and the paused event change together, as a reader of the real orchestrator sees them.
+        const out = await tx(db, async c => {
+          const cur = (await c.query('SELECT state, run FROM tasks WHERE task_id = $1 FOR UPDATE', [t.task_id])).rows[0]
+          if (expectedRun && cur.run !== expectedRun) return { status: 409, body: { error: 'run_changed', message: `task is in run ${cur.run}, not ${expectedRun}` } }
+          if (cur.state !== 'running') return { status: 409, body: { error: 'invalid_state', message: `task is ${cur.state}` } }
+          const snapshotId = `snap_${randomBytes(8).toString('hex')}`
+          const snap = { snapshot_id: snapshotId, task_id: t.task_id, workspace_id: t.workspace_id, session_id: t.session_id, created_at: now() }
+          await c.query("UPDATE tasks SET state = 'paused', snapshot_id = $2 WHERE task_id = $1", [t.task_id, snapshotId])
+          await c.query('INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)', [snapshotId, t.task_id, t.org_user_id, snap])
+          await append(c, t.task_id, { type: 'paused', snapshot_id: snapshotId })
+          return { status: 200, body: snap }
+        })
+        // The pause was made but its answer never reaches the caller.
+        if (out.status === 200 && faults.loseAnswers > 0) { faults.loseAnswers--; pauses.push({ task: t.task_id, expected_run: expectedRun, status: 0 }); return req.socket.destroy() }
+        pauses.push({ task: t.task_id, expected_run: expectedRun, status: out.status })
+        return json(out.status, out.body)
       }
       json(405, { error: 'invalid_request', message: 'method not allowed' })
     } catch (e) { json(500, { error: 'internal', message: String(e) }) }
@@ -80,18 +94,26 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r))
 
   return {
-    pauses, dailyAsked, dailyStopped, cancelled, workspaces,
+    pauses, faults, dailyAsked, dailyStopped, cancelled, workspaces,
     /** A running task of the user (run 1), with its started event. */
     async addTask(user: string, workspace: string, ticket?: string) {
       const taskId = `task_${randomBytes(10).toString('hex')}`
       const spec = { task_id: taskId, ...(ticket ? { ticket_id: ticket } : {}), org_user_id: user, workspace_id: workspace }
       await db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run) VALUES ($1, $2, $3, $4, 'running', $5, 1)", [taskId, user, workspace, spec, `sess_${taskId}`])
-      await append(taskId, { type: 'started' })
+      await append(db, taskId, { type: 'started' })
       return taskId
     },
-    /** What the runner in the sandbox would report. */
-    emit: (taskId: string, e: Record<string, unknown>) => append(taskId, e),
-    async finish(taskId: string) { await db.query("UPDATE tasks SET state = 'finished' WHERE task_id = $1", [taskId]); await append(taskId, { type: 'finished' }) },
+    /** What the runner in the sandbox would report; nothing once the run is over (a stopped sandbox reports nothing). */
+    emit: (taskId: string, e: Record<string, unknown>) => tx(db, async c => {
+      const cur = (await c.query('SELECT state FROM tasks WHERE task_id = $1 FOR UPDATE', [taskId])).rows[0]
+      return cur?.state === 'running' ? append(c, taskId, e) : undefined
+    }),
+    /** The user resumes a paused task: a new run. */
+    resume: (taskId: string) => tx(db, async c => {
+      await c.query("UPDATE tasks SET state = 'running', run = run + 1 WHERE task_id = $1 AND state = 'paused'", [taskId])
+      await append(c, taskId, { type: 'resumed' })
+    }),
+    finish: (taskId: string) => tx(db, async c => { await c.query("UPDATE tasks SET state = 'finished' WHERE task_id = $1", [taskId]); await append(c, taskId, { type: 'finished' }) }),
     async close() { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); await db.end() }
   }
 }
