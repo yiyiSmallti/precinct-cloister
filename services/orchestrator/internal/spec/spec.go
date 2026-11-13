@@ -74,6 +74,7 @@ type Event struct {
 	DshEventRef string         `json:"dsh_event_ref,omitempty"`
 	Approval    map[string]any `json:"approval,omitempty"`
 	Question    map[string]any `json:"question,omitempty"`
+	Tool        map[string]any `json:"tool,omitempty"`
 	SnapshotID  string         `json:"snapshot_id,omitempty"`
 	Error       *EventError    `json:"error,omitempty"`
 }

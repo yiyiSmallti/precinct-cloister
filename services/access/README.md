@@ -36,6 +36,8 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 - 本机跑组织工作区：设备先在 sync 登记工作区（`PUT /v1/sync/workspaces/{ws}`），再用 `POST /v1/access/gateway-token` 换 1 小时有效的 `gateway_token`（只存哈希，绑定设备、工作区和 data_class）。策略关掉本机执行（`executors.local.enabled` 或 `workspaces.local_org_workspace.enabled` 为 false）时返回 403 并记审计。Gatehouse 经 gatehouse-cloister 调 `/v1/gateway/resolve` 换 GatewayContext；设备被撤销或令牌过期返回 401。`/v1/gateway/audit` 按记录 id 幂等写入审计。架构里网关策略是单独的 gateway-policy 服务，一期先放在 access 里。
 - 事件流：`device_events` 表加 `LISTEN/NOTIFY`，多副本都能推送；SSE 支持 `Last-Event-ID` 续传。
 - 审计：设备注册（含拒绝）、审批、撤销、退出、策略变更都写 `audit` 表，记录形状为 contracts `AuditRecord`。
+- 退出组织（PRD F7）：`POST /v1/access/leave`（成员）或 `POST /v1/admin/users/{id}/remove`（管理员）在一个事务里把成员标为已退出、撤销他的全部设备并各发 `wipe`、停用工作区密钥、删掉 gateway_token，并按当时的策略 `memory.on_leave` 留一条 `leave_jobs` 给 bothost 处理云端数据。导出是成员自己的：随这次退出被撤销的设备用最后一个 refresh_token 调 `POST /v1/access/export`（及 `/export/workspace`）取回。管理员在 `/v1/admin/users/{id}/export` 看到它存在与大小、可以 `DELETE`；内容（`/export/records`、`/export/workspace`）只有策略 `memory.admin_access` 为 `read` 时可读。退出的人可以重新加入，密钥用新版本；上一次的云端数据还没清完时加入返回 409。
+- 控制台只读端点：`GET /v1/admin/health`（watchdog 的探测结果与心跳）、`GET /v1/admin/org-bot/decisions`（总 bot 的 would accept）。两张表分别属于 watchdog 和 bothost，表不存在时返回空数组。
 
 ## 暂未包含
 

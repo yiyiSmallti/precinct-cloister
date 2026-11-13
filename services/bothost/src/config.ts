@@ -35,6 +35,30 @@ export interface Config {
   localTasks: 'online' | 'off'
   /** A local task request nobody answered by then counts as declined (expired). */
   localTaskAnswerS: number
+  /** Time zone of the policy's local-time windows (daily_bot.proactive_push_hours). */
+  timezone: string
+  /** WeCom channel; unset (no callback token and key) leaves the channel off. */
+  wecom?: {
+    corpId: string; agentId: string; secret: string; apiBase: string
+    /** Token and EncodingAESKey of the app's "接收消息" callback. */
+    callbackToken: string; callbackAesKey: string
+    /** false sends confirm/reject/later as numbered text instead of a button card. */
+    buttons: boolean
+    /** A send that keeps failing is retried with exponential backoff (base, cap) and dropped after maxAttempts. */
+    maxAttempts: number; retryBaseS: number; retryMaxS: number
+    /** This many failed sends in a row pause the adapter for breakerOpenS. */
+    breakerThreshold: number; breakerOpenS: number
+    /** Direct messages from one member above this many a minute are dropped. */
+    inboundPerMin: number
+    /** A push waiting for the push hours is looked at again after this long. */
+    heldRecheckS: number
+    /** A message still on its way to WeCom after this long is taken to be the work of a sender that stopped, and queued again. */
+    sendTimeoutS: number
+    /** Messages of one group chat above this many a minute are not passed to the org bot. */
+    groupPerMin: number
+    /** The app's name in group chats; a message with @<name> is marked as addressed to the org bot. */
+    botName?: string
+  }
 }
 
 function need(env: NodeJS.ProcessEnv, name: string): string {
@@ -65,6 +89,20 @@ export function loadConfig(env = process.env): Config {
     scheduleTickMs: Number(env.CLOISTER_SCHEDULE_TICK_MS ?? 1000),
     scheduleLateS: Number(env.CLOISTER_SCHEDULE_LATE_S ?? 60),
     localTasks: env.CLOISTER_LOCAL_TASKS === 'off' ? 'off' : 'online',
-    localTaskAnswerS: Number(env.CLOISTER_LOCAL_TASK_ANSWER_S ?? 300)
+    localTaskAnswerS: Number(env.CLOISTER_LOCAL_TASK_ANSWER_S ?? 300),
+    timezone: env.CLOISTER_TIMEZONE ?? 'Asia/Shanghai',
+    wecom: env.WECOM_CALLBACK_TOKEN && env.WECOM_CALLBACK_AES_KEY ? {
+      corpId: need(env, 'WECOM_CORP_ID'), agentId: need(env, 'WECOM_AGENT_ID'), secret: need(env, 'WECOM_SECRET'),
+      apiBase: env.WECOM_API_BASE ?? 'https://qyapi.weixin.qq.com',
+      callbackToken: env.WECOM_CALLBACK_TOKEN, callbackAesKey: env.WECOM_CALLBACK_AES_KEY,
+      buttons: env.WECOM_BUTTONS !== 'off',
+      maxAttempts: Number(env.WECOM_SEND_MAX_ATTEMPTS ?? 8), retryBaseS: Number(env.WECOM_RETRY_BASE_S ?? 2), retryMaxS: Number(env.WECOM_RETRY_MAX_S ?? 300),
+      breakerThreshold: Number(env.WECOM_BREAKER_THRESHOLD ?? 5), breakerOpenS: Number(env.WECOM_BREAKER_OPEN_S ?? 30),
+      inboundPerMin: Number(env.WECOM_INBOUND_PER_MIN ?? 30),
+      heldRecheckS: Number(env.WECOM_HELD_RECHECK_S ?? 60),
+      sendTimeoutS: Number(env.WECOM_SEND_TIMEOUT_S ?? 120),
+      groupPerMin: Number(env.WECOM_GROUP_PER_MIN ?? 60),
+      botName: env.WECOM_BOT_NAME || undefined
+    } : undefined
   }
 }

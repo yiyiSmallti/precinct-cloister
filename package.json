@@ -26,6 +26,12 @@
     "e2e:c3": "npm run c3 -w @precinct/cloister-e2e",
     "e2e:bot": "npm run bot -w @precinct/cloister-e2e",
     "e2e:daily": "npm run daily -w @precinct/cloister-e2e",
-    "e2e:local-tasks": "npm run local-tasks -w @precinct/cloister-e2e"
+    "e2e:local-tasks": "npm run local-tasks -w @precinct/cloister-e2e",
+    "e2e:wecom": "npm run wecom -w @precinct/cloister-e2e",
+    "e2e:c7": "npm run c7 -w @precinct/cloister-e2e",
+    "watchdog": "npm start -w @precinct/cloister-watchdog",
+    "e2e:c6": "npm run c6 -w @precinct/cloister-e2e",
+    "e2e:c8": "npm run c8 -w @precinct/cloister-e2e",
+    "e2e:c4": "npm run c4 -w @precinct/cloister-e2e"
   }
 }

@@ -49,6 +49,31 @@ jobs:
         run: npm run e2e:local-tasks
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: WeCom channel (direct chat, pushes, buttons, breaker, switch back)
+        if: always()
+        run: npm run e2e:wecom
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C4 daily bot chain (bot host side; stand-in engine and orchestrator)
+        if: always()
+        run: npm run e2e:c4
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C6 org bot (WeCom group, observe only)
+        if: always()
+        run: npm run e2e:c6
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C7 watchdog (stand-in orchestrator)
+        if: always()
+        run: npm run e2e:c7
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C8 leaving the organization
+        if: always()
+        run: npm run e2e:c8
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,6 +81,7 @@ jobs:
           path: e2e/report/
   c5:
     # C5 and C3. Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
+    # The variables the scenarios need are passed to sudo by name: the runner's sudo ignores -E.
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -79,19 +105,25 @@ jobs:
         working-directory: services/orchestrator
         run: go build ./... && go vet ./...
       - name: C5 credential isolation and sandbox lifecycle
-        run: sudo -E env "PATH=$PATH" node e2e/c5.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c5.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C3 cloud task full chain
         if: always()
-        run: sudo -E env "PATH=$PATH" node e2e/c3.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c3.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C4 cloud daily runner
         if: always()
-        run: sudo -E env "PATH=$PATH" node e2e/daily.ts
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/daily.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - name: C7 watchdog against real sandboxes
+        if: always()
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c7.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock

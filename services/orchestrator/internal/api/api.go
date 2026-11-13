@@ -4,6 +4,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -105,7 +106,17 @@ func (a *API) Handler() http.Handler {
 		writeJSON(w, 200, evs)
 	}))
 	mux.HandleFunc("POST /internal/v1/tasks/{id}/pause", a.auth(func(w http.ResponseWriter, r *http.Request) {
-		sn, err := a.M.Pause(r.Context(), r.PathValue("id"))
+		// Optional body {"expected_run": n}: pause only if the task is still in that run (the watchdog sends it).
+		var body struct {
+			ExpectedRun int `json:"expected_run"`
+		}
+		if r.ContentLength != 0 {
+			if err := decode(r, &body); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		sn, err := a.M.Pause(r.Context(), r.PathValue("id"), body.ExpectedRun)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -204,11 +215,36 @@ func (a *API) Handler() http.Handler {
 		if !ok {
 			return
 		}
-		if err := a.D.Stop(context.Background(), u); err != nil {
+		// ?purge=1: the member left; stop the runner and delete their bot workspace.
+		stop := a.D.Stop
+		if r.URL.Query().Get("purge") == "1" {
+			stop = a.D.Purge
+		}
+		if err := stop(context.Background(), u); err != nil {
 			writeErr(w, err)
 			return
 		}
 		w.WriteHeader(204)
+	}))
+	// The member's bot workspace as a gzipped tar (exported before it is destroyed); 404 when there is none.
+	mux.HandleFunc("GET /internal/v1/daily/{user}/export", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := dailyUser(w, r)
+		if !ok {
+			return
+		}
+		var buf bytes.Buffer
+		found, err := a.D.Export(u, &buf)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if !found {
+			writeErr(w, &orch.Error{Status: 404, Code: "not_found", Msg: "no bot workspace"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/gzip")
+		w.WriteHeader(200)
+		_, _ = w.Write(buf.Bytes())
 	}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "not_found", "message": "no route " + r.Method + " " + r.URL.Path})

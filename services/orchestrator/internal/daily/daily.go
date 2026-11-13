@@ -13,6 +13,8 @@
 package daily
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -22,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -284,6 +287,70 @@ func (m *Manager) Stop(ctx context.Context, user string) error {
 		return nil
 	}
 	return r.h.Stop(ctx, m.cfg.StopGrace) // wait() tears it down once the process is gone
+}
+
+// Purge stops the user's runner and deletes their bot workspace: the member left the organization (PRD F7).
+func (m *Manager) Purge(ctx context.Context, user string) error {
+	if err := m.Stop(ctx, user); err != nil {
+		return err
+	}
+	// wait() removes the runner once the engine is gone; the directory goes after that, so nothing writes into it.
+	deadline := time.Now().Add(m.cfg.StopGrace + 10*time.Second)
+	for m.get(user) != nil {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("runner of %s did not stop", user)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	defer m.lock(user)()
+	return os.RemoveAll(filepath.Join(m.cfg.BotDir, user))
+}
+
+// Export writes the user's bot workspace (engine SQLite, dsh home) as a gzipped tar. found is false when the user has none.
+func (m *Manager) Export(user string, w io.Writer) (found bool, err error) {
+	root := filepath.Join(m.cfg.BotDir, user)
+	if st, serr := os.Stat(root); serr != nil || !st.IsDir() {
+		return false, nil
+	}
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		rel, _ := filepath.Rel(root, p)
+		if rel == "." || !(d.Type().IsRegular() || d.IsDir()) {
+			return nil // sockets and links are not part of the member's data
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		h, herr := tar.FileInfoHeader(info, "")
+		if herr != nil {
+			return herr
+		}
+		h.Name = filepath.ToSlash(rel)
+		h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "", ""
+		if err := tw.WriteHeader(h); err != nil || d.IsDir() {
+			return err
+		}
+		f, oerr := os.Open(p)
+		if oerr != nil {
+			return oerr
+		}
+		defer f.Close()
+		// The size in the header is fixed: copy exactly that much even if the file grew meanwhile.
+		_, cerr := io.CopyN(tw, f, h.Size)
+		return cerr
+	})
+	if err != nil {
+		return true, err
+	}
+	if err = tw.Close(); err != nil {
+		return true, err
+	}
+	return true, gz.Close()
 }
 
 func (m *Manager) teardown(r *run) {

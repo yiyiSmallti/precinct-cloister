@@ -1,0 +1,17 @@
+{
+  "name": "@precinct/cloister-watchdog",
+  "version": "0.1.0",
+  "description": "Cloister watchdog: pauses cloud tasks that spin or stall, tells the owner's Router, probes service health",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.ts"
+  },
+  "dependencies": {
+    "@precinct/cloister-access": "0.1.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1"
+  }
+}

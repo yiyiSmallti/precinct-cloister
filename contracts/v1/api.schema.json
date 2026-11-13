@@ -237,7 +237,8 @@
             "outbox.message",
             "task.event",
             "device.state",
-            "local_task"
+            "local_task",
+            "outbox.settled"
           ]
         },
         "policy_version": {
@@ -285,6 +286,30 @@
         },
         "local_task": {
           "$ref": "#/$defs/local_task_event"
+        },
+        "settled": {
+          "description": "outbox.settled: one of the user's messages had a confirm / reject / later action settled (here or on WeCom); every device drops its buttons.",
+          "type": "object",
+          "required": [
+            "message_id",
+            "action_id",
+            "kind"
+          ],
+          "properties": {
+            "message_id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "action_id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "confirm",
+                "reject",
+                "later"
+              ]
+            }
+          }
         }
       }
     },

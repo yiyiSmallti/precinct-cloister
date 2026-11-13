@@ -4,9 +4,13 @@
 //   GET /cgi-bin/gettoken                               → access_token (7200 s)
 //   GET /cgi-bin/auth/getuserinfo                       → userid; codes are single use and expire after 5 min
 //   GET /cgi-bin/user/get                               → member name and departments
+//   POST /cgi-bin/message/send                          → records the message (text or template_card); see `sent`
+//   POST /cgi-bin/message/update_template_card          → records the update; see `cardUpdates`
+// It also plays WeCom's side of the app callback: say() posts a member's message (direct, or in a group chat with
+// chatId), click() a card button, signed and AES-encrypted like the real callback (setCallback gives the URL and keys).
 // Who "scans the QR code" is set with POST /_fake/login {"userid": "..."} (default: first member).
 // A userid not in the directory logs in as a non-member (openid only), like an outsider scanning.
-import { randomBytes } from 'node:crypto'
+import { createCipheriv, createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
@@ -24,6 +28,35 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   const codes = new Map<string, { userid: string; exp: number }>()
   const tokens = new Set<string>()
   const calls: string[] = []
+  const sent: { touser: string; msgtype: string; text?: string; card?: any; response_code?: string; at: number }[] = []
+  const cardUpdates: { userids: string[]; response_code: string; label: string }[] = []
+  let failSends = 0
+  let sendDelayMs = 0
+  let cards = true
+  let cb: { url: string; token: string; aesKey: string; agentId: string } | undefined
+  let msgSeq = 7300000000000000000n
+
+  /** The callback envelope WeCom sends: AES-256-CBC of random(16) + length + message + corp id, and its SHA-1 signature. */
+  const envelope = (plain: string) => {
+    const key = Buffer.from(cb!.aesKey + '=', 'base64')
+    const msg = Buffer.from(plain)
+    const len = Buffer.alloc(4); len.writeUInt32BE(msg.length)
+    const body = Buffer.concat([randomBytes(16), len, msg, Buffer.from(corpId)])
+    const pad = 32 - (body.length % 32)
+    const c = createCipheriv('aes-256-cbc', key, key.subarray(0, 16)); c.setAutoPadding(false)
+    const encrypted = Buffer.concat([c.update(Buffer.concat([body, Buffer.alloc(pad, pad)])), c.final()]).toString('base64')
+    const timestamp = String(Math.floor(Date.now() / 1000)), nonce = randomBytes(6).toString('hex')
+    const signature = createHash('sha1').update([cb!.token, timestamp, nonce, encrypted].sort().join('')).digest('hex')
+    return { encrypted, timestamp, nonce, signature }
+  }
+  const post = async (inner: string, tamper?: 'signature') => {
+    if (!cb) throw new Error('setCallback first')
+    const e = envelope(inner)
+    const q = new URLSearchParams({ msg_signature: tamper ? 'f'.repeat(40) : e.signature, timestamp: e.timestamp, nonce: e.nonce })
+    const r = await fetch(`${cb.url}?${q}`, { method: 'POST', headers: { 'content-type': 'text/xml' },
+      body: `<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><AgentID><![CDATA[${cb.agentId}]]></AgentID><Encrypt><![CDATA[${e.encrypted}]]></Encrypt></xml>` })
+    return { status: r.status, text: await r.text() }
+  }
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://fake')
@@ -55,6 +88,24 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       if (!m) return json({ errcode: 60111, errmsg: 'userid not found' })
       return json({ errcode: 0, errmsg: 'ok', userid: m.userid, name: m.name, department: m.department, main_department: m.department[0] })
     }
+    if (url.pathname === '/cgi-bin/message/send' && req.method === 'POST') {
+      let raw = ''; for await (const ch of req) raw += ch
+      const b = JSON.parse(raw)
+      if (failSends > 0) { failSends--; res.writeHead(502); return res.end('bad gateway') }
+      if (!members.has(b.touser)) return json({ errcode: 81013, errmsg: 'user & party & tag all invalid' })
+      if (b.msgtype === 'template_card' && !cards) return json({ errcode: 40008, errmsg: 'invalid message type' })
+      const response_code = b.msgtype === 'template_card' ? randomBytes(8).toString('hex') : undefined
+      // The member sees the message now; the app gets its answer after the delay, if one is set.
+      sent.push({ touser: b.touser, msgtype: b.msgtype, text: b.text?.content, card: b.template_card, response_code, at: Date.now() })
+      if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs))
+      return json({ errcode: 0, errmsg: 'ok', msgid: randomBytes(8).toString('hex'), ...(response_code ? { response_code } : {}) })
+    }
+    if (url.pathname === '/cgi-bin/message/update_template_card' && req.method === 'POST') {
+      let raw = ''; for await (const ch of req) raw += ch
+      const b = JSON.parse(raw)
+      cardUpdates.push({ userids: b.userids, response_code: b.response_code, label: b.button?.replace_name })
+      return json({ errcode: 0, errmsg: 'ok' })
+    }
     if (url.pathname === '/_fake/login' && req.method === 'POST') {
       let raw = ''; for await (const ch of req) raw += ch
       nextLogin = JSON.parse(raw).userid
@@ -65,8 +116,38 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   await new Promise<void>(r => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', r))
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   return {
-    url, corpId, secret, calls,
+    url, corpId, secret, calls, sent, cardUpdates,
     setLogin(userid: string) { nextLogin = userid },
+    /** Where the app's callback lives and its Token / EncodingAESKey. */
+    setCallback(c: { url: string; token: string; aesKey: string; agentId: string }) { cb = c },
+    /** Message sends are delivered at once but answered to the app this much later. */
+    delaySends(ms: number) { sendDelayMs = ms },
+    /** The next n message sends fail with HTTP 502. */
+    failSends(n: number) { failSends = n },
+    /** false makes template_card sends fail with errcode 40008, as for an app or client without card support. */
+    setCards(on: boolean) { cards = on },
+    /** A member sends a text message to the app (direct), or in a group chat when chatId is given. */
+    say(userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) {
+      const msgId = o.msgId ?? String(++msgSeq)
+      return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
+        `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
+        `${o.chatId ? `<ChatId><![CDATA[${o.chatId}]]></ChatId>` : ''}</xml>`, o.tamper)
+    },
+    /** A member clicks a button of a card the app sent. */
+    click(userid: string, taskId: string, key: string, responseCode?: string) {
+      return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
+        `<MsgType><![CDATA[event]]></MsgType><Event><![CDATA[template_card_event]]></Event><EventKey><![CDATA[${key}]]></EventKey><TaskId><![CDATA[${taskId}]]></TaskId>` +
+        `<CardType><![CDATA[button_interaction]]></CardType>${responseCode ? `<ResponseCode><![CDATA[${responseCode}]]></ResponseCode>` : ''}<AgentID>${cb?.agentId}</AgentID></xml>`)
+    },
+    /** WeCom's URL verification when the callback is saved in the admin console: returns what the app echoed. */
+    async verifyUrl() {
+      if (!cb) throw new Error('setCallback first')
+      const echo = randomBytes(8).toString('hex')
+      const e = envelope(echo)
+      const q = new URLSearchParams({ msg_signature: e.signature, timestamp: e.timestamp, nonce: e.nonce, echostr: e.encrypted })
+      const r = await fetch(`${cb.url}?${q}`)
+      return { status: r.status, ok: (await r.text()) === echo }
+    },
     close: () => new Promise<void>(r => { server.closeAllConnections(); server.close(() => r()) })
   }
 }

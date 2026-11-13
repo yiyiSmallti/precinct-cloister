@@ -26,10 +26,10 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 
 - 命名空间：所有对象属于 org_token 里的 org_user_id。blob 按 sha256 只存一份，但一个用户只能读、引用自己上传过的 blob；上传时总会重新计算摘要，只知道哈希拿不到内容，也探测不到别人有没有这份内容。
 - 栅栏：修订提交、流追加都在一个事务里 `SELECT … FOR UPDATE` 锁住租约行并核对 lease_token，所以被转移、回收或过期的旧持有者写不进去，哪怕请求是在失去租约前发出的。租约放 Postgres 而不是 Redis，就是为了让核对和写入同事务。
-- 租约：acquire 只能给调用设备自己；transfer 由当前持有者发起，目标设备须是本人已批准设备；reclaim 是用户强制切换（写审计，带原因）；每次换手 generation +1。`lease.changed` 经 access 的设备事件流推给本人所有已批准设备，持有设备那一份带 lease_token。
+- 租约：acquire 只能给调用设备自己；transfer 由当前持有者发起，目标设备须是本人已批准设备；reclaim 是用户强制切换（写审计，带原因），由本人的设备发起；例外是 bothost 用服务令牌代成员把 `bot:<user>` 回收给云端实例（成员在企微上点"切回云端"），别的资源或别的目标一律 403；每次换手 generation +1。`lease.changed` 经 access 的设备事件流推给本人所有已批准设备，持有设备那一份带 lease_token。
 - 修订：parent 必须是最新修订，否则 409 `revision_conflict`（带 current）；引用的 blob 必须已上传。作者与租约 generation 写进修订。
 - 会话流：按 offset 追加，offset 必须等于当前长度（409 `offset_conflict`），每段 1 字节到 4 MiB；读取可从任意 offset 开始。
-- bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者只接受不可变表（trigger、decision、effect、outbox、memory），ticket/assignment 等原样退回到 `conflicts`，由 Alcove 写进 sync_conflicts。
+- bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者只接受不可变表（trigger、decision、effect、outbox、memory），ticket/assignment 等原样退回到 `conflicts`，由 Alcove 写进 sync_conflicts。成员退出组织后，bothost 用服务令牌调 `DELETE /v1/sync/bot` 删掉他的变更流与 `bot:` 租约（设备调用是 403），写审计 `memory.destroy`。变更流的写入在拿到资源锁之后会再核对一次成员没有退出、设备仍是已批准，所以退出前已通过鉴权的请求写不回已销毁的内容。
 - 存储：blob 与分段首期写本地目录（`src/blobs.ts`，临时文件边写边算摘要，校验通过后原子改名到位）。接 MinIO/S3 只需换 `BlobStore` 实现。
 
 ## 测试

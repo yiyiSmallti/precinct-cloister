@@ -32,6 +32,12 @@
         "options": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "tool": {
+      "description": "progress: the tool call this progress is about, when the runner reports it. args_hash is a digest of the arguments, never the arguments themselves; the watchdog compares consecutive calls with it.",
+      "type": "object",
+      "required": ["name"],
+      "properties": { "name": { "type": "string", "minLength": 1 }, "args_hash": { "type": "string" } }
+    },
     "snapshot_id": { "$ref": "common.schema.json#/$defs/id" },
     "error": {
       "type": "object",

@@ -58,6 +58,19 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（PR 7）：云端 daily 回合进程与 schedule。orchestrator 的 `ensureDailyRunner` 为 `POST /internal/v1/daily/{user}`，每用户一个 daily 档位沙盒；引擎经沙盒里的 unix socket（orchestrator 转发到 bothost 的 daily 宿主端口）按 daily-tools 宿主接口 v1 连回 bothost，令牌由 orchestrator 用服务令牌 HMAC 签发。唤醒走 Postgres `NOTIFY cloister_bot_wake`，由持有连接的副本交付。日程由 bothost 保存并到点触发（RRULE 子集），引擎不在也照常提醒。bot 工作区目前只在 orchestrator 本地磁盘（`CLOISTER_BOT_DIR/<user>`）跨次保留，与设备之间经 sync 变更流复制还没做。
 
+实现说明（企微通道，`services/bothost/src/wecom.ts`）：企微通道没有单独成服务，回调入口 `/v1/wecom/callback` 和发送都在 bothost 里，因为发送要和 Outbox 入库在同一个事务里排队。
+
+- 入站：按企微的方式验签、解密。成员单聊的文字消息成为 `wecom` Trigger，主线程是成员在客户端的 `main` 线程（PRD F8：与客户端消息同一 Thread），回复通道是企微。没加入组织的人、策略关了企微对话、非文字消息，各回一句固定说明，不产生 Trigger。单个成员每分钟超过 `WECOM_INBOUND_PER_MIN` 条的消息丢弃并提示一次（也是循环保护）。
+- 出站：消息在入 Outbox 的同一事务里进 `bot_wecom_out` 队列，由发送循环按成员顺序发出；失败按指数退避重试，企微不认识的收件人直接丢弃；连续失败 `WECOM_BREAKER_THRESHOLD` 次后适配器暂停 `WECOM_BREAKER_OPEN_S` 秒（熔断）。主动推送（客户端通道上的 attention，以及没有设备在线时的 result）在发送时看策略的 `channels.proactive_push` 与 `daily_bot.proactive_push_hours`，时段外的先等着，不挡同一成员后面的回复。
+- 按钮：confirm / reject / later 发成 `button_interaction` 卡片，点击后由宿主落账并把卡片按钮换成所选项；卡片发不出去（或 `WECOM_BUTTONS=off`）时退化为编号文本，成员回数字即落账。主力设备离线的提示在企微上带"切回云端"按钮，点了就是强制切回（bot 工作区租约由 bothost 代成员回收，sync 只允许这种回收把 `bot:<user>` 交给云端实例）。
+- 没做：语音、图片、文件消息；按目的分类的限频（现在只有熔断和入站限流）；企微通讯录同步。真实企微上还没有跑过，群消息能否经应用回调收到取决于验证周第 7 项的结论，这里按"回调里带 `ChatId` 即群消息"处理。
+
+实现说明（总 bot）：总 bot 在每用户的表里占一个伪用户 `org:bot`（冒号保证不会和企微 userid 撞），只有云端实例。企微群消息经准入（发送者须是已加入的成员；单个群每分钟超过 `WECOM_GROUP_PER_MIN` 条的丢弃）后成为它的 `wecom-group` Trigger，没有回复通道。它的引擎握手得到 `acceptMode: observe`、空的 `trustedSources`、能力只有 `decisions`；引擎用 `decision.recorded` 上报每条 Decision，存 `org_bot_decisions`，其中"would accept"的另记审计，控制台用 `GET /v1/admin/org-bot/decisions` 查看。宿主不让它做任何事：`channel.send` 一律丢弃，日程与本机任务不支持，用它的 business token 派云端任务或投递给成员都是 403。握手里的 `acceptMode` 与 `decisions` 能力、`decision.recorded` 方法是对 daily-tools 宿主接口 v1 的增补，Dovetail 的引擎还没有实现，C6 验收里用的是引擎替身。
+
+实现说明（退出组织，PRD F7）：access 在一个事务里把成员标为已退出、撤销其全部设备并各发 `wipe`、停用工作区密钥、删 gateway_token，并按当时的策略 `memory.on_leave` 留下一条 `leave_jobs`。bothost 的 leave worker 执行：停掉该成员的引擎连接、daily 回合进程和未结束的云端任务；策略为 `export_then_destroy` 时先把 bot 记录（Trigger、Outbox、落账、日程、本机任务、bot 工作区变更流）和编排器上的 bot 工作区打包存进 `leave_exports`；然后删除 bothost 里该成员的全部 bot 记录、设备事件日志里发给他各设备的消息与回合副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与租约、编排器上的 bot 工作区目录。组织工作区留在云端（归组织）。管理员移除成员走同一条路。退出后重新加入从零开始，工作区密钥用新版本；加入与退出用成员行锁串行，上一次的清理没做完时加入返回 409。
+
+导出是成员自己的记忆：随这次退出被撤销的设备用它最后一个 refresh_token 取回（`POST /v1/access/export`）；更早单独被撤销的设备（丢失、被盗）取不到。管理员能看到导出存在与大小、能删除，但只有策略 `memory.admin_access` 为 `read` 时才能读内容，被拒的读取也记审计。导出目前没有自动过期，要管理员删除。
+
 ### 3.4 云沙盒编排（Go）
 
 - 接口：`Executor.Create(spec) → id`、`Start`、`Pause → snapshot_id`、`Resume(snapshot_id)`、`Stop`、`Events(id) → stream`。
@@ -79,6 +92,13 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 - 规则：Ticket 超过 N 分钟无 report；同一工具调用参数连续重复 ≥ 5 次；回合数超阈值无进展；沙盒 CPU 长期打满无事件；bothost/gatehouse 健康探测失败。
 - 动作：`orchestrator.Pause`，写 Trigger 到该用户 Source `watchdog`，审计记录。只读 SQLite 副本来自 sync 的最新变更流重放，不进引擎进程。
+
+实现说明（`services/watchdog`）：独立进程，只读 orchestrator 的 `tasks` / `task_events`，不读引擎的 SQLite。
+
+- 已做的规则：打转（当前这次运行里最近 `WATCHDOG_REPEAT_N` 条事件都是同一个工具调用的 progress，即 `tool.name` 与 `tool.args_hash` 都相同；runner 没报 `tool` 或没给 `args_hash` 时比较 `summary`）；停滞（`WATCHDOG_STALL_S` 内没有任何事件，且不是在等人：最后一条不是 waiting / approval_request / question / blocked）。
+- 动作：每个任务的每次运行只处理一次（`watchdog_actions` 先占位，多副本和后续轮询都看得到）。暂停任务（快照、租约还给设备）→ 写审计 `watchdog.pause` → 调 bothost 的内部端点，bothost 给该成员的 Router 路由一条 `watchdog` Trigger，并直接给本人发一条带任务链接的通知（客户端和企微），不依赖模型回合。暂停请求带 `expected_run`，编排器在同一把任务锁里核对，所以针对上一次运行的结论不会停掉恢复后的新一次运行。某一步失败就从做到的那一步接着做（审计记录的 id 按任务和运行固定，重复写只有一条）；暂停已经生效但应答丢了时，重试会看到任务在同一次运行里已暂停，照常记审计并通知。
+- 健康：按 `WATCHDOG_HEALTH_MS` 探测 bothost、orchestrator，以及配置了地址的 access、sync、Gatehouse；连续 `WATCHDOG_HEALTH_FAILS` 次失败记为 down。结果存 `watchdog_health`，控制台用 `GET /v1/admin/health` 读；状态变化写审计 `watchdog.health_down` / `watchdog.health_up`。
+- 没做："Ticket 超过 N 分钟无 report"和"回合数超阈值无进展"要读 bot 工作区的 SQLite 副本，bot 工作区从云端回合进程到 sync 的复制还没做；"沙盒 CPU 长期打满无事件"需要编排器报 cgroup 用量，目前用"长时间没有事件"代替。
 
 ### 3.6 策略
 

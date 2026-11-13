@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { startFakeWecom } from './fake-wecom.ts'
+import { freePorts } from './ports.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const reportDir = join(here, 'report')
@@ -43,7 +44,7 @@ const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
 
 const wecom = await startFakeWecom()
 const { privateKey } = generateKeyPairSync('ed25519')
-const port = 20000 + Math.floor(Math.random() * 20000)
+const port = await freePorts(2)
 const base = `http://127.0.0.1:${port}`
 const adminToken = randomBytes(24).toString('hex')
 const env = {

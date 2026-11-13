@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { startFakeWecom } from './fake-wecom.ts'
+import { freePorts } from './ports.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const reportDir = join(here, 'report')
@@ -47,7 +48,7 @@ const blobDir = mkdtempSync(join(tmpdir(), 'cloister-blobs-'))
 
 const wecom = await startFakeWecom()
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
-const accessPort = 20000 + Math.floor(Math.random() * 20000)
+const accessPort = await freePorts(2)
 const syncPort = accessPort + 1
 const access = `http://127.0.0.1:${accessPort}`
 const sync = `http://127.0.0.1:${syncPort}`

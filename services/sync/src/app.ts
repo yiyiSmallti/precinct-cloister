@@ -334,6 +334,11 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const b = body(req, 'api#/$defs/bot_changes_push')
     return tx(db, async c => {
       const l = await loadLease(c, a.user, `bot:${a.user}`, true)
+      // Checked again under the resource lock the purge takes: a request that passed authentication before the member
+      // left must not put records back once their bot workspace is destroyed (inserts into immutable tables need no lease).
+      const out = (await c.query(`SELECT (SELECT left_at IS NOT NULL FROM users WHERE org_user_id = $1) AS left,
+        (SELECT state FROM devices WHERE device_id = $2) AS device`, [a.user, a.device || null])).rows[0]
+      if (out.left || (a.device && out.device !== 'approved')) throw new HttpError(401, 'revoked', 'the member left the organization or the device was revoked', { wipe: true })
       const holder = !!l && effectiveState(l) === 'held' && l.token_hash === sha256hex(b.lease_token)
       await c.query('INSERT INTO bot_change_heads(org_user_id) VALUES ($1) ON CONFLICT DO NOTHING', [a.user])
       let seq = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1 FOR UPDATE', [a.user])).rows[0].last_seq)
@@ -359,6 +364,22 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const r = await db.query('SELECT change FROM bot_changes WHERE org_user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [a.user, after, limit])
     const changes = r.rows.map(changeView)
     return { changes, last_seq: changes.length ? (changes.at(-1) as any).seq : after }
+  })
+
+  // A member left (PRD F7): bot host, acting for them with the service token, removes their bot workspace's change
+  // stream and its lease. Their devices cannot call this: it is how the cloud copy of the bot's memory is destroyed.
+  app.delete('/v1/sync/bot', async (req, reply) => {
+    const a = await orgAuth(req)
+    if (a.device) throw new HttpError(403, 'forbidden', 'only Cloister services purge a bot workspace')
+    const n = await tx(db, async c => {
+      await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LEASE_LOCK, `${a.user}|bot:${a.user}`])
+      const r = await c.query('DELETE FROM bot_changes WHERE org_user_id = $1', [a.user])
+      await c.query('DELETE FROM bot_change_heads WHERE org_user_id = $1', [a.user])
+      await c.query('DELETE FROM leases WHERE org_user_id = $1 AND resource = $2', [a.user, `bot:${a.user}`])
+      await audit(c, { origin: 'sync', actor: 'bothost', action: 'memory.destroy', resource: `bot:${a.user}`, on_behalf_of: a.user, reason: `member left; ${r.rowCount ?? 0} bot workspace change(s) removed` })
+      return r.rowCount ?? 0
+    })
+    return reply.code(200).send({ removed: n })
   })
 
   // ---------- leases ----------
@@ -422,7 +443,9 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const a = await orgAuth(req)
     const r = resourceParam(req, a)
     const b = body(req, 'api#/$defs/lease_reclaim')
-    if (!a.device) throw new HttpError(403, 'forbidden', 'reclaim is a user action from a device')
+    // A user action: from one of their devices, or (bot host acting for the user on WeCom) the one-tap switch of the
+    // bot back to the cloud, which may only move the bot workspace to the cloud instance.
+    if (!a.device && !(r.startsWith('bot:') && b.to.kind === 'cloud_bot')) throw new HttpError(403, 'forbidden', 'reclaim is a user action from a device')
     return tx(db, async c => {
       await checkHolder(c, a, b.to)
       // The new generation replaces the old holder's token at once; the audit record keeps who was displaced.

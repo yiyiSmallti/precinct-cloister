@@ -27,8 +27,10 @@ import { StringDecoder } from 'node:string_decoder'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { sha256 } from '@precinct/cloister-access/crypto'
+import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
-import type { BotApi } from './bot.ts'
+import { snapshot } from '@precinct/cloister-access/policy'
+import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import { latestDue, nextAfter, validate, type Sched } from './rrule.ts'
 
@@ -183,6 +185,9 @@ export class DailyHost {
     if (l) { l.removeAllListeners('end'); await l.end().catch(() => {}) }
     await Promise.allSettled([...this.flushing.values()])
   }
+
+  /** Drops the user's engine connection, if this replica holds it (the member left). */
+  kick(user: string) { this.conns.get(user)?.close() }
 
   // ---------- wake ----------
   private async listen() {
@@ -356,6 +361,7 @@ export class DailyHost {
     if (major !== '1') throw new RpcError(E.protocol, `protocol ${p.protocol} is not supported`, { supported: [PROTOCOL] })
     const tok = verifyHostToken(this.d.cfg.serviceToken, p.token)
     if (!tok || tok.o !== this.d.cfg.orgId) throw new RpcError(E.unauthorized, 'unknown host token')
+    if ((await this.d.db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [tok.u])).rowCount) throw new RpcError(E.unauthorized, 'the member left the organization')
     const prev = this.conns.get(tok.u)
     if (prev && !prev.closed) throw new RpcError(E.attached, `an engine is already attached for ${tok.u}`)
     // Reserve the slot here before awaiting, so a concurrent hello on this replica is refused; hello stays false until claimed.
@@ -377,14 +383,25 @@ export class DailyHost {
     // Fixed for this engine run: a ticket started while a device is online runs there (the user confirms), otherwise in
     // the runner. Asked before delivery is scheduled, so the hello result is sent before any flushed request.
     const local = this.d.cfg.localTasks === 'online' && (await this.d.bot.onlineDevices(this.d.db, c.user)).length > 0
+    // The accept mode the engine may use at most: the org bot only ever observes; a member's bot follows policy.
+    const org = c.user === ORG_BOT
+    let acceptMode = 'observe'
+    if (!org) {
+      const dept = (await this.d.db.query('SELECT department FROM users WHERE org_user_id = $1', [c.user])).rows[0]?.department ?? ''
+      acceptMode = (await snapshot(this.d.db, this.d.cfg.orgId, { org_user_id: c.user, department: dept })).rules?.daily_bot?.accept_mode ?? 'observe'
+    }
     c.hello = true
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
-    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, now: new Date().toISOString() }
+    // The org bot: group content is untrusted (no trusted sources: the engine's own admission applies), it has no
+    // schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
+    if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], acceptMode, now: new Date().toISOString() }
+    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, acceptMode, now: new Date().toISOString() }
   }
 
   private async method(c: EngineConn, method: string, p: any) {
+    if (c.user === ORG_BOT) return this.orgMethod(method, p)
     switch (method) {
       case 'channel.send': {
         const m = p.message && { ...p.message, channel: fromEngine(p.message.channel) }
@@ -408,6 +425,35 @@ export class DailyHost {
       case 'task.launch': return this.launch(c, p)
       case 'task.input': return this.taskInput(c.user, p)
       case 'task.stop': return this.taskStop(c.user, p)
+      default: throw new RpcError(E.method, `method ${method} not found`)
+    }
+  }
+
+  // ---------- org bot ----------
+  /** What the org bot's engine may ask of the host: record a Decision. Whatever would act is refused or dropped. */
+  private async orgMethod(method: string, p: any) {
+    switch (method) {
+      case 'decision.recorded': {
+        const dcs = p.decision
+        if (!dcs || typeof dcs.id !== 'string' || typeof dcs.triggerId !== 'string' || typeof dcs.kind !== 'string') throw new RpcError(E.params, 'decision needs id, triggerId and kind')
+        const at = typeof dcs.at === 'string' && !Number.isNaN(Date.parse(dcs.at)) ? new Date(dcs.at) : new Date()
+        const would = dcs.wouldAccept === true
+        await tx(this.d.db, async q => {
+          const ins = await q.query(`INSERT INTO org_bot_decisions(decision_id, trigger_id, kind, would_accept, reason, decision, at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (decision_id) DO NOTHING`, [dcs.id, dcs.triggerId, dcs.kind, would, typeof dcs.reason === 'string' ? dcs.reason : null, dcs, at])
+          if (!ins.rowCount || !(would || dcs.kind === 'accept')) return
+          const chat = (await q.query("SELECT trigger->'meta'->>'chat_id' AS chat FROM bot_triggers WHERE org_user_id = $1 AND trigger_id = $2", [ORG_BOT, dcs.triggerId])).rows[0]?.chat
+          // An accept means the engine is not in observe mode; the host still lets nothing out, and says so.
+          await audit(q, would
+            ? { origin: 'bothost', actor: ORG_BOT, action: 'orgbot.would_accept', resource: `chat:${chat ?? 'unknown'}`, reason: `trigger ${dcs.triggerId}` }
+            : { origin: 'bothost', actor: ORG_BOT, action: 'orgbot.accept', resource: `chat:${chat ?? 'unknown'}`, result: 'denied', reason: `trigger ${dcs.triggerId}: the org bot only observes` })
+        })
+        return { ok: true }
+      }
+      case 'channel.send': return { status: 'dropped', reason: 'the org bot only observes' }
+      case 'schedule.sync': return null
+      case 'schedule.set': case 'schedule.cancel': case 'task.launch': case 'task.input': case 'task.stop':
+        throw new RpcError(E.unsupported, 'the org bot only observes')
       default: throw new RpcError(E.method, `method ${method} not found`)
     }
   }

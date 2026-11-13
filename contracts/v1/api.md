@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.3.0 · 2026-11-02（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.4.0 · 2026-11-13（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -18,7 +18,9 @@
 | GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
 | POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant` |
 | POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
-| POST | `/v1/access/leave` | org | — | 204；撤销本设备与 refresh，按策略处理云端数据 |
+| POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁 |
+| POST | `/v1/access/export` | none | `api#/$defs/refresh_request` | 已退出的成员取回自己的导出：`{ org_user_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）。凭据是**随这次退出被撤销的设备**手里最后一个（未用过的）refresh_token；别的设备、还在组织里的成员、没有导出，一律 404；令牌不认识或已用过 401 |
+| POST | `/v1/access/export/workspace` | none | `api#/$defs/refresh_request` | 同上，返回编排器上 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar；导出里没有则 404 |
 | GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
 | GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
@@ -72,7 +74,9 @@
 | POST | `/v1/tasks/{task_id}/answer` | org | `api#/$defs/task_answer` | `api#/$defs/task_state` |
 | GET | `/v1/snapshots/{snapshot_id}` | org | — | `snapshot.schema.json` |
 
-Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 端点与 sync 的服务令牌（`CLOISTER_SERVICE_TOKEN` 加 `X-Cloister-On-Behalf-Of` 头）只在 Cloister 服务之间使用，不属于对外契约，见 `services/orchestrator/README.md`。
+Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 与 `/internal/v1/daily…` 端点、bothost 的 `/internal/v1/bot/watchdog`、sync 的服务令牌（`CLOISTER_SERVICE_TOKEN` 加 `X-Cloister-On-Behalf-Of` 头，含只给服务用的 `DELETE /v1/sync/bot`）只在 Cloister 服务之间使用，不属于对外契约，见各服务的 README。
+
+任务事件（`event.schema.json`）的 `progress` 可带 `tool: { name, args_hash }`：runner 报告这次进展对应的工具调用，`args_hash` 是参数的摘要而不是参数本身。watchdog 用它判断"同一工具调用连续重复"。
 
 `TaskSpec`（`task-spec.schema.json`）是 bothost → orchestrator 的内部契约，由 Cloister 根据 `task_request` 补齐令牌引用、执行器与 dsh 版本后生成；客户端不直接提交 TaskSpec。
 
@@ -92,6 +96,17 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 端点与 sync 的服
 
 本机任务（1.3.0，架构文档"云端 bot 发起的本地任务"）：云端 daily 引擎的 `task.launch`（daily-tools 宿主接口 `task.local`）只在引擎握手时本人有设备在线（且 `CLOISTER_LOCAL_TASKS` 不是 `off`）才声明，此后这次运行里新开的 Ticket 都交给设备；握手时没有设备在线则照旧在云端 runner 里跑。`task.launch`在 bothost 变成推给本人所有已批准设备的 `local_task` 事件（`op: launch`）。没有在线设备时直接回 `{accepted: false, reason}`，引擎让主会话告诉用户可改派云端或等设备上线，不替用户决定。设备弹确认卡，用户选工作区并同意或拒绝（`answer`）；第一个回答生效，其余设备收到 `op: settled` 关卡片；超过 `expires_at`（`CLOISTER_LOCAL_TASK_ANSWER_S`，默认 300 秒）没人回答按拒绝处理。之后的 `task.input`/`task.stop` 以 `op: input`/`stop` 只推给接下任务的设备；该设备把 worker 事件逐条 `updates` 回来，bothost 存下并转成 `task.update` 给引擎，引擎不在时拉起 runner 后重放，直到引擎确认。
 
+## 企微消息回调（services/bothost）
+
+企微自建应用"接收消息"的 URL。没有令牌：按企微的方式验签（`msg_signature` = SHA-1(sort(Token, timestamp, nonce, 密文))）并用 EncodingAESKey 解密，验不过返回 401。
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/wecom/callback?msg_signature=&timestamp=&nonce=&echostr=` | none | — | 明文 `echostr`（企微保存回调配置时的 URL 校验） |
+| POST | `/v1/wecom/callback?msg_signature=&timestamp=&nonce=` | none | 企微的加密 XML | `success`。成员单聊的文字消息成为 `wecom` Trigger（按 `MsgId` 幂等）；卡片按钮点击（`template_card_event`）和对编号文本的数字回复直接落账，不唤醒引擎；带 `ChatId` 的群消息成为总 bot 的 `wecom-group` Trigger |
+
+OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时照常发到本人各设备）；`client` 通道上目的为 attention 的也推到企微，result 只在本人没有设备在线时推；这类推送受策略 `channels.proactive_push` 与 `daily_bot.proactive_push_hours` 约束。带 confirm / reject / later 的消息发成按钮卡片，卡片不可用时退化为编号文本。任一处落账后，本人各设备收到 `outbox.settled`。
+
 ## 网关策略（services/gateway-policy，供 `gatehouse-cloister`）
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
@@ -108,6 +123,13 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 端点与 sync 的服
 | GET | `/v1/admin/devices?state=` | admin | — | `api#/$defs/device` 数组 |
 | POST | `/v1/admin/devices/{device_id}/approve\|reject\|revoke` | admin | — | `api#/$defs/device`；推 `device.state`，revoke 另推 `wipe` |
 | GET | `/v1/admin/audit?actor=&action=&since=&limit=` | admin | — | `audit-record.schema.json` 数组，按时间倒序 |
+| GET | `/v1/admin/health` | admin | — | watchdog 最近一次探测：`{ target, ok, detail?, checked_at, changed_at }` 数组；`watchdog` 一行是它自己的心跳。没有 watchdog 在跑时为空数组 |
+| GET | `/v1/admin/org-bot/decisions?would_accept=true\|false\|all&limit=` | admin | — | 总 bot 的决策，默认只列"would accept"：`{ decision_id, trigger_id, kind, would_accept, reason?, at, source, chat_id, actor, text, addressed? }` 数组，按时间倒序 |
+| POST | `/v1/admin/users/{org_user_id}/remove` | admin | — | `{ job_id, mode, devices }`；管理员移除成员，效果同成员自己 `leave`，审计为 `org.remove`。已退出 409，查无此人 404 |
+| GET | `/v1/admin/users/{org_user_id}/export` | admin | — | 退出时按策略做的导出是否存在、多大：`{ org_user_id, job_id, created_at, has_workspace, counts }`，不含内容；没有导出 404 |
+| GET | `/v1/admin/users/{org_user_id}/export/records` | admin | — | 导出的内容（同成员取回的 `export`）。只有策略 `memory.admin_access` 为 `read` 时可读，否则 403 `forbidden`；读取与被拒都记审计 `memory.read` |
+| GET | `/v1/admin/users/{org_user_id}/export/workspace` | admin | — | bot 工作区的 gzip tar，权限同上；导出里没有则 404 |
+| DELETE | `/v1/admin/users/{org_user_id}/export` | admin | — | 204；不再需要时删除导出，审计 `memory.destroy` |
 | GET | `/v1/admin/policy/layers` | admin | — | `policy#/$defs/layer` 数组 |
 | PUT | `/v1/admin/policy/layers/{level}/{target}` | admin | `{ "rules": policy#/$defs/rules }` | `{ "policy_version": n }`；推 `policy.updated`。三级合并上线前只接受 `edition` |
 

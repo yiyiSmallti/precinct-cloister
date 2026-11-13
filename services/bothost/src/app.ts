@@ -8,11 +8,12 @@ import { createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:c
 import Fastify, { type FastifyRequest } from 'fastify'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
-import { id, orgTokenPublicKey, verifyOrgToken } from '@precinct/cloister-access/crypto'
-import type { Db } from '@precinct/cloister-access/db'
+import { id, orgTokenPublicKey, sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
+import { tx, type Db } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
-import { registerBot } from './bot.ts'
+import { ORG_BOT, registerBot } from './bot.ts'
 import type { Config } from './config.ts'
+import { WecomChannel } from './wecom.ts'
 
 const HANDOVER_LOCK = 727005
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
@@ -89,9 +90,18 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     if (biz) {
       if (biz.scope !== 'task.launch') throw new HttpError(403, 'forbidden', `business token scope ${biz.scope} does not cover task.launch`)
       if (biz.org_id !== cfg.orgId || !ID_RE.test(biz.sub ?? '')) throw new HttpError(401, 'unauthorized', 'business token is for another organization')
+      if (biz.sub === ORG_BOT) throw new HttpError(403, 'forbidden', 'the org bot only observes; it cannot launch tasks')
+      await stillMember(biz.sub)
       return { user: biz.sub }
     }
     return deviceAuth(req)
+  }
+  /**
+   * A business token outlives the sandbox it was issued to by up to an hour; it must not act for a member who has
+   * left meanwhile (devices are refused by their revoked state, tokens have no such state).
+   */
+  async function stillMember(user: string) {
+    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [user])).rowCount) throw new HttpError(403, 'forbidden', 'the member left the organization')
   }
   async function ownTask(req: FastifyRequest, a: Caller): Promise<TaskRow> {
     const taskId = params(req).id
@@ -158,6 +168,12 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     } catch (e) {
       if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo)
       throw e
+    }
+    // A departure that committed while the task was being created scanned for the member's tasks before this one
+    // existed; one that commits after this check finds it. Either way no task of a departed member keeps running.
+    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [a.user])).rowCount) {
+      await orch('POST', `/internal/v1/tasks/${taskId}/cancel`).catch(() => {})
+      throw new HttpError(403, 'forbidden', 'the member left the organization')
     }
     await audit(db, { origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: ws, reason: `revision ${b.revision}, tier ${b.tier}, data_class ${b.data_class}` })
     return reply.code(201).send(state)
@@ -227,6 +243,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     const c = bizKey ? bizClaims(bizKey, bearer) : null
     if (!c || c.org_id !== cfg.orgId || !ID_RE.test(c.sub ?? '')) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired business token')
     if (!c.scope?.startsWith(scopePrefix)) throw new HttpError(403, 'forbidden', `business token scope ${c.scope} does not cover ${scopePrefix}`)
+    await stillMember(c.sub)
     return { user: c.sub, scope: c.scope }
   }
   const bot = registerBot(app, {
@@ -236,8 +253,58 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
   })
 
+  // ---------- watchdog (internal: service token) ----------
+  // The watchdog paused one of the user's cloud tasks. Their Router hears it as a `watchdog` Trigger, and the person is
+  // told directly (client, and WeCom as a push): a paused task must not depend on a model turn to be noticed.
+  app.post('/internal/v1/bot/watchdog', async (req, reply) => {
+    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+    if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken)) throw new HttpError(401, 'unauthorized', 'service token required')
+    const b = (req.body ?? {}) as Record<string, any>
+    for (const k of ['org_user_id', 'task_id', 'rule', 'detail']) if (typeof b[k] !== 'string' || !b[k]) throw new HttpError(400, 'invalid_request', `${k} is required`)
+    if (!ID_RE.test(b.org_user_id) || !ID_RE.test(b.task_id)) throw new HttpError(400, 'invalid_request', 'org_user_id and task_id must be ids')
+    const key = sha256(`${b.task_id}|${b.run ?? 0}`).slice(0, 32)
+    const at = new Date().toISOString()
+    const channel = { source: 'client', thread: 'main', address: {} }
+    const trigger = {
+      id: `trg_watchdog_${key}`, source: 'watchdog', threads: [{ source: 'watchdog', id: b.ticket_id ?? b.task_id }], actor: { source: 'watchdog', id: 'watchdog', name: 'watchdog' },
+      human: false, at, text: `watchdog 暂停了云端任务 ${b.task_id}：${b.detail}。已经告诉用户；任务可以恢复或取消。`, channel,
+      meta: { task_id: b.task_id, ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), rule: b.rule, detail: b.detail, ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), notified: true }
+    }
+    const v = contracts.validate('trigger', trigger)
+    if (!v.ok) throw new HttpError(400, 'invalid_request', `trigger: ${v.errors.join('; ')}`)
+    const fresh = await tx(db, async c => {
+      if (!(await bot.route(c, b.org_user_id, trigger))) return false
+      await bot.fanOut(c, b.org_user_id, [{
+        id: `out_watchdog_${key}`, channel, kind: 'notice', at, text: `有一个云端任务看起来卡住了，已先暂停：${b.detail}。\n可以在 Alcove 里查看，再决定继续还是取消。`,
+        actions: [{ id: 'open_task', kind: 'deeplink', label: '查看任务', url: `alcove://task/${b.task_id}` }]
+      }])
+      return true
+    })
+    return reply.code(202).send({ accepted: fresh ? 1 : 0 })
+  })
+
+  // ---------- WeCom callback (the app's "接收消息" URL; signed and encrypted by WeCom, no token) ----------
+  let wecom: WecomChannel | undefined
+  if (cfg.wecom) {
+    const ch = wecom = new WecomChannel({ cfg, db, log: m => app.log.info(m), onText: bot.wecomText, onAction: bot.wecomAction,
+      onGroupText: async m => { await bot.wecomGroupText(m, { perMin: cfg.wecom!.groupPerMin, botName: cfg.wecom!.botName }) } })
+    bot.attachWecom(ch)
+    for (const type of ['text/xml', 'application/xml']) app.addContentTypeParser(type, { parseAs: 'string', bodyLimit: 1 << 20 }, (_req, payload, done) => done(null, payload))
+    app.get('/v1/wecom/callback', async (req, reply) => {
+      const echo = ch.verifyUrl(req.query as Record<string, string>)
+      if (echo === null) throw new HttpError(401, 'unauthorized', 'bad callback signature')
+      return reply.type('text/plain').send(echo)
+    })
+    app.post('/v1/wecom/callback', async (req, reply) => {
+      if (typeof req.body !== 'string') throw new HttpError(400, 'invalid_request', 'the callback body is XML')
+      // WeCom repeats a callback that is not answered within five seconds; handling is idempotent by message id.
+      if (!(await ch.receive(req.query as Record<string, string>, req.body))) throw new HttpError(401, 'unauthorized', 'bad callback signature')
+      return reply.type('text/plain').send('success')
+    })
+  }
+
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return { app, bot, orch }
+  return { app, bot, orch, wecom, syncAs }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

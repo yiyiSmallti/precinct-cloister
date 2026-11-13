@@ -40,14 +40,15 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | POST | `/internal/v1/tasks` | `{spec: TaskSpec, return_to: device_id}`；调用前租约须已转给任务（holder kind `task`） |
 | GET | `/internal/v1/tasks/{id}` | `task_state` |
 | GET | `/internal/v1/tasks/{id}/events?after=<seq>` | 事件，按 seq 升序 |
-| POST | `/internal/v1/tasks/{id}/pause` | 停沙盒、回写、记快照、交还租约 |
+| POST | `/internal/v1/tasks/{id}/pause` | 停沙盒、回写、记快照、交还租约。可带 `{expected_run: n}`：任务已不在第 n 次运行则 409 `run_changed`（watchdog 用） |
 | POST | `/internal/v1/tasks/{id}/resume` | `{snapshot_id, lease_token}`，从快照起新沙盒，同一 session |
 | POST | `/internal/v1/tasks/{id}/cancel` | 停沙盒，不回写，交还租约 |
 | POST | `/internal/v1/tasks/{id}/input` | 一行 JSON 写到沙盒 stdin |
 | GET | `/internal/v1/snapshots/{id}` | 快照 |
 | POST | `/internal/v1/daily/{user}` | `{org_id, dsh_version, lease_token?}`；起该用户的 daily 回合进程，已在跑则原样返回（`started: false`） |
 | GET | `/internal/v1/daily/{user}` | `{state: running\|stopped, runner_id?}` |
-| DELETE | `/internal/v1/daily/{user}` | 停掉（bot 切到设备时） |
+| DELETE | `/internal/v1/daily/{user}` | 停掉（bot 切到设备时）。带 `?purge=1`：成员退出组织，停掉后删除他的 bot 工作区目录 |
+| GET | `/internal/v1/daily/{user}/export` | 该用户 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar，退出组织前导出用；没有则 404 |
 | GET | `/internal/v1/health` | 健康 |
 
 对外的 `/v1/tasks`（contracts v1 api.md "云端任务"）由 bothost 用 org_token 鉴权后转到这里。
