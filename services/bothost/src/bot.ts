@@ -17,6 +17,14 @@ import { id, sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import type { Config } from './config.ts'
+import { SWITCH_ACTION, type WecomChannel } from './wecom.ts'
+
+/**
+ * The org bot's place in the per-user tables: the Router instance on organization-level Sources (WeCom groups). The
+ * colon keeps it apart from members, whose ids are WeCom userids and cannot contain one. It has the cloud instance
+ * only, no devices, and only observes: nothing it sends goes out.
+ */
+export const ORG_BOT = 'org:bot'
 
 const BOT_LOCK = 727006
 /** access's per-device publish lock (events.ts); taken here for all of a user's devices in sorted order. */
@@ -51,6 +59,8 @@ const view = (r: InstanceRow) => ({
 
 export function registerBot(app: FastifyInstance, d: BotDeps) {
   const { db, events, HttpError } = d
+  /** The WeCom channel, once main has started it (it needs this module's routes to deliver what it receives). */
+  let wecom: WecomChannel | undefined
   const cloudId = (user: string) => `bi_cloud_${user}`
   const botLease = (user: string) => `/v1/leases/${encodeURIComponent(`bot:${user}`)}`
 
@@ -88,6 +98,9 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       const r = await c.query('INSERT INTO bot_outbox(org_user_id, message_id, message, turn_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, m.id, m, turnId ?? null])
       if (!r.rowCount) continue
       await toUser(c, user, { type: 'outbox.message', message: m }); n++
+      if (user === ORG_BOT) continue
+      // WeCom: replies on a wecom channel, and pushes of what needs the user's attention (wecom.ts).
+      await wecom?.enqueue(c, user, m, async () => (await onlineDevices(c, user)).length > 0)
     }
     return n
   }
@@ -95,6 +108,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   /** Stores a Trigger once and delivers what is pending. Returns false when the id was already known. */
   async function route(c: pg.PoolClient, user: string, trigger: any) {
     await lockUser(c, user)
+    // Nothing is taken in for someone who left: their bot is being (or has been) destroyed.
+    if ((await c.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [user])).rowCount) return false
     await ensureCloud(c, user)
     const r = await c.query('INSERT INTO bot_triggers(org_user_id, trigger_id, trigger) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [user, trigger.id, trigger])
     if (r.rowCount) await dispatch(c, user)
@@ -154,7 +169,13 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   app.post('/v1/bot/instances/:id/activate', async req => {
     const a = await d.deviceAuth(req)
     const b = d.body(req, 'api#/$defs/bot_activate')
-    const instanceId = (req.params as Record<string, string>).id
+    return activate(a, (req.params as Record<string, string>).id, b)
+  })
+  /**
+   * Makes an instance the active one (architecture 4.6). The caller is a device of the user, or the user acting from
+   * WeCom (no device): that way only the cloud instance can be chosen, and the lease is taken on the user's behalf.
+   */
+  async function activate(a: Caller, instanceId: string, b: { force?: boolean }, via = 'client') {
     let leftCloud = false
     const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
@@ -163,6 +184,7 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       if (!target) throw new HttpError(404, 'not_found', 'instance not found')
       const current = all.find(i => i.state === 'active')
       if (current?.instance_id === target.instance_id) return view(target)
+      if (!a.device && target.kind !== 'cloud') throw new HttpError(403, 'forbidden', 'only the cloud instance can be chosen without a device')
       if (target.kind === 'device') {
         const dev = (await c.query('SELECT state FROM devices WHERE device_id = $1', [target.device_id])).rows[0]
         if (dev?.state !== 'approved') throw new HttpError(403, 'forbidden', 'the device is no longer approved')
@@ -176,7 +198,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       const held = (await c.query('SELECT lease_token FROM bot_cloud_leases WHERE org_user_id = $1', [a.user])).rows[0]
       let lease: any
       if (held && current?.kind === 'cloud') lease = await d.syncAs(a.user, 'POST', `${botLease(a.user)}/transfer`, { lease_token: held.lease_token, to }).catch(() => undefined)
-      if (!lease) lease = await d.syncAsDevice(a, 'POST', `${botLease(a.user)}/reclaim`, { to, reason: b.force ? 'forced primary switch' : `primary switch to ${target.instance_id}` })
+      const reason = `${b.force ? 'forced primary switch' : `primary switch to ${target.instance_id}`}${via === 'client' ? '' : ` (from ${via})`}`
+      if (!lease) lease = a.device ? await d.syncAsDevice(a, 'POST', `${botLease(a.user)}/reclaim`, { to, reason }) : await d.syncAs(a.user, 'POST', `${botLease(a.user)}/reclaim`, { to, reason })
       if (target.kind === 'cloud') {
         await c.query(`INSERT INTO bot_cloud_leases(org_user_id, lease_token, generation) VALUES ($1, $2, $3)
           ON CONFLICT (org_user_id) DO UPDATE SET lease_token = EXCLUDED.lease_token, generation = EXCLUDED.generation`, [a.user, lease.lease_token, lease.generation])
@@ -186,7 +209,7 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       if (open.length) await c.query('UPDATE bot_triggers SET turn_id = NULL WHERE org_user_id = $1 AND turn_id = ANY($2) AND NOT done', [a.user, open.map(r => r.turn_id)])
       await c.query("UPDATE bot_instances SET state = 'standby', lease_generation = NULL WHERE org_user_id = $1 AND state = 'active'", [a.user])
       const row = (await c.query("UPDATE bot_instances SET state = 'active', lease_generation = $2, last_seen = now(), offline_noticed_at = NULL WHERE instance_id = $1 RETURNING *", [target.instance_id, lease.generation])).rows[0]
-      if (b.force) await audit(c, { origin: 'bothost', actor: a.user, action: 'bot.force_switch', resource: `bot:${a.user}`, reason: `to ${target.instance_id}${current ? ` from ${current.instance_id}` : ''}` })
+      if (b.force) await audit(c, { origin: 'bothost', actor: a.user, action: 'bot.force_switch', resource: `bot:${a.user}`, reason: `to ${target.instance_id}${current ? ` from ${current.instance_id}` : ''}${via === 'client' ? '' : ` via ${via}`}` })
       await toUser(c, a.user, { type: 'bot.instance', instance: view(row) })
       await dispatch(c, a.user)
       leftCloud = current?.kind === 'cloud'
@@ -194,7 +217,7 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     })
     if (leftCloud) d.onCloudLeft?.(a.user)
     return result
-  })
+  }
 
   // ---------- sources ----------
   app.post('/v1/bot/messages', async (req, reply) => {
@@ -214,9 +237,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   })
   app.post('/v1/deliveries', async (req, reply) => {
     const a = await d.bizAuth(req, 'inbox.post:')
+    if (a.user === ORG_BOT) throw new HttpError(403, 'forbidden', 'the org bot only observes')
     const b = d.body(req, 'api#/$defs/delivery_request')
     if (a.scope !== `inbox.post:${b.to_org_user_id}`) throw new HttpError(403, 'forbidden', `scope ${a.scope} does not cover ${b.to_org_user_id}`)
-    if (!(await db.query('SELECT 1 FROM users WHERE org_user_id = $1', [b.to_org_user_id])).rowCount) throw new HttpError(404, 'not_found', 'no such member')
+    if (!(await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [b.to_org_user_id])).rowCount) throw new HttpError(404, 'not_found', 'no such member')
     const trigger = {
       id: id('trg_delivery'), source: 'delivery', threads: [{ source: 'delivery', id: a.user }], actor: { source: 'delivery', id: a.user },
       human: false, at: new Date().toISOString(), text: b.text, meta: { kind: b.kind ?? 'info', ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}) }
@@ -256,31 +280,81 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   app.post('/v1/bot/actions/:id', async (req, reply) => {
     const a = await d.deviceAuth(req)
     const b = d.body(req, 'api#/$defs/action_response')
-    const actionId = (req.params as Record<string, string>).id
-    await tx(db, async c => {
-      const msg = (await c.query('SELECT message FROM bot_outbox WHERE org_user_id = $1 AND message_id = $2', [a.user, b.message_id])).rows[0]?.message
-      if (!msg) throw new HttpError(404, 'not_found', 'message not found')
-      const action = (msg.actions ?? []).find((x: any) => x.id === actionId && x.kind === b.kind)
-      if (!action) throw new HttpError(400, 'invalid_request', `message has no ${b.kind} action ${actionId}`)
-      // Settled here, once, without waking the engine.
-      const ins = await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [a.user, b.message_id, actionId, b.kind])
-      if (!ins.rowCount) {
-        const prev = (await c.query('SELECT action_id FROM bot_actions WHERE org_user_id = $1 AND message_id = $2', [a.user, b.message_id])).rows[0]
-        if (prev.action_id !== actionId) throw new HttpError(409, 'conflict', `message ${b.message_id} was already settled with ${prev.action_id}`)
-        return
-      }
-      await audit(c, { origin: 'bothost', actor: a.user, action: `bot.action_${b.kind}`, resource: `message:${b.message_id}/${actionId}` })
-      // A ticket-bound message gets a follow-up Trigger on the same source and thread (daily-tools host interface).
-      if (msg.ticketId) {
-        await route(c, a.user, {
-          id: `trg_action_${sha256(`${b.message_id}|${actionId}`).slice(0, 32)}`, source: msg.channel.source,
-          threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: a.user }, human: true,
-          at: new Date().toISOString(), text: action.label, channel: msg.channel, meta: { action: { messageId: b.message_id, actionId, kind: b.kind } }
-        })
-      }
-    })
+    await tx(db, c => settle(c, a.user, b.message_id, (req.params as Record<string, string>).id, b.kind))
     return reply.code(204).send()
   })
+  /**
+   * Settles a confirm / reject / later action of one of the user's messages: once, without waking the engine. The
+   * same action again is fine; another action of an already settled message is a conflict. Returns the action.
+   */
+  async function settle(c: pg.PoolClient, user: string, messageId: string, actionId: string, kind: string, via = 'client') {
+    const msg = (await c.query('SELECT message FROM bot_outbox WHERE org_user_id = $1 AND message_id = $2', [user, messageId])).rows[0]?.message
+    if (!msg) throw new HttpError(404, 'not_found', 'message not found')
+    const action = (msg.actions ?? []).find((x: any) => x.id === actionId && x.kind === kind)
+    if (!action) throw new HttpError(400, 'invalid_request', `message has no ${kind} action ${actionId}`)
+    const ins = await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, messageId, actionId, kind])
+    if (!ins.rowCount) {
+      const prev = (await c.query('SELECT action_id FROM bot_actions WHERE org_user_id = $1 AND message_id = $2', [user, messageId])).rows[0]
+      if (prev.action_id !== actionId) throw new HttpError(409, 'conflict', `message ${messageId} was already settled with ${prev.action_id}`)
+      return action
+    }
+    await audit(c, { origin: 'bothost', actor: user, action: `bot.action_${kind}`, resource: `message:${messageId}/${actionId}`, ...(via === 'client' ? {} : { reason: `via ${via}` }) })
+    // The user's other surfaces (devices) learn that the message is settled.
+    await toUser(c, user, { type: 'outbox.settled', settled: { message_id: messageId, action_id: actionId, kind } })
+    // A ticket-bound message gets a follow-up Trigger on the same source and thread (daily-tools host interface).
+    if (msg.ticketId) {
+      await route(c, user, {
+        id: `trg_action_${sha256(`${messageId}|${actionId}`).slice(0, 32)}`, source: msg.channel.source,
+        threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: user }, human: true,
+        at: new Date().toISOString(), text: action.label, channel: msg.channel, meta: { action: { messageId, actionId, kind } }
+      })
+    }
+    return action
+  }
+
+  // ---------- WeCom (wecom.ts calls these) ----------
+  /** A member's direct message on WeCom: a Trigger in the same Thread as their client messages, answered on WeCom. */
+  async function wecomText(user: string, name: string, m: { msgId: string; text: string; agentId: string }) {
+    const trigger = {
+      id: `trg_wecom_${sha256(`${user}|${m.msgId}`).slice(0, 32)}`, source: 'wecom', threads: [{ source: 'client', id: 'main' }, { source: 'wecom', id: user }],
+      actor: { source: 'wecom', id: user, name }, human: true, addressed: 'direct', at: new Date().toISOString(), text: m.text,
+      channel: { source: 'wecom', thread: user, address: { touser: user } }, meta: { msg_id: m.msgId, agent_id: m.agentId }
+    }
+    await tx(db, c => route(c, user, trigger))
+  }
+  /**
+   * A message in a WeCom group chat: a Trigger for the org bot (source wecom-group, no channel: nobody answers in the
+   * group). Group content is untrusted: only messages of members who joined count, and a chat that floods is cut off.
+   */
+  async function wecomGroupText(m: { chatId: string; from: string; msgId: string; text: string }, limits: { perMin: number; botName?: string }) {
+    const u = (await db.query('SELECT display_name, left_at FROM users WHERE org_user_id = $1', [m.from])).rows[0]
+    if (!u || u.left_at) return false
+    const recent = Number((await db.query(`SELECT count(*) AS n FROM bot_triggers WHERE org_user_id = $1 AND trigger->'meta'->>'chat_id' = $2
+      AND created_at > now() - interval '60 seconds'`, [ORG_BOT, m.chatId])).rows[0].n)
+    if (recent >= limits.perMin) return false
+    const trigger = {
+      id: `trg_wgroup_${sha256(`${m.chatId}|${m.msgId}`).slice(0, 32)}`, source: 'wecom-group', threads: [{ source: 'wecom-group', id: m.chatId }],
+      actor: { source: 'wecom', id: m.from, name: u.display_name ?? m.from }, human: true, ...(limits.botName && m.text.includes(`@${limits.botName}`) ? { addressed: 'mention' } : {}),
+      at: new Date().toISOString(), text: m.text, meta: { chat_id: m.chatId, msg_id: m.msgId }
+    }
+    return tx(db, c => route(c, ORG_BOT, trigger))
+  }
+  /** A button or numbered answer on WeCom. Never throws: the label says what happened. */
+  async function wecomAction(user: string, messageId: string, actionId: string, kind: string): Promise<{ ok: boolean; label: string }> {
+    try {
+      if (actionId === SWITCH_ACTION) {
+        await activate({ user }, cloudId(user), { force: true }, 'wecom')
+        return { ok: true, label: '已切回云端' }
+      }
+      const action = await tx(db, c => settle(c, user, messageId, actionId, kind, 'wecom'))
+      return { ok: true, label: action.label }
+    } catch (e) {
+      const code = (e as any).code
+      if (code === 'conflict') return { ok: false, label: '这条已经处理过了' }
+      app.log.warn(`wecom action ${actionId} on ${messageId}: ${(e as Error).message}`)
+      return { ok: false, label: '没有处理成功，请到 Alcove 里操作' }
+    }
+  }
 
   // ---------- local tasks (1.3.0; the engine side is in daily.ts) ----------
   /** Publishes to one device of the user, under the same lock order as toUser. */
@@ -340,5 +414,5 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return { accepted: n }
   })
 
-  return { route, fanOut, lockUser, toUser, toDevice, onlineDevices }
+  return { route, fanOut, lockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
 }

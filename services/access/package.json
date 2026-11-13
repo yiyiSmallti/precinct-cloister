@@ -19,6 +19,7 @@
     "./crypto": "./src/crypto.ts",
     "./db": "./src/db.ts",
     "./events": "./src/events.ts",
-    "./audit": "./src/audit.ts"
+    "./audit": "./src/audit.ts",
+    "./policy": "./src/policy.ts"
   }
 }

@@ -13,7 +13,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
-import { startFakeWecom } from './fake-wecom.ts'
+import { startFakeOrch } from './fake-orch.ts'
+import { startFakeWecom, type FakeMember } from './fake-wecom.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const reportDir = join(here, 'report')
@@ -107,11 +108,23 @@ export interface CloudEnv {
   waitEvent(taskId: string, type: string, ms?: number): Promise<{ e: any; all: any[] }>
   /** A business token signed like the orchestrator signs them (e.g. inbox.post:<user> for deliveries). */
   bizToken(sub: string, scope: string, ttlS?: number): string
+  /** The fake WeCom: what the app sent (sent, cardUpdates), and WeCom's side of the callback (say, click). */
+  wecom: Awaited<ReturnType<typeof startFakeWecom>>
+  /** Postgres URL of this run's database, for scenarios that look at state no API shows. */
+  databaseUrl: string
+  /** The stand-in orchestrator (opts.fakeOrch), where the scenario plays the runner. */
+  fakeOrch?: Awaited<ReturnType<typeof startFakeOrch>>
   stop(): Promise<void>
 }
 
 /** sandbox: false runs without containerd, Go and root (no orchestrator); fast presence makes device online/offline quick to observe. */
-export async function startCloud(name: string, opts: { bothost?: boolean; sandbox?: boolean; fastPresence?: boolean; bothostEnv?: Record<string, string> } = {}): Promise<CloudEnv> {
+export async function startCloud(name: string, opts: {
+  bothost?: boolean; sandbox?: boolean; fastPresence?: boolean; bothostEnv?: Record<string, string>; members?: FakeMember[]
+  /** Without sandbox: serve the orchestrator's internal API from a stand-in (fake-orch.ts). */
+  fakeOrch?: boolean
+  /** Start the watchdog (needs bothost and an orchestrator, real or stand-in), with these extra variables. */
+  watchdog?: Record<string, string>
+} = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
   const baseUrl = process.env.DATABASE_URL
   if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
@@ -124,7 +137,9 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
   await admin.query(`CREATE DATABASE ${dbName}`)
   const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
 
-  const wecom = await startFakeWecom()
+  const wecom = await startFakeWecom(opts.members ? { members: opts.members } : {})
+  // The app's callback Token and EncodingAESKey (43 characters of base64 for 32 bytes).
+  const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
   const orgKey = generateKeyPairSync('ed25519')
   const bizKey = generateKeyPairSync('ed25519')
   const port = 20000 + Math.floor(Math.random() * 20000)
@@ -158,6 +173,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
   const upstreamUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`
 
   const procs: CloudEnv['procs'] = []
+  let fakeOrch: CloudEnv['fakeOrch']
   const start = (pname: string, cmd: string, args: string[], env: Record<string, string | undefined>, cwd?: string) => {
     const p = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
     const rec = { name: pname, p, exited: new Promise(r => p.once('exit', r)), log: '' }
@@ -177,6 +193,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
     for (const r of [...procs].reverse()) if (r.p.exitCode === null) r.p.kill('SIGTERM')
     await Promise.all(procs.map(r => r.exited))
     upstream.close()
+    await fakeOrch?.close()
     await wecom.close()
     await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`)
     await admin.end()
@@ -217,14 +234,28 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
       }, orchDir)
       await ready(orch, orc, '/internal/v1/health')
     }
+    if (!sandbox && opts.fakeOrch) fakeOrch = await startFakeOrch(dbUrl.toString(), port + 2, serviceToken)
     if (opts.bothost) {
       const bh = start('bothost', process.execPath, [join(here, '../services/bothost/src/main.ts')], {
         ...common, PORT: String(port + 3), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
         CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e', CLOISTER_DAILY_HOST_PORT: String(port + 4),
+        WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret, WECOM_API_BASE: wecom.url,
+        WECOM_CALLBACK_TOKEN: cbToken, WECOM_CALLBACK_AES_KEY: cbAesKey,
         ...opts.bothostEnv
       })
       await ready(bothost, bh)
+      wecom.setCallback({ url: `${bothost}/v1/wecom/callback`, token: cbToken, aesKey: cbAesKey, agentId: '1000002' })
+    }
+    if (opts.watchdog) {
+      const wd = start('watchdog', process.execPath, [join(here, '../services/watchdog/src/main.ts')], {
+        ...common, CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_BOTHOST_URL: bothost, CLOISTER_ACCESS_URL: access, CLOISTER_SYNC_URL: sync,
+        ...opts.watchdog
+      })
+      for (let i = 0; !wd.log.includes('watchdog up'); i++) {
+        if (wd.p.exitCode !== null || i > 300) throw new Error(`watchdog did not start: ${wd.log.slice(-2000)}`)
+        await sleep(100)
+      }
     }
   } catch (e) {
     for (const r of procs) console.error(`\n${r.name} log:\n${r.log.slice(-4000)}`)
@@ -234,6 +265,7 @@ export async function startCloud(name: string, opts: { bothost?: boolean; sandbo
 
   const svc = (method: string, path: string, body?: unknown) => call(method, orch + path, { token: serviceToken, body })
   return {
+    wecom, databaseUrl: dbUrl.toString(), fakeOrch,
     access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, gatewaySecret, gatewayUrl, secretsRoot, namespace, seen, procs, svc, stop,
     async enroll(userid, dname) {
       wecom.setLogin(userid)

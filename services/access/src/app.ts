@@ -72,7 +72,9 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     let row = r.rows[0]
     if (!row) {
       const enc = seal(cfg.kek, randomBytes(32))
-      await q.query('INSERT INTO workspace_keys(org_user_id, key_version, key_enc) VALUES ($1, 1, $2) ON CONFLICT DO NOTHING', [orgUserId, enc])
+      // A new version after the retired ones: a member who left and joined again never gets the old key back.
+      await q.query(`INSERT INTO workspace_keys(org_user_id, key_version, key_enc)
+        SELECT $1, COALESCE(max(key_version), 0) + 1, $2 FROM workspace_keys WHERE org_user_id = $1 ON CONFLICT DO NOTHING`, [orgUserId, enc])
       row = (await q.query('SELECT key_version, key_enc FROM workspace_keys WHERE org_user_id = $1 AND retired_at IS NULL ORDER BY key_version DESC LIMIT 1', [orgUserId])).rows[0]
     }
     return { key_version: row.key_version, alg: 'AES-256-GCM', key_b64: unseal(cfg.kek, row.key_enc).toString('base64'), not_after: new Date(Date.now() + graceDays * 86400e3).toISOString() }
@@ -139,8 +141,11 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     const deviceId = id('dev')
     // Registration and its first grant commit together, so a failed grant leaves no stranded device behind.
     const out = await tx(db, async c => {
+      // Someone who just left: their cloud data must be gone before they start over, or the cleanup would take the new data.
+      if ((await c.query("SELECT 1 FROM leave_jobs WHERE org_user_id = $1 AND state = 'pending'", [member.userid])).rowCount)
+        throw new HttpError(409, 'conflict', 'your earlier membership is still being cleared; try again in a minute')
       await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
-        ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
+        ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, left_at = NULL, updated_at = now()`, [member.userid, member.name, member.department])
       await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
       if (typeof maxDevices === 'number') {
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
@@ -176,13 +181,35 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     })
   })
 
+  /**
+   * The member leaves or is removed (PRD F7): every device is revoked and told to wipe (now on its stream, or with
+   * 401 revoked + wipe on its next call), their workspace key is retired so it is never issued again, gateway tokens
+   * die, and a job is left for the bot host to treat their cloud data as policy says (memory.on_leave).
+   */
+  async function depart(c: Queryable, user: string, by: string, action: 'org.leave' | 'org.remove', origin: 'access' | 'console') {
+    const u = (await c.query('SELECT department, left_at FROM users WHERE org_user_id = $1 FOR UPDATE', [user])).rows[0]
+    if (!u) throw new HttpError(404, 'not_found', 'no such member')
+    if (u.left_at) throw new HttpError(409, 'invalid_state', 'the member has already left')
+    const snap = await snapshot(c, cfg.orgId, { org_user_id: user, department: u.department })
+    const mode = snap.rules?.memory?.on_leave === 'destroy' ? 'destroy' : 'export_then_destroy'
+    await c.query('UPDATE users SET left_at = now(), updated_at = now() WHERE org_user_id = $1', [user])
+    const devs = (await c.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE org_user_id = $1 AND state IN ('pending', 'approved') RETURNING device_id", [user, by])).rows
+    for (const d of devs.map(r => r.device_id as string).sort()) {
+      await events.publish(d, { type: 'device.state', device_state: 'revoked' }, c)
+      await events.publish(d, { type: 'wipe' }, c)
+    }
+    await c.query('UPDATE workspace_keys SET retired_at = now() WHERE org_user_id = $1 AND retired_at IS NULL', [user])
+    await c.query('DELETE FROM gateway_tokens WHERE org_user_id = $1', [user])
+    const jobId = id('leave')
+    await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
+    await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
+    await c.query("SELECT pg_notify('cloister_leave', $1)", [user])
+    return { job_id: jobId, mode, devices: devs.length }
+  }
+
   app.post('/v1/access/leave', async (req, reply) => {
     const a = await orgAuth(req)
-    await tx(db, async c => {
-      await c.query("UPDATE devices SET state = 'revoked', decided_by = $2 WHERE device_id = $1", [a.device, a.user])
-      await audit(c, { origin: 'access', actor: a.user, action: 'org.leave', resource: `device:${a.device}` })
-    })
-    events.close(a.device)
+    await tx(db, c => depart(c, a.user, a.user, 'org.leave', 'access'))
     return reply.code(204).send()
   })
 
@@ -303,6 +330,62 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
       return d
     })
     return deviceView(d)
+  })
+
+  // ---------- members leaving (PRD F7) ----------
+  app.post('/v1/admin/users/:id/remove', async req => {
+    const admin = adminAuth(req)
+    return tx(db, c => depart(c, (req.params as { id: string }).id, admin, 'org.remove', 'console'))
+  })
+  // The export made before a departed member's cloud data was destroyed (policy memory.on_leave: export_then_destroy).
+  app.get('/v1/admin/users/:id/export', async req => {
+    const admin = adminAuth(req)
+    const user = (req.params as { id: string }).id
+    const r = (await db.query('SELECT job_id, export, workspace IS NOT NULL AS has_workspace, created_at FROM leave_exports WHERE org_user_id = $1', [user])).rows[0]
+    if (!r) throw new HttpError(404, 'not_found', 'no export for this member')
+    await audit(db, { origin: 'console', actor: admin, action: 'memory.read', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export' })
+    return { org_user_id: user, job_id: r.job_id, created_at: new Date(r.created_at).toISOString(), has_workspace: r.has_workspace, export: r.export }
+  })
+  app.get('/v1/admin/users/:id/export/workspace', async (req, reply) => {
+    const admin = adminAuth(req)
+    const user = (req.params as { id: string }).id
+    const r = (await db.query('SELECT workspace FROM leave_exports WHERE org_user_id = $1', [user])).rows[0]
+    if (!r?.workspace) throw new HttpError(404, 'not_found', 'no bot workspace in the export of this member')
+    await audit(db, { origin: 'console', actor: admin, action: 'memory.read', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export, bot workspace' })
+    return reply.type('application/gzip').send(r.workspace)
+  })
+  // Handed over (or not wanted): the export is deleted.
+  app.delete('/v1/admin/users/:id/export', async (req, reply) => {
+    const admin = adminAuth(req)
+    const user = (req.params as { id: string }).id
+    const r = await db.query('DELETE FROM leave_exports WHERE org_user_id = $1', [user])
+    if (!r.rowCount) throw new HttpError(404, 'not_found', 'no export for this member')
+    await audit(db, { origin: 'console', actor: admin, action: 'memory.destroy', resource: `user:${user}`, on_behalf_of: user, reason: 'leave export deleted' })
+    return reply.code(204).send()
+  })
+
+  // The watchdog's latest probe of each service, and its own heartbeat (the row `watchdog`). Empty until one runs.
+  app.get('/v1/admin/health', async req => {
+    adminAuth(req)
+    const has = (await db.query("SELECT to_regclass('watchdog_health') AS t")).rows[0].t
+    if (!has) return []
+    const r = await db.query('SELECT target, ok, detail, checked_at, changed_at FROM watchdog_health ORDER BY target')
+    return r.rows.map(x => ({ target: x.target, ok: x.ok, ...(x.detail ? { detail: x.detail } : {}), checked_at: new Date(x.checked_at).toISOString(), changed_at: new Date(x.changed_at).toISOString() }))
+  })
+
+  // What the org bot (WeCom groups, observe only) decided: by default the ones it would have accepted.
+  app.get('/v1/admin/org-bot/decisions', async req => {
+    adminAuth(req)
+    const q = req.query as Record<string, string>
+    if (!(await db.query("SELECT to_regclass('org_bot_decisions') AS t")).rows[0].t) return []
+    const r = await db.query(`SELECT d.decision_id, d.trigger_id, d.kind, d.would_accept, d.reason, d.at, t.trigger FROM org_bot_decisions d
+      LEFT JOIN bot_triggers t ON t.org_user_id = 'org:bot' AND t.trigger_id = d.trigger_id
+      WHERE ($1::boolean IS NULL OR d.would_accept = $1) ORDER BY d.at DESC, d.decision_id LIMIT $2`,
+    [q.would_accept === undefined ? true : q.would_accept === 'all' ? null : q.would_accept === 'true', Math.min(Number(q.limit ?? 200) || 200, 1000)])
+    return r.rows.map(x => ({
+      decision_id: x.decision_id, trigger_id: x.trigger_id, kind: x.kind, would_accept: x.would_accept, ...(x.reason ? { reason: x.reason } : {}), at: new Date(x.at).toISOString(),
+      ...(x.trigger ? { source: x.trigger.source, chat_id: x.trigger.meta?.chat_id, actor: x.trigger.actor, text: x.trigger.text, ...(x.trigger.addressed ? { addressed: x.trigger.addressed } : {}) } : {})
+    }))
   })
 
   app.get('/v1/admin/audit', async req => {

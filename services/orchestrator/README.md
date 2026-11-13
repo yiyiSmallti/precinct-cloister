@@ -47,7 +47,8 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | GET | `/internal/v1/snapshots/{id}` | 快照 |
 | POST | `/internal/v1/daily/{user}` | `{org_id, dsh_version, lease_token?}`；起该用户的 daily 回合进程，已在跑则原样返回（`started: false`） |
 | GET | `/internal/v1/daily/{user}` | `{state: running\|stopped, runner_id?}` |
-| DELETE | `/internal/v1/daily/{user}` | 停掉（bot 切到设备时） |
+| DELETE | `/internal/v1/daily/{user}` | 停掉（bot 切到设备时）。带 `?purge=1`：成员退出组织，停掉后删除他的 bot 工作区目录 |
+| GET | `/internal/v1/daily/{user}/export` | 该用户 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar，退出组织前导出用；没有则 404 |
 | GET | `/internal/v1/health` | 健康 |
 
 对外的 `/v1/tasks`（contracts v1 api.md "云端任务"）由 bothost 用 org_token 鉴权后转到这里。

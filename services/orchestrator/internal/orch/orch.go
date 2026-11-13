@@ -356,7 +356,7 @@ func (m *Manager) pump(taskID string, r *run) {
 		if err != nil {
 			continue
 		}
-		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Error: e.Error})
+		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Tool: e.Tool, Error: e.Error})
 	}
 	<-r.h.Exited()
 	if code := r.h.ExitCode(); code == 0 {

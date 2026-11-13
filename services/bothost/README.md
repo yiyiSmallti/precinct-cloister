@@ -1,6 +1,6 @@
 # services/bothost
 
-Cloister bot host（SPEC 3.3）。已实现：云端任务（对外 `/v1/tasks`，任务事件作为 `task.event` 推到设备事件流）；日常 bot 的宿主部分（contracts v1 api.md "日常 bot"：BotInstance 注册与切换、客户端消息与成员间投递两个 Source、按激活实例串行交付回合、Outbox 分发、按钮落账）；云端 daily 回合进程的宿主端（Dovetail daily-tools 宿主接口 v1：唤醒、交付、Outbox、空闲退出）与宿主侧日程。还没做：企微 Source、总 bot、bot 工作区与设备之间的复制（sync 的 bot 变更流）。
+Cloister bot host（SPEC 3.3）。已实现：云端任务（对外 `/v1/tasks`，任务事件作为 `task.event` 推到设备事件流）；日常 bot 的宿主部分（contracts v1 api.md "日常 bot"：BotInstance 注册与切换、客户端消息与成员间投递两个 Source、按激活实例串行交付回合、Outbox 分发、按钮落账）；云端 daily 回合进程的宿主端（Dovetail daily-tools 宿主接口 v1：唤醒、交付、Outbox、空闲退出）与宿主侧日程；企微通道（单聊对话、推送、按钮落账、熔断）；总 bot（企微群消息，只观察）；watchdog 暂停任务后的 Trigger 与通知；成员退出后的云端数据导出与销毁。还没做：bot 工作区从云端回合进程到 sync 的复制（设备一侧的推送与冲突交还在 sync 里已有）、企微通讯录同步、非文字的企微消息。
 
 ## 运行
 
@@ -30,6 +30,14 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `CLOISTER_SCHEDULE_LATE_S` | 晚于原定时间这么久才发出的提醒在文本前注明原定时间，默认 60 |
 | `CLOISTER_LOCAL_TASKS` | `online`（默认）：引擎握手时用户有设备在线就声明 `task.local`，这次运行里的任务交给设备、用户确认后在本机跑；`off`：任务一律在云端 runner 里跑 |
 | `CLOISTER_LOCAL_TASK_ANSWER_S` | 本机任务确认卡没人回答多久按拒绝处理，默认 300 |
+| `CLOISTER_TIMEZONE` | 策略里本地时间窗口（`daily_bot.proactive_push_hours`）用的时区，默认 `Asia/Shanghai` |
+| `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_AES_KEY` | 企微应用"接收消息"的 Token 与 EncodingAESKey；两个都给了才开企微通道，此时还需要 `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET`（可选 `WECOM_API_BASE`） |
+| `WECOM_BUTTONS` | `off` 时确认类消息一律发编号文本，不发按钮卡片 |
+| `WECOM_SEND_MAX_ATTEMPTS` / `WECOM_RETRY_BASE_S` / `WECOM_RETRY_MAX_S` | 发送失败的重试次数上限（默认 8）与退避（默认 2 秒起、封顶 300 秒） |
+| `WECOM_BREAKER_THRESHOLD` / `WECOM_BREAKER_OPEN_S` | 连续失败多少次熔断（默认 5）、熔断多久（默认 30 秒） |
+| `WECOM_INBOUND_PER_MIN` / `WECOM_GROUP_PER_MIN` | 单个成员单聊、单个群每分钟最多收多少条（默认 30、60），超出的丢弃 |
+| `WECOM_HELD_RECHECK_S` | 等推送时段的消息多久再看一次，默认 60 |
+| `WECOM_BOT_NAME` | 应用在群里的名字；群消息里有 `@<名字>` 时 Trigger 标 `addressed: mention` |
 
 ## 行为
 
@@ -76,6 +84,24 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 - 回执：触发后通知持有引擎的副本发 `schedule.fired`，引擎不在时下次握手后补发。
 - 设备激活时，云端建的日程仍由云端触发并发到所有设备。设备上建的日程只有设备知道，由设备侧 daily 边车触发（cloister 插件在 bot 工作区同步做出来之前总是告诉它 `org.primary: true`），两边不会重复；同步上线后改为持租约的一方触发。
 
+## 企微通道
+
+回调地址是 `<本服务>/v1/wecom/callback`，在企微应用的"接收消息"里配置；企微用 GET 校验 URL，之后用 POST 送消息和事件，都按企微的方式验签、解密（[`src/wecom.ts`](src/wecom.ts)）。
+
+- 单聊：已加入组织的成员发的文字消息成为 `wecom` Trigger，主线程是他在客户端的 `main`，回复通道是企微；同一个 `MsgId` 只算一次。没加入组织、策略关了企微对话（`channels.enabled` 不含 `wecom` 或 `daily_bot.wecom_conversation: false`）、不是文字，各回一句固定的话，不唤醒引擎。每人每分钟超过上限的消息丢弃，提示一次。
+- 发送：`channel.source` 是 `wecom` 的消息发到企微；`client` 通道上目的为 attention 的消息也推到企微，result 只在本人没有设备在线时推。推送看策略 `channels.proactive_push` 和 `daily_bot.proactive_push_hours`（发送时判断，时段外的先等，不挡后面的回复）。消息在入 Outbox 的事务里进 `bot_wecom_out`，按成员顺序发；失败退避重试，企微不认识收件人就丢弃，连续失败到阈值后暂停一会儿。
+- 按钮：confirm / reject / later 发成按钮卡片，点了由宿主落账（审计里注明 via wecom）、把卡片换成所选项，本人各设备收到 `outbox.settled`；卡片发不出去时改发编号文本，回数字落账。已经落过账的再点，卡片显示"这条已经处理过了"。
+- 切回云端：主力设备离线的提示在企微上带"切回云端"按钮，点了强制把 bot 切回云端实例，排队的消息随即交给云端。
+
+## 总 bot
+
+伪用户 `org:bot`，只有云端实例。带 `ChatId` 的企微回调是群消息：发送者是已加入的成员、这个群没超过每分钟上限时，成为总 bot 的 `wecom-group` Trigger（没有回复通道）。总 bot 的引擎握手得到 `acceptMode: "observe"`、空的 `trustedSources`、能力 `decisions`，用 `decision.recorded {decision: {id, triggerId, kind, wouldAccept?, reason?, at}}` 上报决策，存 `org_bot_decisions`；控制台看 `GET /v1/admin/org-bot/decisions`（在 access 上）。它什么都做不了：`channel.send` 回 `dropped`，日程和本机任务回 `-32021`，用它的 business token 派任务或投递是 403。成员的 bot 不上报决策。成员 bot 的握手也带 `acceptMode`，取自策略 `daily_bot.accept_mode`。
+
+## watchdog 通知与退出组织
+
+- `POST /internal/v1/bot/watchdog`（服务令牌）：watchdog 暂停了某成员的云端任务后调用。给该成员路由一条 `watchdog` Trigger（`meta` 里有 task_id、ticket_id、rule、detail、snapshot_id、`notified: true`），并直接发一条带 `alcove://task/<id>` 链接的通知；按任务和运行次数幂等。
+- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、sync 里的 bot 工作区变更流（`DELETE /v1/sync/bot`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
+
 ## 测试
 
-`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。
+`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。

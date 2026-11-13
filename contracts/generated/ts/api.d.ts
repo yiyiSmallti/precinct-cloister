@@ -56,6 +56,13 @@ export type Event = {
     options?: string[]
   }
   /**
+   * progress: the tool call this progress is about, when the runner reports it. args_hash is a digest of the arguments, never the arguments themselves; the watchdog compares consecutive calls with it.
+   */
+  tool?: {
+    name: string
+    args_hash?: string
+  }
+  /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
   snapshot_id?: string
@@ -221,6 +228,7 @@ export interface ServerEvent {
     | 'task.event'
     | 'device.state'
     | 'local_task'
+    | 'outbox.settled'
   policy_version?: number
   lease?: Lease
   instance?: BotInstance
@@ -238,6 +246,20 @@ export interface ServerEvent {
   event?: Event
   device_state?: 'pending' | 'approved' | 'rejected' | 'revoked'
   local_task?: LocalTaskEvent
+  /**
+   * outbox.settled: one of the user's messages had a confirm / reject / later action settled (here or on WeCom); every device drops its buttons.
+   */
+  settled?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    message_id: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    action_id: string
+    kind: 'confirm' | 'reject' | 'later'
+  }
 }
 /**
  * Single-writer lease on an organization workspace or a bot workspace (same mechanism). Writes to sync carry lease_token; sync rejects a token whose generation is not current (fencing). Architecture 4.5, SPEC 3.2.

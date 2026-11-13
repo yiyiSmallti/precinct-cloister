@@ -13,7 +13,12 @@
     "c3": "node c3.ts",
     "bot": "node bot.ts",
     "daily": "node daily.ts",
-    "local-tasks": "node local-tasks.ts"
+    "local-tasks": "node local-tasks.ts",
+    "wecom": "node wecom.ts",
+    "c7": "node c7.ts",
+    "c6": "node c6.ts",
+    "c8": "node c8.ts",
+    "c4": "node c4.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",

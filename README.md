@@ -32,7 +32,8 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 - [contracts v1](contracts/README.md)（JSON Schema + [API 表](contracts/v1/api.md)）
 - [假端点](fake/README.md)
 - [接入层 services/access](services/access/README.md)（验收 C1：`npm run e2e:c1`）
+- [同步 services/sync](services/sync/README.md)、[bot 宿主 services/bothost](services/bothost/README.md)、[沙盒编排 services/orchestrator](services/orchestrator/README.md)、[watchdog services/watchdog](services/watchdog/README.md)
 
 ## 状态
 
-设计阶段。许可：商业许可，源码随私有化部署交付签约客户；正式许可文本待定（见 LICENSE）。
+首期开发中。已有：接入层、同步与租约、沙盒编排、bot 宿主（含企微单聊通道、总 bot、退出组织的云端数据处理）、watchdog，以及 C1–C8 的验收脚本（`npm run e2e:<名>`，报告写到 `e2e/report/`）。C3、C5、云端回合进程和 C7 的真实沙盒版本需要 root 与 containerd，在 CI 里跑；其余只要 Postgres。还没有：控制台前端与登录、策略三级合并、企微通讯录同步、组织知识、bot 工作区从云端回合进程到 sync 的复制、Helm。许可：商业许可，源码随私有化部署交付签约客户；正式许可文本待定（见 LICENSE）。

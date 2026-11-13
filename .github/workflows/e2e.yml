@@ -49,6 +49,31 @@ jobs:
         run: npm run e2e:local-tasks
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: WeCom channel (direct chat, pushes, buttons, breaker, switch back)
+        if: always()
+        run: npm run e2e:wecom
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C4 daily bot chain (bot host side; stand-in engine and orchestrator)
+        if: always()
+        run: npm run e2e:c4
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C6 org bot (WeCom group, observe only)
+        if: always()
+        run: npm run e2e:c6
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C7 watchdog (stand-in orchestrator)
+        if: always()
+        run: npm run e2e:c7
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: C8 leaving the organization
+        if: always()
+        run: npm run e2e:c8
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -92,6 +117,12 @@ jobs:
       - name: C4 cloud daily runner
         if: always()
         run: sudo -E env "PATH=$PATH" node e2e/daily.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - name: C7 watchdog against real sandboxes
+        if: always()
+        run: sudo -E env "PATH=$PATH" node e2e/c7.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock

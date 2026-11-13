@@ -56,6 +56,13 @@ export type Event = {
     options?: string[]
   }
   /**
+   * progress: the tool call this progress is about, when the runner reports it. args_hash is a digest of the arguments, never the arguments themselves; the watchdog compares consecutive calls with it.
+   */
+  tool?: {
+    name: string
+    args_hash?: string
+  }
+  /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
   snapshot_id?: string
