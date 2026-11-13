@@ -37,6 +37,7 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `WECOM_BREAKER_THRESHOLD` / `WECOM_BREAKER_OPEN_S` | 连续失败多少次熔断（默认 5）、熔断多久（默认 30 秒） |
 | `WECOM_INBOUND_PER_MIN` / `WECOM_GROUP_PER_MIN` | 单个成员单聊、单个群每分钟最多收多少条（默认 30、60），超出的丢弃 |
 | `WECOM_HELD_RECHECK_S` | 等推送时段的消息多久再看一次，默认 60 |
+| `WECOM_SEND_TIMEOUT_S` | 一条消息停在"发送中"超过这么久，视为发送方中途停了，重新排队（可能重发），默认 120 |
 | `WECOM_BOT_NAME` | 应用在群里的名字；群消息里有 `@<名字>` 时 Trigger 标 `addressed: mention` |
 
 ## 行为
@@ -89,8 +90,8 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 回调地址是 `<本服务>/v1/wecom/callback`，在企微应用的"接收消息"里配置；企微用 GET 校验 URL，之后用 POST 送消息和事件，都按企微的方式验签、解密（[`src/wecom.ts`](src/wecom.ts)）。
 
 - 单聊：已加入组织的成员发的文字消息成为 `wecom` Trigger，主线程是他在客户端的 `main`，回复通道是企微；同一个 `MsgId` 只算一次。没加入组织、策略关了企微对话（`channels.enabled` 不含 `wecom` 或 `daily_bot.wecom_conversation: false`）、不是文字，各回一句固定的话，不唤醒引擎。每人每分钟超过上限的消息丢弃，提示一次。
-- 发送：`channel.source` 是 `wecom` 的消息发到企微，收件人只能是这个 bot 的主人本人（地址里写了别人的不发，成员之间走投递）；`client` 通道上目的为 attention 的消息也推到企微，result 只在本人没有设备在线时推。推送看策略 `channels.proactive_push` 和 `daily_bot.proactive_push_hours`（发送时判断，时段外的先等，不挡后面的回复）。消息在入 Outbox 的事务里进 `bot_wecom_out`，按成员顺序发；失败退避重试，企微不认识收件人就丢弃，连续失败到阈值后暂停一会儿。
-- 按钮：confirm / reject / later 发成按钮卡片，点了由宿主落账（审计里注明 via wecom）、把卡片换成所选项，本人各设备收到 `outbox.settled`；卡片发不出去时改发编号文本，回数字落账（这条回复答的是哪条消息按 `MsgId` 记下，企微重发同一个回调不会落到别的消息上；在 Alcove 里处理过的消息也不再算"还开着的那一问"）。卡片里的深链以链接行写在正文，和纯文本一样。按钮和数字的含义在消息发出之前就已落库，所以成员在企微接口应答回来之前点的按钮不会丢；消息最终没发出去时这条记录会撤掉。已经落过账的再点，卡片显示"这条已经处理过了"。
+- 发送：`channel.source` 是 `wecom` 的消息发到企微，收件人只能是这个 bot 的主人本人（地址里写了别人的不发，成员之间走投递）；`client` 通道上目的为 attention 的消息也推到企微，result 只在本人没有设备在线时推。推送看策略 `channels.proactive_push` 和 `daily_bot.proactive_push_hours`（发送时判断，时段外的先等，不挡后面的回复）。消息在入 Outbox 的事务里进 `bot_wecom_out`，按成员顺序发：取出时连同"按钮和数字的含义"一起标记为发送中并提交，然后在不持有任何锁的情况下调企微接口，最后再写结果；同一个人排在后面的消息会等前一条发完。失败退避重试，企微不认识收件人就丢弃，连续失败到阈值后暂停一会儿。
+- 按钮：confirm / reject / later 发成按钮卡片，点了由宿主落账（审计里注明 via wecom）、把卡片换成所选项，本人各设备收到 `outbox.settled`；卡片发不出去时改发编号文本，回数字落账（选项超过九个时编号是两位数；这条回复答的是哪条消息按 `MsgId` 记下，企微重发同一个回调不会落到别的消息上；在 Alcove 里处理过的消息也不再算"还开着的那一问"）。卡片里的深链以链接行写在正文，和纯文本一样。按钮和数字的含义在消息发出之前就已落库，所以成员在企微接口应答回来之前点的按钮不会丢；消息最终没发出去时这条记录会撤掉。已经落过账的再点，卡片显示"这条已经处理过了"。
 - 切回云端：主力设备离线的提示在企微上带"切回云端"按钮，点了强制把 bot 切回云端实例，排队的消息随即交给云端。
 
 ## 总 bot
