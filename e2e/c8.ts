@@ -148,6 +148,14 @@ try {
     evRows.length > 0 && evRows.every(r => r.type === 'wipe' || r.type === 'device.state') && evRows.find(r => r.type === 'wipe')?.n === 3, evRows)
   step('a bot workspace write that was already authenticated when zhangsan left is refused once it gets to write (401 revoked): it cannot put memory back',
     staleRes.status === 401 && staleRes.json?.error === 'revoked' && Number((await db.query("SELECT count(*) AS n FROM bot_changes WHERE org_user_id = 'zhangsan'")).rows[0].n) === 0, [staleRes.status, staleRes.json])
+  // An engine that comes back for a member who left (a runner that was still starting) is refused at the handshake,
+  // so nothing it would write can reach the tables the cleanup just emptied.
+  const back = new Engine(env.dailyHost, env.serviceToken)
+  const helloBack = await back.hello('zhangsan', 'dr_after')
+  const wrote = await back.request('schedule.set', { schedule: { id: 'sch_after', at: new Date(Date.now() + 60000).toISOString(), timezone: 'Asia/Shanghai', action: { kind: 'notify', text: '退出之后新建的提醒' }, createdBy: { source: 'client', id: 'zhangsan' } } }, 5000)
+  back.close()
+  step('退出之后再连上来的引擎在握手就被拒，它要建的提醒也没有落库',
+    helloBack.error?.code === -32012 && !wrote.result && Number((await db.query("SELECT count(*) AS n FROM bot_schedules WHERE org_user_id = 'zhangsan'")).rows[0].n) === 0, [helloBack.error, wrote])
   const left = await botRows('zhangsan')
   step('then everything is destroyed: no bot record of zhangsan is left in the bot host or in sync, and the orchestrator was told to purge the bot workspace',
     left === 0 && orch.dailyStopped.some(x => x.user === 'zhangsan' && x.purge), { left, stopped: orch.dailyStopped })

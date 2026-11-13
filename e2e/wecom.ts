@@ -187,6 +187,18 @@ try {
   await wecom.say('zhangsan', '2', { msgId: '7300000000000000302' })
   const older = await waitSent('zhangsan', s => s.text === '已选择：先不提交')
   step('a new message with a number then answers the question that is still open', !!older && (await audit('bot.action_reject')).some(r => r.resource === 'message:out_num_old/hold'), older)
+  // Cards are off at WeCom (40008) and the text send is slow: the member sees the numbered text and answers before
+  // the app knows the send went through.
+  wecom.delaySends(1500)
+  await eng.send({ id: 'out_fb', channel: wecomCh('zhangsan'), kind: 'reply', text: '要把这版发给客户吗？', actions: [{ id: 'yes_fb', kind: 'confirm', label: '发' }, { id: 'no_fb', kind: 'reject', label: '不发' }] })
+  const fb = await waitSent('zhangsan', s => !!s.text?.includes('要把这版发给客户吗'))
+  const nFb = eng.triggers.length
+  await wecom.say('zhangsan', '1')
+  const fbAck = await waitSent('zhangsan', s => s.text === '已选择：发')
+  wecom.delaySends(0)
+  step('卡片退化成编号文本时，发送还在途中的那条数字回复也能落账（不会被当成普通消息发给引擎）',
+    fb?.msgtype === 'text' && !!fbAck && (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_fb/yes_fb') && eng.triggers.length === nFb, [fb?.text, fbAck])
+
   const many = Array.from({ length: 12 }, (_, i) => ({ id: `pick_${i + 1}`, kind: i === 11 ? 'reject' : 'confirm', label: `第 ${i + 1} 个时段` }))
   await eng.send({ id: 'out_many', channel: wecomCh('zhangsan'), kind: 'reply', text: '会议定在哪个时段？', actions: many })
   const sm = await waitSent('zhangsan', s => !!s.text?.includes('会议定在哪个时段'))

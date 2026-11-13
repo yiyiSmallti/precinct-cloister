@@ -28,7 +28,7 @@ import pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
-import { tx, type Db } from '@precinct/cloister-access/db'
+import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { snapshot } from '@precinct/cloister-access/policy'
 import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
@@ -94,6 +94,8 @@ class EngineConn {
   idleAsked = false; retryAt = 0
   /** task.launch requests waiting for the user's answer. */
   launching = 0
+  /** The member left: whatever is still queued on this connection is refused. */
+  departed = false
   private buf = ''
   inbound: Promise<unknown> = Promise.resolve()
   // A multibyte character can be split across chunks.
@@ -186,8 +188,26 @@ export class DailyHost {
     await Promise.allSettled([...this.flushing.values()])
   }
 
-  /** Drops the user's engine connection, if this replica holds it (the member left). */
-  kick(user: string) { this.conns.get(user)?.close() }
+  /**
+   * Drops the user's engine connection, if this replica holds it (the member left). Closing the socket is not a
+   * fence on its own: frames already read are queued in EngineConn.inbound and would still run, and another replica
+   * may hold the connection. `departed` stops the queued ones here; `member` below stops the rest, in the database.
+   */
+  kick(user: string) {
+    const c = this.conns.get(user)
+    if (!c) return
+    c.departed = true
+    c.close()
+  }
+  /**
+   * Refuses anything an engine asks for a member who left. Called under the same per-user lock the departure's
+   * cleanup takes, inside the writing transaction, so a request that slipped past the socket cannot recreate the
+   * member's records after the cleanup deleted them.
+   */
+  private async member(q: Queryable, user: string) {
+    if ((await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [user])).rowCount)
+      throw new RpcError(E.unauthorized, 'the member left the organization')
+  }
 
   // ---------- wake ----------
   private async listen() {
@@ -347,6 +367,7 @@ export class DailyHost {
     try {
       if (f.method === 'host.hello') return reply(await this.hello(c, f.params ?? {}))
       if (!c.hello) throw new RpcError(E.notReady, 'host.hello first')
+      if (c.departed) throw new RpcError(E.unauthorized, 'the member left the organization')
       reply(await this.method(c, f.method, f.params ?? {}))
     } catch (e) {
       if (e instanceof RpcError) fail(e)
@@ -469,6 +490,7 @@ export class DailyHost {
     const user = c.user
     const opened = await tx(this.d.db, async q => {
       await this.d.bot.lockUser(q, user)
+      await this.member(q, user)
       const row = (await q.query('SELECT state FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
       if (row) return true
       if (!(await this.d.bot.onlineDevices(q, user)).length) return false
@@ -547,6 +569,8 @@ export class DailyHost {
   async upsertSchedules(user: string, list: unknown[], replace = false) {
     const scheds = list.map(s => this.check(s))
     await tx(this.d.db, async q => {
+      await this.d.bot.lockUser(q, user)
+      await this.member(q, user)
       if (replace) await q.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND NOT (schedule_id = ANY($2))', [user, scheds.map(s => s.id)])
       for (const s of scheds) {
         // Resume after the last occurrence handled, so an echo of a fired schedule does not fire again.
