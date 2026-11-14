@@ -66,7 +66,9 @@ try {
     const before = model.results.length
     await say(`现在是什么模式？（第 ${n + 1} 问）`)
     const view = await until(() => model.results.slice(before).map(r => { try { return JSON.parse(r) } catch { return undefined } }).find(r => r?.eval?.value), 120000)
-    await until(() => sL.frames.filter(f => f.type === 'outbox.message' && f.message?.text === '查过了。').length >= ++asked, 60000)
+    // One more answer than before this question: counted once here, not in the check, which runs many times.
+    const replies = ++asked
+    await until(() => sL.frames.filter(f => f.type === 'outbox.message' && f.message?.text === '查过了。').length >= replies, 60000)
     return view as { eval: { revision: number; value: { mode: string } }; pause: { value: { paused: boolean } } } | undefined
   }
   let asked = 0

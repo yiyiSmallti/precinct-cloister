@@ -313,6 +313,10 @@ export class DailyHost {
     // engine that left first leaves it for the next one, which is told the same thing (it answers by message).
     const clicks = (await db.query('SELECT message_id, action_id, kind, settled_at FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked ORDER BY settled_at', [user])).rows
     for (const k of clicks) {
+      // Only to the engine that runs the bot. One that is still attached after the member moved the bot to a device
+      // (its runner is stopped best effort, and that takes a moment) must not apply a change to a bot it no longer
+      // runs: the click waits here until the cloud instance is the active one again.
+      if (!(await this.cloudActive(user))) return
       const conn = this.live(user); if (!conn) return
       await conn.request('action.settled', { messageId: k.message_id, actionId: k.action_id, kind: k.kind, at: new Date(k.settled_at).toISOString() })
       await db.query('UPDATE bot_actions SET acked = true WHERE org_user_id = $1 AND message_id = $2', [user, k.message_id])

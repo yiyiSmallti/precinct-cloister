@@ -121,8 +121,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   async function dispatch(c: pg.PoolClient, user: string) {
     const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
     if (active?.kind === 'cloud') {
-      // Delivered on commit; the cloud runner side takes it from there.
-      if ((await c.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
+      // Delivered on commit; the cloud runner side takes it from there. So is a click the engine asked to hear of and
+      // could not be told while the bot was on a device.
+      if ((await c.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)`, [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
       return
     }
     if (!active || active.kind !== 'device') return

@@ -13,7 +13,9 @@
 //   5. the engine is told twice for one click, or told of a click the host refused (another button of a settled card);
 //   6. no engine is attached at that moment: nothing asks for the runner, or the click is forgotten by the time one attaches;
 //   7. the engine goes away before it answers and the click is not delivered again;
-//   8. the click reaches another member's engine, or another member can click it.
+//   8. the click reaches another member's engine, or another member can click it;
+//   9. the member has moved the bot to a device, and the cloud engine, still connected for the moment, is told of a
+//      click and applies a change to a bot it no longer runs.
 //
 // Needs DATABASE_URL only. The engine is a stand-in attached straight to the bot host's daily-host port; the
 // orchestrator is a stand-in that records which runner the host asked for. Report: e2e/report/confirm.md.
@@ -93,6 +95,21 @@ try {
   const r2 = await until(() => eng.settled.find(p => p.messageId === 'confirm:p2'), 8000)
   step('the same question on WeCom is a button card; tapping 不改 there reaches the engine as action.settled with kind reject',
     card?.card.button_list.length === 2 && wc?.status === 200 && r2?.actionId === 'reject' && r2.kind === 'reject', [card?.card, wc?.status, r2])
+
+  // ---------- (9) an engine that no longer runs the bot ----------
+  // The member moves the bot to their device. The cloud engine's connection outlives that: stopping its runner is best
+  // effort and takes a moment. Who runs the bot is what the instances say, not which engine happens to be attached.
+  await eng.send(ask('confirm:p4', clientCh, '要这样修改吗？\neval.timeoutSeconds: 120 → 300'))
+  await sL.waitFor(f => f.type === 'outbox.message' && f.message?.id === 'confirm:p4')
+  const mine = await pub('POST', '/v1/bot/instances', L.token, { device_id: L.device })
+  const moved = await pub('POST', `/v1/bot/instances/${mine.json.instance_id}/activate`, L.token, {})
+  const c4 = await click(L.token, 'confirm:p4', 'confirm')
+  await sleep(2000)
+  step('the bot is on the member\'s device now and the cloud engine is still attached: a click is taken (204) but that engine is not told',
+    moved.status === 200 && c4.status === 204 && !eng.settled.some(p => p.messageId === 'confirm:p4'), [moved.status, c4.status, eng.settled.map(p => p.messageId)])
+  const back = await pub('POST', '/v1/bot/instances/bi_cloud_zhangsan/activate', L.token, { force: true })
+  const r4 = await until(() => eng.settled.find(p => p.messageId === 'confirm:p4'), 15000)
+  step('moved back to the cloud, the engine that runs the bot again is told of it, once', back.status === 200 && r4?.kind === 'confirm' && eng.settled.filter(p => p.messageId === 'confirm:p4').length === 1, [back.status, r4])
 
   // ---------- (8) nobody else ----------
   const other2 = engine()
