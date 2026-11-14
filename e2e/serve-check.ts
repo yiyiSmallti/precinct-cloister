@@ -49,5 +49,29 @@ try {
   if (p.exitCode === null) { p.kill('SIGKILL'); await exited }
   rmSync(dir, { recursive: true, force: true })
 }
+// A driver that gives up early (its own timeout, an interrupt) stops the launcher while the services are still coming
+// up. That must not leave behind the database it already created or the services it already started.
+{
+  const dir2 = mkdtempSync(join(tmpdir(), 'cloister-serve-check-'))
+  const file2 = join(dir2, 'env')
+  // Its own process group: after it exits, anything still in the group is a service it left running.
+  const q = spawn(process.execPath, [join(here, 'serve.ts'), file2], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  let log2 = ''; q.stdout.on('data', d => { log2 += d }); q.stderr.on('data', d => { log2 += d })
+  const done = new Promise<number | null>(r => q.once('exit', r))
+  // Mid-startup: the database exists, not every service is up, the variables file is not written yet.
+  let created: string[] = []
+  for (let i = 0; i < 200 && !created.length && q.exitCode === null; i++) { await sleep(50); created = (await databases()).filter(d => !before.includes(d)) }
+  const early = created.length === 1 && !existsSync(file2)
+  q.kill('SIGTERM')
+  const code = await Promise.race([done, sleep(60000).then(() => 'still running' as const)])
+  await sleep(300)
+  let groupAlive = true
+  try { process.kill(-q.pid!, 0) } catch { groupAlive = false }
+  const left = (await databases()).filter(d => !before.includes(d))
+  step('SIGTERM while it is still starting: it exits 0 without writing the variables file, and leaves no database and no service process behind',
+    early && code === 0 && !existsSync(file2) && left.length === 0 && !groupAlive, { early, code, wroteFile: existsSync(file2), left, groupAlive, log: log2.slice(-800) })
+  if (groupAlive) { try { process.kill(-q.pid!, 'SIGKILL') } catch {} }
+  rmSync(dir2, { recursive: true, force: true })
+}
 if (failed) process.exit(1)
 console.log('\nserve-check: all steps passed')

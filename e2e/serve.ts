@@ -9,15 +9,31 @@
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
 import { renameSync, writeFileSync } from 'node:fs'
-import { startCloud } from './cloud-env.ts'
+import { startCloud, type CloudEnv } from './cloud-env.ts'
 
 const file = process.argv[2]
 if (!file) { console.error('usage: node serve.ts <env-file>'); process.exit(2) }
 const USER = 'zhangsan'
-const env = await startCloud('serve', {
+// A driver that gives up (its own timeout, an interrupt) may stop this while the services are still coming up. By
+// then startCloud has created the database and started some of them, so the signal is only noted until it returns;
+// then everything it started is stopped as usual. Without a handler Node would exit at once and leave them behind.
+let env: CloudEnv | undefined
+let stopping = false, asked = false
+const stop = async (code: number) => {
+  if (stopping || !env) return
+  stopping = true
+  await env.stop().catch(e => { console.error(e); code = 1 })
+  process.exit(code)
+}
+const onSignal = () => { asked = true; void stop(0) }
+process.on('SIGTERM', onSignal)
+process.on('SIGINT', onSignal)
+
+env = await startCloud('serve', {
   bothost: true, sandbox: false, fakeOrch: true, fastPresence: true,
   members: [{ userid: USER, name: '张三', department: [2] }]
 })
+if (asked) await stop(0)
 // The fake WeCom signs in this member for every authorize round trip the driver makes.
 env.wecom.setLogin(USER)
 const vars: Record<string, string> = {
@@ -30,14 +46,5 @@ writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=$
 renameSync(file + '.tmp', file)
 console.log(`cloud up: access ${env.access}, bothost ${env.bothost}, sync ${env.sync}; variables in ${file}`)
 
-let stopping = false
-const stop = async (code: number) => {
-  if (stopping) return
-  stopping = true
-  await env.stop().catch(e => { console.error(e); code = 1 })
-  process.exit(code)
-}
-process.on('SIGTERM', () => void stop(0))
-process.on('SIGINT', () => void stop(0))
 // A service that dies takes the run with it: the driver would otherwise wait on a dead endpoint.
 for (const r of env.procs) void r.exited.then(() => { if (!stopping) { console.error(`${r.name} exited:\n${r.log.slice(-4000)}`); void stop(1) } })
