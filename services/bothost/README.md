@@ -97,7 +97,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 ## 总 bot
 
-伪用户 `org:bot`，只有云端实例。带 `ChatId` 的企微回调是群消息：发送者是已加入的成员、这个群没超过每分钟上限时，成为总 bot 的 `wecom-group` Trigger（没有回复通道）。总 bot 的引擎握手得到 `acceptMode: "observe"`、空的 `trustedSources`、能力 `decisions`，用 `decision.recorded {decision: {id, triggerId, kind, wouldAccept?, reason?, at}}` 上报决策，存 `org_bot_decisions`；控制台看 `GET /v1/admin/org-bot/decisions`（在 access 上）。它什么都做不了：`channel.send` 回 `dropped`，日程和本机任务回 `-32021`，用它的 business token 派任务或投递是 403。成员的 bot 不上报决策。成员 bot 的握手也带 `acceptMode`，取自策略 `daily_bot.accept_mode`。
+伪用户 `org:bot`，只有云端实例。带 `ChatId` 的企微回调是群消息：发送者是已加入的成员、这个群没超过每分钟上限时，成为总 bot 的 `wecom-group` Trigger（没有回复通道）。总 bot 的引擎握手得到 `acceptMode: "observe"`、空的 `trustedSources`、`observedSources: ["org"]`（群里的人引擎不认识也不该信，但要评估：不点名的话引擎会在看内容之前就全部忽略）、能力 `decisions`，用 `decision.recorded {decision: {id, triggerId, kind, wouldAccept?, reason?, at}}` 上报决策，存 `org_bot_decisions`；控制台看 `GET /v1/admin/org-bot/decisions`（在 access 上）。它什么都做不了：`channel.send` 回 `dropped`，日程和本机任务回 `-32021`，用它的 business token 派任务或投递是 403。成员的 bot 不上报决策。成员 bot 的握手也带 `acceptMode`，取自策略 `daily_bot.accept_mode`。
 
 ## watchdog 通知与退出组织
 

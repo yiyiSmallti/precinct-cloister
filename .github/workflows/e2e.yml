@@ -86,6 +86,50 @@ jobs:
         with:
           name: e2e-report
           path: e2e/report/
+  # C6 with the real engine: the daily package is built from precinct-dovetail (private: checked out with a read-only
+  # deploy key, its private half in this repository's secret DOVETAIL_DEPLOY_KEY) and run in the dsh version Alcove
+  # ships. It follows that repository's main, so a change there that no longer fits the bot host turns this red.
+  # A pull request from a fork or from Dependabot gets no secrets, so the checkout could only fail there, for a reason
+  # that has nothing to do with the change: the job runs for branches of this repository and shows as skipped otherwise.
+  c6-engine:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: yiyiSmallti/precinct-dovetail
+          ssh-key: ${{ secrets.DOVETAIL_DEPLOY_KEY }}
+          path: .deps/precinct-dovetail
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .deps/precinct-dovetail/go.mod
+          cache-dependency-path: .deps/precinct-dovetail/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .deps/precinct-dovetail/bundles/daily-tools/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: C6 org bot, real engine (WeCom group → assessed by the real daily-tools engine → would accept only)
+        run: npm run e2e:c6-engine
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          DOVETAIL_DIR: ${{ github.workspace }}/.deps/precinct-dovetail
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report-c6-engine
+          path: e2e/report/
   c5:
     # C5 and C3. Real containerd sandboxes: the runner's own containerd (installed with Docker), as root.
     # The variables the scenarios need are passed to sudo by name: the runner's sudo ignores -E.
