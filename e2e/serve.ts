@@ -5,6 +5,9 @@
 // needs neither containerd nor root.
 //
 // Usage: node serve.ts <env-file>     Needs DATABASE_URL.
+// CLOISTER_E2E_GATEWAY_URL, when set, is the gateway address devices are told: a driver that runs a real Gatehouse
+// picks where it will listen first, starts this, then starts Gatehouse there with the access address and
+// CLOISTER_E2E_GATEWAY_SECRET from <env-file>. Unset, devices are told an address nothing answers at.
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
@@ -31,7 +34,8 @@ process.on('SIGINT', onSignal)
 
 env = await startCloud('serve', {
   bothost: true, sandbox: false, fakeOrch: true, fastPresence: true,
-  members: [{ userid: USER, name: '张三', department: [2] }]
+  members: [{ userid: USER, name: '张三', department: [2] }],
+  gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined
 })
 if (asked) await stop(0)
 // From here on everything is up, so nothing may fail without taking it down again: a variables file that cannot be
