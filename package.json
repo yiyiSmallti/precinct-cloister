@@ -32,6 +32,7 @@
     "watchdog": "npm start -w @precinct/cloister-watchdog",
     "e2e:c6": "npm run c6 -w @precinct/cloister-e2e",
     "e2e:c8": "npm run c8 -w @precinct/cloister-e2e",
-    "e2e:c4": "npm run c4 -w @precinct/cloister-e2e"
+    "e2e:c4": "npm run c4 -w @precinct/cloister-e2e",
+    "e2e:serve-check": "npm run serve-check -w @precinct/cloister-e2e"
   }
 }

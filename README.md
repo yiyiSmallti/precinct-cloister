@@ -36,4 +36,4 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 
 ## 状态
 
-首期开发中。已有：接入层、同步与租约、沙盒编排、bot 宿主（含企微单聊通道、总 bot、退出组织的云端数据处理）、watchdog，以及 C1–C8 的验收脚本（`npm run e2e:<名>`，报告写到 `e2e/report/`）。C3、C5、云端回合进程和 C7 的真实沙盒版本需要 root 与 containerd，在 CI 里跑；其余只要 Postgres。还没有：控制台前端与登录、策略三级合并、企微通讯录同步、组织知识、bot 工作区从云端回合进程到 sync 的复制、Helm。许可：商业许可，源码随私有化部署交付签约客户；正式许可文本待定（见 LICENSE）。
+首期开发中。已有：接入层、同步与租约、沙盒编排、bot 宿主（含企微单聊通道、总 bot、退出组织的云端数据处理）、watchdog，以及 C1–C8 的验收脚本（`npm run e2e:<名>`，报告写到 `e2e/report/`）。C3、C5、云端回合进程和 C7 的真实沙盒版本需要 root 与 containerd，在 CI 里跑；其余只要 Postgres。别的仓库要对真实的 access、sync、bothost 跑自己的端到端时，用 `node e2e/serve.ts <变量文件>` 把这套环境常驻起来（编排器是替身，不需要 containerd）：precinct-dovetail 的 `e2e/d4-org-plugin.sh` 就是这样跑 cloister 插件的；`npm run e2e:serve-check` 验它起得来、变量齐全、停得干净。还没有：控制台前端与登录、策略三级合并、企微通讯录同步、组织知识、bot 工作区从云端回合进程到 sync 的复制、Helm。许可：商业许可，源码随私有化部署交付签约客户；正式许可文本待定（见 LICENSE）。
