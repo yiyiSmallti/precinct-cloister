@@ -18,6 +18,8 @@ export class Engine {
   private next = 1
   private waiting = new Map<number, (f: any) => void>()
   private serviceToken: string
+  /** Requests of these methods are recorded and left unanswered, as by an engine that goes away before it answers. */
+  mute = new Set<string>()
   constructor(dailyHost: string, serviceToken: string) {
     const [h, p] = dailyHost.split(':')
     this.serviceToken = serviceToken
@@ -29,7 +31,10 @@ export class Engine {
         const f = JSON.parse(this.buf.slice(0, i)); this.buf = this.buf.slice(i + 1)
         if (f.method) {
           this.got.push(f)
-          this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, result: f.method === 'source.deliver' ? { accepted: true, duplicate: false } : { ok: true } }) + '\n')
+          if (this.mute.has(f.method)) continue
+          const result = f.method === 'source.deliver' ? { accepted: true, duplicate: false }
+            : f.method === 'action.settled' ? { applied: f.params?.kind === 'confirm' } : { ok: true }
+          this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, result }) + '\n')
         } else this.waiting.get(f.id)?.(f)
       }
     })
@@ -52,6 +57,8 @@ export class Engine {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const t = this.triggers.find(pred); if (t) return t }
     return undefined
   }
+  /** The clicks the host reported (action.settled), in order. */
+  get settled() { return this.got.filter(f => f.method === 'action.settled').map(f => f.params) }
   send(message: Record<string, unknown>) { return this.request('channel.send', { message: { at: new Date().toISOString(), ...message } }, 10000) }
   close() { this.sock.destroy() }
 }

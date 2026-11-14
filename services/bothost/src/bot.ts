@@ -121,8 +121,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   async function dispatch(c: pg.PoolClient, user: string) {
     const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
     if (active?.kind === 'cloud') {
-      // Delivered on commit; the cloud runner side takes it from there.
-      if ((await c.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done LIMIT 1', [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
+      // Delivered on commit; the cloud runner side takes it from there. So is a click the engine asked to hear of and
+      // could not be told while the bot was on a device.
+      if ((await c.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)`, [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
       return
     }
     if (!active || active.kind !== 'device') return
@@ -288,15 +290,19 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return reply.code(204).send()
   })
   /**
-   * Settles a confirm / reject / later action of one of the user's messages: once, without waking the engine. The
-   * same action again is fine; another action of an already settled message is a conflict. Returns the action.
+   * Settles a confirm / reject / later action of one of the user's messages: once, and without waking the engine
+   * unless the message asked to hear of it (settlement "report"; see DailyHost: action.settled). The same action again
+   * is fine; another action of an already settled message is a conflict. Returns the action.
    */
   async function settle(c: pg.PoolClient, user: string, messageId: string, actionId: string, kind: string, via = 'client') {
     const msg = (await c.query('SELECT message FROM bot_outbox WHERE org_user_id = $1 AND message_id = $2', [user, messageId])).rows[0]?.message
     if (!msg) throw new HttpError(404, 'not_found', 'message not found')
     const action = (msg.actions ?? []).find((x: any) => x.id === actionId && x.kind === kind)
     if (!action) throw new HttpError(400, 'invalid_request', `message has no ${kind} action ${actionId}`)
-    const ins = await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, messageId, actionId, kind])
+    // A message that asked to hear of it (settlement "report") is how the engine learns the person's choice: the row
+    // waits, unacknowledged, until the engine has answered action.settled.
+    const report = msg.settlement === 'report'
+    const ins = await c.query('INSERT INTO bot_actions(org_user_id, message_id, action_id, kind, report) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING', [user, messageId, actionId, kind, report])
     if (!ins.rowCount) {
       const prev = (await c.query('SELECT action_id FROM bot_actions WHERE org_user_id = $1 AND message_id = $2', [user, messageId])).rows[0]
       if (prev.action_id !== actionId) throw new HttpError(409, 'conflict', `message ${messageId} was already settled with ${prev.action_id}`)
@@ -305,6 +311,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     await audit(c, { origin: 'bothost', actor: user, action: `bot.action_${kind}`, resource: `message:${messageId}/${actionId}`, ...(via === 'client' ? {} : { reason: `via ${via}` }) })
     // The user's other surfaces (devices) learn that the message is settled.
     await toUser(c, user, { type: 'outbox.settled', settled: { message_id: messageId, action_id: actionId, kind } })
+    // The engine is told (or its runner asked for) once this is committed.
+    if (report) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
     // A ticket-bound message gets a follow-up Trigger on the same source and thread (daily-tools host interface).
     if (msg.ticketId) {
       await route(c, user, {

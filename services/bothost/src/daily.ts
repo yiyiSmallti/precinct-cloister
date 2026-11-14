@@ -54,6 +54,11 @@ export const TRUSTED_SOURCES = ['org', 'wecom', 'schedule']
 // inferred candidate (and under accept mode observe, to record that it would have accepted) and never to take it as a
 // request (observedSources in host.hello).
 export const OBSERVED_SOURCES = ['org']
+// Where bot host can ask the member a yes or no for the engine and bring the answer back: the member's own
+// conversations, on their devices (`org` to the engine) and on WeCom. A message there with settlement "report" is
+// shown with its buttons, and the click comes back to the engine as action.settled; the engine may propose a change of
+// its settings only where that works (confirmSources in host.hello). Not the org bot: nobody may talk it into one.
+export const CONFIRM_SOURCES = ['org', 'wecom']
 export function toEngine(t: any): any {
   const keep = ENGINE_SOURCES.has(t.source)
   const src = t.source
@@ -254,16 +259,18 @@ export class DailyHost {
     const r = await this.d.orch('POST', `/internal/v1/daily/${encodeURIComponent(user)}`, { org_id: cfg.orgId, dsh_version: cfg.dshVersion, ...(lease ? { lease_token: lease } : {}) })
     this.log(`daily: runner ${r?.runner_id} for ${user} ${r?.started ? 'started' : 'already running'}`)
   }
-  /** Whether the user's engine has work waiting: a trigger, or a local task event it has not taken. */
+  /** Whether the user's engine has work waiting: a trigger, a local task event or a click it asked to hear of and has not taken. */
   private async pending(user: string) {
     return (await this.d.db.query(`SELECT EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
-      OR EXISTS (SELECT 1 FROM bot_local_task_updates WHERE org_user_id = $1 AND NOT acked) AS p`, [user])).rows[0].p as boolean
+      OR EXISTS (SELECT 1 FROM bot_local_task_updates WHERE org_user_id = $1 AND NOT acked)
+      OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked) AS p`, [user])).rows[0].p as boolean
   }
   /** Users with pending work on the cloud instance that no engine here is taking. */
   private async rescan() {
     await this.expireLocalTasks()
     const r = await this.d.db.query(`SELECT DISTINCT p.org_user_id FROM (
-        SELECT org_user_id FROM bot_triggers WHERE NOT done UNION SELECT org_user_id FROM bot_local_task_updates WHERE NOT acked) p
+        SELECT org_user_id FROM bot_triggers WHERE NOT done UNION SELECT org_user_id FROM bot_local_task_updates WHERE NOT acked
+        UNION SELECT org_user_id FROM bot_actions WHERE report AND NOT acked) p
       JOIN bot_instances i ON i.org_user_id = p.org_user_id AND i.state = 'active' AND i.kind = 'cloud'`)
     for (const row of r.rows) this.wake(row.org_user_id)
   }
@@ -301,6 +308,18 @@ export class DailyHost {
         await conn.request('task.update', { taskId: u.task_id, ticketId: u.ticket_id, event: u.event })
         await db.query('UPDATE bot_local_task_updates SET acked = true WHERE seq = $1', [u.seq])
       }
+    }
+    // Clicks the engine asked to hear of. Its answer is what settles a proposal, so a click stays until answered: an
+    // engine that left first leaves it for the next one, which is told the same thing (it answers by message).
+    const clicks = (await db.query('SELECT message_id, action_id, kind, settled_at FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked ORDER BY settled_at', [user])).rows
+    for (const k of clicks) {
+      // Only to the engine that runs the bot. One that is still attached after the member moved the bot to a device
+      // (its runner is stopped best effort, and that takes a moment) must not apply a change to a bot it no longer
+      // runs: the click waits here until the cloud instance is the active one again.
+      if (!(await this.cloudActive(user))) return
+      const conn = this.live(user); if (!conn) return
+      await conn.request('action.settled', { messageId: k.message_id, actionId: k.action_id, kind: k.kind, at: new Date(k.settled_at).toISOString() })
+      await db.query('UPDATE bot_actions SET acked = true WHERE org_user_id = $1 AND message_id = $2', [user, k.message_id])
     }
     for (;;) {
       if (!this.live(user) || !(await this.cloudActive(user))) return
@@ -424,7 +443,7 @@ export class DailyHost {
     // The org bot: group content is untrusted (no trusted sources) but is what it is there to look at (observed), it has
     // no schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
     if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], observedSources: OBSERVED_SOURCES, acceptMode, now: new Date().toISOString() }
-    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, acceptMode, now: new Date().toISOString() }
+    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString() }
   }
 
   private async method(c: EngineConn, method: string, p: any) {

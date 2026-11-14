@@ -76,6 +76,11 @@ jobs:
         run: npm run e2e:c8
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Asking the person a yes or no for the engine (a click on a device or on WeCom reaches the engine as action.settled)
+        if: always()
+        run: npm run e2e:confirm
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: The launcher other repositories drive (e2e/serve.ts) comes up, writes its variables and stops cleanly
         if: always()
         run: npm run e2e:serve-check
@@ -122,6 +127,12 @@ jobs:
       - run: npm ci
       - name: C6 org bot, real engine (WeCom group → assessed by the real daily-tools engine → would accept only)
         run: npm run e2e:c6-engine
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          DOVETAIL_DIR: ${{ github.workspace }}/.deps/precinct-dovetail
+      - name: Settings wait for the member, real engine (the model proposes → the card says what would change → the tap applies it)
+        if: always()
+        run: npm run e2e:confirm-engine
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           DOVETAIL_DIR: ${{ github.workspace }}/.deps/precinct-dovetail
