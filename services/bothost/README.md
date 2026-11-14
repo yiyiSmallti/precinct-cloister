@@ -55,6 +55,7 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 - 交付：每个 Trigger 只存一次（id 幂等），按到达顺序成批发出，每个用户同一时刻只有一个未完成回合（跨副本由 Postgres 按用户加锁）。设备激活时发 `bot.turn` 到该设备事件流，设备用 `POST /v1/bot/outbox`（带 `turn_id`）交回结果后关闭回合并发下一批。设备离线时回合照样写进它的事件流（回线后补收），并给用户其他设备发一条离线提示（每次离线只发一次，带切回云端的深链）。云端激活时交给云端 daily 回合进程（见下节）。
 - Outbox：只接受当前激活设备的提交，按消息 id 幂等，发给该用户所有已批准设备（`outbox.message`）。
 - 按钮：confirm / reject / later 由宿主直接落账，每条消息只落一次（同一按钮重复返回 204，另一按钮 409），写审计；带 `ticketId` 的消息补发一个同 source 同线程的 Trigger（`meta.action`）。
+- 问人一句再回报（`settlement: "report"`）：消息带这个字段时，按钮照常落账，然后把这次点击告诉引擎——`action.settled { messageId, actionId, kind, at }`，引擎不在就向编排器要 runner，引擎没答复就留着（`bot_actions.report`、`acked`），下一个连上来的引擎再收到同一条。它不是 Trigger，不经准入，引擎拿它当"人确实点了"的凭据：成员的 bot 改自己的设置或提示词只能先提议、发这样一张卡片，成员在设备或企微上点了"确认修改"才生效。握手里用 `confirmSources: ["org", "wecom"]` 告诉成员的引擎可以在哪些会话里这样问；总 bot 的握手不给，所以它永远提议不了。只有消息的主人能点（别人是 404）。
 - 投递：`POST /v1/deliveries` 用 orchestrator 签的 `biz:inbox.post:<收件人>` 令牌，作为收件人的 `delivery` Trigger 进入队列。
 - 在线判定：access 在设备事件流打开期间每次 ping 刷新 `device_presence`；流关闭后不清空，等它过期（多个 access 副本时另一个副本可能还连着）。
 

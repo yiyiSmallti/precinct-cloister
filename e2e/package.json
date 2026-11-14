@@ -18,6 +18,8 @@
     "c7": "node c7.ts",
     "c6": "node c6.ts",
     "c6-engine": "node c6-engine.ts",
+    "confirm": "node confirm.ts",
+    "confirm-engine": "node confirm-engine.ts",
     "c8": "node c8.ts",
     "c4": "node c4.ts",
     "serve": "node serve.ts",

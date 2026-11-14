@@ -88,7 +88,7 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 与 `/internal/v1/dai
 | POST | `/v1/bot/instances` | org | `api#/$defs/bot_instance_register` | 201 `bot-instance.schema.json`（standby） |
 | POST | `/v1/bot/instances/{instance_id}/activate` | org | `api#/$defs/bot_activate` | `bot-instance.schema.json`；切换流程按架构文档 4.6 |
 | POST | `/v1/bot/messages` | org | `api#/$defs/client_message` | 202 `trigger.schema.json`（source `client`） |
-| POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎 |
+| POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎。例外：消息带 `settlement: "report"` 时，落账后经 daily-tools 宿主接口的 `action.settled` 告诉引擎（引擎不在就拉起），这是引擎提议的设置修改唯一的生效途径 |
 | POST | `/v1/bot/outbox` | org | `api#/$defs/outbox_post` | `api#/$defs/accepted`；仅本机激活实例可调用 |
 | POST | `/v1/deliveries` | biz:`inbox.post:<user>` | `api#/$defs/delivery_request` | 202 `trigger.schema.json`（对方的 source `delivery`） |
 | POST | `/v1/bot/local-tasks/{task_id}/answer` | org | `api#/$defs/local_task_answer` | `api#/$defs/accepted`；先到先得，已答过 409 `conflict`，过期 409 |

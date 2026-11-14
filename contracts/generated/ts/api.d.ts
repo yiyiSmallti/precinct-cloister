@@ -409,7 +409,7 @@ export interface ChannelRef {
   }
 }
 /**
- * A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly without waking the engine; channels without buttons degrade to numbered text.
+ * A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly, without waking the engine unless the message asks to hear of it (settlement); channels without buttons degrade to numbered text.
  */
 export interface OutboxMessage {
   /**
@@ -443,6 +443,10 @@ export interface OutboxMessage {
     label: string
     url?: string
   }[]
+  /**
+   * "report": once the person chose a confirm/reject/later action, the host tells the engine with action.settled { messageId, actionId, kind, at } (the engine is started for it if need be). Only the host can say so; the engine applies a proposed change of its settings or prompts on nothing else.
+   */
+  settlement?: 'report'
 }
 /**
  * local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.
