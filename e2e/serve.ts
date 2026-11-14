@@ -34,17 +34,24 @@ env = await startCloud('serve', {
   members: [{ userid: USER, name: '张三', department: [2] }]
 })
 if (asked) await stop(0)
-// The fake WeCom signs in this member for every authorize round trip the driver makes.
-env.wecom.setLogin(USER)
-const vars: Record<string, string> = {
-  CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
-  CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
-  CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e'
+// From here on everything is up, so nothing may fail without taking it down again: a variables file that cannot be
+// written (a folder that is not there, no permission) would otherwise leave the services and the database behind.
+try {
+  // The fake WeCom signs in this member for every authorize round trip the driver makes.
+  env.wecom.setLogin(USER)
+  const vars: Record<string, string> = {
+    CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
+    CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
+    CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e'
+  }
+  const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
+  writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })
+  renameSync(file + '.tmp', file)
+  console.log(`cloud up: access ${env.access}, bothost ${env.bothost}, sync ${env.sync}; variables in ${file}`)
+} catch (e) {
+  console.error(`could not publish the variables to ${file}: ${(e as Error).message}`)
+  await stop(1)
 }
-const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
-writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })
-renameSync(file + '.tmp', file)
-console.log(`cloud up: access ${env.access}, bothost ${env.bothost}, sync ${env.sync}; variables in ${file}`)
 
 // A service that dies takes the run with it: the driver would otherwise wait on a dead endpoint.
 for (const r of env.procs) void r.exited.then(() => { if (!stopping) { console.error(`${r.name} exited:\n${r.log.slice(-4000)}`); void stop(1) } })
