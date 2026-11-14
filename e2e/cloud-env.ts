@@ -127,6 +127,8 @@ export async function startCloud(name: string, opts: {
   fakeOrch?: boolean
   /** Start the watchdog (needs bothost and an orchestrator, real or stand-in), with these extra variables. */
   watchdog?: Record<string, string>
+  /** The gateway address devices are told (gateway_url of a gateway token). Without it, an address nothing answers at. */
+  gatewayUrl?: string
 } = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
   const baseUrl = process.env.DATABASE_URL
@@ -149,7 +151,7 @@ export async function startCloud(name: string, opts: {
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
   const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
-  const gatewaySecret = randomBytes(24).toString('hex'), gatewayUrl = 'http://gatehouse.e2e.invalid'
+  const gatewaySecret = randomBytes(24).toString('hex'), gatewayUrl = opts.gatewayUrl ?? 'http://gatehouse.e2e.invalid'
   const secretsRoot = `/dev/shm/cloister-${name}-${randomBytes(3).toString('hex')}`
   const namespace = `cloister-e2e-${randomBytes(3).toString('hex')}`
 

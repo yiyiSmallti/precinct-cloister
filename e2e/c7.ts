@@ -30,6 +30,12 @@ const eventsOf = async (task: string) => ((await env.svc('GET', `/internal/v1/ta
 try {
   resetClock()
   step(`access, sync, bothost and watchdog up; orchestrator: ${real ? 'real, containerd sandboxes' : 'stand-in (no containerd here)'}`, true)
+  // The edition policy holds proactive WeCom pushes outside 08:00-21:00 (Asia/Shanghai). This scenario is about the
+  // watchdog telling the owner, not about that window (e2e/wecom.ts covers it), so it is lifted: otherwise the
+  // push below is held, rightly, whenever this runs at night.
+  const layer = (await admin('/v1/admin/policy/layers')).json.find((l: any) => l.level === 'edition')
+  const rules = structuredClone(layer.rules); delete rules.daily_bot.proactive_push_hours
+  await call('PUT', `${env.access}/v1/admin/policy/layers/edition/${layer.target}`, { token: env.adminToken, body: { rules } })
   const A = await env.enroll('zhangsan', '张三的笔记本')
   stream = openStream(env.access, A.token)
   const s = stream

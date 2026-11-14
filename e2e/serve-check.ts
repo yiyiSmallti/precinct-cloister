@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // serve.ts has no scenario of its own here: its users are in other repositories (precinct-dovetail runs the cloister
 // plugin against it). This checks the part they depend on: it comes up, writes every variable they read, the
-// endpoints in the file answer, and SIGTERM stops the services and leaves no database behind.
+// endpoints in the file answer, devices are told the gateway address the driver asked for, and SIGTERM stops the
+// services and leaves no database behind.
 //
 // Needs DATABASE_URL.
 import { spawn } from 'node:child_process'
@@ -10,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
-import { sleep } from './cloud-env.ts'
+import { call, sleep } from './cloud-env.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), 'cloister-serve-check-'))
@@ -24,7 +25,9 @@ const databases = async () => {
 }
 
 const before = await databases()
-const p = spawn(process.execPath, [join(here, 'serve.ts'), file], { stdio: ['ignore', 'pipe', 'pipe'] })
+// A driver that brings its own Gatehouse says where it will listen before the cloud starts.
+const GATEWAY = 'http://127.0.0.1:9/gatehouse-of-the-driver'
+const p = spawn(process.execPath, [join(here, 'serve.ts'), file], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CLOISTER_E2E_GATEWAY_URL: GATEWAY } })
 let log = ''; p.stdout.on('data', d => { log += d }); p.stderr.on('data', d => { log += d })
 const exited = new Promise<number | null>(r => p.once('exit', r))
 try {
@@ -38,6 +41,17 @@ try {
   step('access, bothost and sync answer at the addresses in it', health.every(s => s === 200), health)
   const devices = await fetch(`${vars.CLOISTER_E2E_ACCESS}/v1/admin/devices`, { headers: { authorization: `Bearer ${vars.CLOISTER_E2E_ADMIN}` } })
   step('the admin token in it is accepted', devices.status === 200, devices.status)
+  // What a device is told when it asks for a gateway token: join, get approved, register a workspace, ask.
+  const A = vars.CLOISTER_E2E_ACCESS
+  let hop = await call('GET', `${A}/v1/access/wecom/authorize?redirect_uri=${encodeURIComponent('http://127.0.0.1:53682/cb')}&state=s`)
+  for (let i = 0; i < 2; i++) hop = await call('GET', hop.headers.get('location')!)
+  const scan = new URL(hop.headers.get('location')!).searchParams.get('code')
+  const joined = await call('POST', `${A}/v1/access/join`, { body: { code: scan, device: { name: 'serve-check', platform: 'macos' } } })
+  await call('POST', `${A}/v1/admin/devices/${joined.json.device_id}/approve`, { token: vars.CLOISTER_E2E_ADMIN })
+  const grant = await call('POST', `${A}/v1/access/refresh`, { body: { refresh_token: joined.json.refresh_token } })
+  await call('PUT', `${vars.CLOISTER_E2E_SYNC}/v1/sync/workspaces/ws_check`, { token: grant.json.org_token, body: { name: 'check', data_class: 'internal' } })
+  const gw = await call('POST', `${A}/v1/access/gateway-token`, { token: grant.json.org_token, body: { workspace_id: 'ws_check' } })
+  step('a device is told the gateway address given in CLOISTER_E2E_GATEWAY_URL', gw.status === 200 && gw.json.gateway_url === GATEWAY, { status: gw.status, gateway_url: gw.json?.gateway_url })
   const during = (await databases()).filter(d => !before.includes(d))
   p.kill('SIGTERM')
   const code = await exited
