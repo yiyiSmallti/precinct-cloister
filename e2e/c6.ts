@@ -48,8 +48,8 @@ try {
   // ---------- the org bot's engine ----------
   const eng = new Engine(env.dailyHost, env.serviceToken)
   const h = await eng.hello(ORG_BOT, 'dr_org_1')
-  step('the org bot\'s engine attaches: accept mode observe, no trusted sources (group content is untrusted), reports Decisions, no schedules or local tasks',
-    h.result?.acceptMode === 'observe' && h.result.trustedSources.length === 0 && h.result.capabilities.join() === 'decisions' && h.result.mode === 'org', h.result)
+  step('the org bot\'s engine attaches: accept mode observe, no trusted sources (group content is untrusted) but the group source is named as observed (so it is assessed at all), reports Decisions, no schedules or local tasks',
+    h.result?.acceptMode === 'observe' && h.result.trustedSources.length === 0 && h.result.observedSources?.join() === 'org' && h.result.capabilities.join() === 'decisions' && h.result.mode === 'org', h.result)
   const t1 = await eng.waitTrigger(t => t.text.includes('报价单'))
   step('the Trigger is delivered to it for Eval, marked as coming from a WeCom group', !!t1 && t1.meta.cloisterSource === 'wecom-group' && t1.meta.chat_id === CHAT && t1.actor.id === 'lisi', t1)
 

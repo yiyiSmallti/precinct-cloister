@@ -48,6 +48,12 @@ const MAX_LINE = 4 << 20
 // trigger before routing it, so the engine is told to trust these sources' senders (trustedSources in host.hello).
 const ENGINE_SOURCES = new Set(['wecom', 'schedule'])
 export const TRUSTED_SOURCES = ['org', 'wecom', 'schedule']
+// The org bot's side of the same question. What reaches it is said in WeCom groups by people the bot host only checked
+// to be members: nobody there is on the engine's own list, and its admission would ignore every one of them before
+// anything looked at the message. Naming the source as observed tells the engine to assess what anyone says there as an
+// inferred candidate (and under accept mode observe, to record that it would have accepted) and never to take it as a
+// request (observedSources in host.hello).
+export const OBSERVED_SOURCES = ['org']
 export function toEngine(t: any): any {
   const keep = ENGINE_SOURCES.has(t.source)
   const src = t.source
@@ -415,9 +421,9 @@ export class DailyHost {
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
-    // The org bot: group content is untrusted (no trusted sources: the engine's own admission applies), it has no
-    // schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
-    if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], acceptMode, now: new Date().toISOString() }
+    // The org bot: group content is untrusted (no trusted sources) but is what it is there to look at (observed), it has
+    // no schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
+    if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], observedSources: OBSERVED_SOURCES, acceptMode, now: new Date().toISOString() }
     return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, acceptMode, now: new Date().toISOString() }
   }
 
