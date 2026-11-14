@@ -73,5 +73,19 @@ try {
   if (groupAlive) { try { process.kill(-q.pid!, 'SIGKILL') } catch {} }
   rmSync(dir2, { recursive: true, force: true })
 }
+// The variables file cannot be written (a folder that is not there): by then everything is up, and all of it has to
+// go again before the launcher reports the failure.
+{
+  const q = spawn(process.execPath, [join(here, 'serve.ts'), join(tmpdir(), `no-such-folder-${process.pid}`, 'env')], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  let log3 = ''; q.stdout.on('data', d => { log3 += d }); q.stderr.on('data', d => { log3 += d })
+  const code = await Promise.race([new Promise<number | null>(r => q.once('exit', r)), sleep(90000).then(() => 'still running' as const)])
+  await sleep(300)
+  let groupAlive = true
+  try { process.kill(-q.pid!, 0) } catch { groupAlive = false }
+  const left = (await databases()).filter(d => !before.includes(d))
+  step('a variables file that cannot be written: it exits with an error, saying why, and leaves no database and no service process behind',
+    typeof code === 'number' && code !== 0 && /ENOENT|no such file/i.test(log3) && left.length === 0 && !groupAlive, { code, left, groupAlive, log: log3.slice(-600) })
+  if (groupAlive) { try { process.kill(-q.pid!, 'SIGKILL') } catch {} }
+}
 if (failed) process.exit(1)
 console.log('\nserve-check: all steps passed')
