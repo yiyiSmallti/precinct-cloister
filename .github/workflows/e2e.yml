@@ -89,7 +89,10 @@ jobs:
   # C6 with the real engine: the daily package is built from precinct-dovetail (private: checked out with a read-only
   # deploy key, its private half in this repository's secret DOVETAIL_DEPLOY_KEY) and run in the dsh version Alcove
   # ships. It follows that repository's main, so a change there that no longer fits the bot host turns this red.
+  # A pull request from a fork or from Dependabot gets no secrets, so the checkout could only fail there, for a reason
+  # that has nothing to do with the change: the job runs for branches of this repository and shows as skipped otherwise.
   c6-engine:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     services:
       postgres:
