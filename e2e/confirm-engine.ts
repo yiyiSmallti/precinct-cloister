@@ -81,7 +81,9 @@ try {
 
   // ---------- (1)(2) a card, in the engine's words; nothing saved ----------
   const card = await until(() => cards()[0], 120000)
-  const proposed = model.results.map(r => { try { return JSON.parse(r) } catch { return undefined } }).find(r => r?.proposed !== undefined)
+  // The card leaves the engine while the tool is still running; what the tool answered reaches the model with its
+  // next request. Two paths, so the answer is waited for, not assumed to be there once the card is.
+  const proposed = await until(() => model.results.map(r => { try { return JSON.parse(r) } catch { return undefined } }).find(r => r?.proposed !== undefined), 60000)
   step('the model called the settings tool and was told the change is only proposed; the device shows a card with 确认修改 and 不改 that names the setting and both values',
     proposed?.proposed === true && proposed.saved === false && card?.actions?.map((a: any) => `${a.kind}:${a.label}`).join() === 'confirm:确认修改,reject:不改' &&
     /eval\.mode: "observe" → "auto"/.test(card.text), { proposed, card, calls: model.calls.map(c => c.name), stderr: engine.stderr().slice(-1200) })
