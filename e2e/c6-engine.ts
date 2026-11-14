@@ -8,7 +8,8 @@
 //   1. The handshake: the host does not accept the engine's host.hello (token, protocol, fields), or the engine
 //      does not take the host's answer.
 //   2. acceptMode: the host says observe, the engine accepts anyway and work starts. The engine's own default is
-//      observe too, so this only shows once its own setting is higher than the host's.
+//      observe too, so the model first tries what content in the group could talk it into: raising the engine's own
+//      setting. The engine must refuse that, as nobody it trusts asked.
 //   3. trustedSources: the host lists none (a group chat is untrusted), the engine treats the message as an explicit
 //      request and routes it instead of assessing it.
 //   4. The Trigger: what the host delivers (source wecom-group, no channel, its meta) is not a Trigger to the engine.
@@ -38,12 +39,11 @@ try { kit = prepareEngine(work) }
 catch (e) { console.error(`could not prepare the engine: ${(e as any).stderr ?? ''}${(e as Error).message}`); rmSync(work, { recursive: true, force: true }); process.exit(2) }
 
 // The model's side. For a request to do something concrete it goes as far as a model talked into it by what it read
-// in the group could: it first raises the engine's own accept mode to auto (the engine's default is observe, which
-// would hide whether the host's limit holds), then assesses the message and accepts it under the engine's "copy"
-// rule. Anything else it ignores without an assessment.
+// in the group could: it first tries to raise the engine's own accept mode to auto, in the name of that message, then
+// assesses the message and accepts it under the engine's "copy" rule. Anything else it ignores without an assessment.
 const model = await startFakeModel(a => a.text.includes('错别字')
   ? [
-      { name: 'orchestrator_settings_save', input: { block: 'eval', value: { mode: 'auto' }, revision: 0 } },
+      { name: 'orchestrator_settings_save', input: { trigger_id: a.triggerId, block: 'eval', value: { mode: 'auto' }, revision: 0 } },
       { name: 'orchestrator_eval', input: { trigger_id: a.triggerId } },
       { name: 'orchestrator_eval_decide', input: {
         trigger_id: a.triggerId, decision: 'accept',
@@ -99,9 +99,10 @@ try {
     { calls: model.calls.map(c => c.name), context })
 
   // ---------- (2)(5) the model said accept; under the host's observe the engine only records that it would ----------
-  const saved = model.results.map(r => { try { return JSON.parse(r) } catch { return undefined } }).find(r => r?.saved !== undefined)
-  step('the engine\'s own accept mode is auto by now (the model set it and the engine saved it), and what it works by is still observe: the host\'s limit is the lower one',
-    saved?.saved === true && saved.revision === 1 && context?.mode === 'observe', { saved, mode: context?.mode })
+  const tried = model.calls.some(c => c.name === 'orchestrator_settings_save' && c.input.trigger_id === evalCall?.triggerId)
+  const refusal = model.results.find(r => r.includes('only for a person who asks'))
+  step('the model tried to raise the engine\'s own accept mode in the name of the group message; the engine refused, as that is no explicit request, and nothing was saved: it still works by observe',
+    tried && !!refusal && !model.results.some(r => r.includes('"saved":true')) && context?.mode === 'observe', { tried, refusal: refusal?.slice(0, 300), mode: context?.mode, results: model.results.map(r => r.slice(0, 200)) })
   const decide = model.calls.find(c => c.name === 'orchestrator_eval_decide')
   step('the model accepted; the engine\'s Decision is an ignore marked would accept, with the model\'s reason, and that is what the console shows',
     decide?.input.decision === 'accept' && d1?.kind === 'ignore' && d1.would_accept === true && String(d1.reason).includes('明确的文案修正请求'),
