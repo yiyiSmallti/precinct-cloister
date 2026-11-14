@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// serve.ts has no scenario of its own here: its users are in other repositories (precinct-dovetail runs the cloister
+// plugin against it). This checks the part they depend on: it comes up, writes every variable they read, the
+// endpoints in the file answer, and SIGTERM stops the services and leaves no database behind.
+//
+// Needs DATABASE_URL.
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import pg from 'pg'
+import { sleep } from './cloud-env.ts'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const dir = mkdtempSync(join(tmpdir(), 'cloister-serve-check-'))
+const file = join(dir, 'env')
+let failed = false
+const step = (name: string, ok: boolean, detail?: unknown) => { if (!ok) failed = true; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' ' + JSON.stringify(detail)}`) }
+const databases = async () => {
+  const c = new pg.Client({ connectionString: process.env.DATABASE_URL }); await c.connect()
+  const r = await c.query("SELECT datname FROM pg_database WHERE datname LIKE 'cloister_e2e_%' ORDER BY datname"); await c.end()
+  return r.rows.map(x => x.datname as string)
+}
+
+const before = await databases()
+const p = spawn(process.execPath, [join(here, 'serve.ts'), file], { stdio: ['ignore', 'pipe', 'pipe'] })
+let log = ''; p.stdout.on('data', d => { log += d }); p.stderr.on('data', d => { log += d })
+const exited = new Promise<number | null>(r => p.once('exit', r))
+try {
+  for (let i = 0; i < 300 && !existsSync(file) && p.exitCode === null; i++) await sleep(100)
+  step('the variables file appears once the services are up', existsSync(file), log.slice(-2000))
+  const vars = Object.fromEntries([...readFileSync(file, 'utf8').matchAll(/^export (\w+)='(.*)'$/gm)].map(m => [m[1], m[2]]))
+  const want = ['CLOISTER_E2E_ACCESS', 'CLOISTER_E2E_BOT', 'CLOISTER_E2E_SYNC', 'CLOISTER_E2E_ADMIN', 'CLOISTER_E2E_USER', 'CLOISTER_E2E_GATEWAY_SECRET',
+    'CLOISTER_E2E_DAILY_HOST', 'CLOISTER_E2E_SERVICE_TOKEN', 'CLOISTER_E2E_ORG']
+  step('it has every variable the drivers read, none empty', want.every(k => vars[k]), Object.keys(vars))
+  const health = await Promise.all(['ACCESS', 'BOT', 'SYNC'].map(async k => (await fetch(`${vars[`CLOISTER_E2E_${k}`]}/v1/health`).catch(() => undefined))?.status))
+  step('access, bothost and sync answer at the addresses in it', health.every(s => s === 200), health)
+  const devices = await fetch(`${vars.CLOISTER_E2E_ACCESS}/v1/admin/devices`, { headers: { authorization: `Bearer ${vars.CLOISTER_E2E_ADMIN}` } })
+  step('the admin token in it is accepted', devices.status === 200, devices.status)
+  const during = (await databases()).filter(d => !before.includes(d))
+  p.kill('SIGTERM')
+  const code = await exited
+  const after = (await databases()).filter(d => !before.includes(d))
+  step('SIGTERM stops it with exit 0 and its database is dropped', code === 0 && during.length === 1 && after.length === 0, { code, during, after, log: log.slice(-1000) })
+  const gone = await fetch(`${vars.CLOISTER_E2E_ACCESS}/v1/health`).then(() => false, () => true)
+  step('the services are gone', gone)
+} finally {
+  if (p.exitCode === null) { p.kill('SIGKILL'); await exited }
+  rmSync(dir, { recursive: true, force: true })
+}
+if (failed) process.exit(1)
+console.log('\nserve-check: all steps passed')

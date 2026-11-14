@@ -5,6 +5,8 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+permissions:
+  contents: read
 jobs:
   c1:
     runs-on: ubuntu-latest
@@ -72,6 +74,11 @@ jobs:
       - name: C8 leaving the organization
         if: always()
         run: npm run e2e:c8
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: The launcher other repositories drive (e2e/serve.ts) comes up, writes its variables and stops cleanly
+        if: always()
+        run: npm run e2e:serve-check
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4

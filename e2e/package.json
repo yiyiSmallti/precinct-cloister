@@ -18,7 +18,9 @@
     "c7": "node c7.ts",
     "c6": "node c6.ts",
     "c8": "node c8.ts",
-    "c4": "node c4.ts"
+    "c4": "node c4.ts",
+    "serve": "node serve.ts",
+    "serve-check": "node serve-check.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",
