@@ -114,6 +114,23 @@ try {
   step('the member, seeing it is not what they asked for, taps 不改: the bot is not paused (it still answers), and a later tap on 确认修改 is refused',
     no.status === 204 && yesAfter.status === 409 && s4?.pause.value.paused === false && s4.eval.value.mode === 'auto', [no.status, yesAfter.status, s4])
 
+  // ---------- the conversation follows the bot ----------
+  // After each turn the engine pushes its main Session's new events to the bot's conversation log in sync, with the
+  // cloud's bot lease, so a device that takes the bot over goes on from this conversation. A Dovetail checkout from
+  // before that (its main, while the change waits on this one to merge first) has no such push: then the step says so.
+  if (kit.conversationLog) {
+    const conversation = await until(async () => {
+      const page = await call('GET', `${env.sync}/v1/sync/bot/log?offset=0&limit=1000`, { token: L.token })
+      const text = JSON.stringify(page.json?.events ?? [])
+      return page.status === 200 && text.includes('明天天气怎么样') && text.includes('明天晴，18 到 26 度。') ? page.json : undefined
+    }, 30000)
+    step('after its turns the engine has pushed its main Session to the bot\'s conversation log in sync: the member\'s messages and the engine\'s answers, events numbered from 0 on',
+      !!conversation && conversation.events.length === conversation.length && conversation.events.every((e: any, i: number) => e.seq === i),
+      conversation ? { length: conversation.length, types: [...new Set(conversation.events.map((e: any) => e.type))] } : 'no such log')
+  } else {
+    step(`not checked: the engine from precinct-dovetail ${kit.dovetail} does not replicate its conversation yet (no replica.log.push in its host interface)`, true)
+  }
+
   await engine.stop()
   const code = await Promise.race([engine.exited, sleep(8000).then(() => 'still running')])
   step('asked to shut down, the engine exits', code !== 'still running', { code })

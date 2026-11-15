@@ -18,6 +18,9 @@ import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
 import type { Config } from './config.ts'
 
 const SEGMENT_MAX = 4 * 1024 * 1024
+// A page of the bot's conversation log stays around this size (at least one event), well inside what the hosts relay in
+// one frame (4 MiB at the bot host's daily link).
+const LOG_PAGE_BYTES = 1024 * 1024
 const PAGE_MAX = 1000
 const LEASE_LOCK = 727004
 /** Bot-workspace tables that never change after insert; they merge by union, also from a non-holder. */
@@ -374,8 +377,56 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return { changes, last_seq: changes.length ? (changes.at(-1) as any).seq : after }
   })
 
+  // ---------- bot conversation log ----------
+  // The member's bot's main conversation (its dsh Session's events), one logical log that follows the bot like the change
+  // stream. Only the bot lease's holder appends, and only at the end: `offset` is the length the writer believes the log
+  // has. Anything else means the bot ran elsewhere meanwhile, and the log as it is wins.
+  app.post('/v1/sync/bot/log', async req => {
+    const a = await orgAuth(req)
+    const b = body(req, 'api#/$defs/bot_log_push')
+    b.events.forEach((e: any, i: number) => {
+      if (e.seq !== b.offset + i) throw new HttpError(400, 'invalid_request', `events[${i}].seq is ${e.seq}, not ${b.offset + i}: events go at their position, in order`)
+    })
+    return tx(db, async c => {
+      // The bot lease's row lock serializes this with lease moves, the change stream and the purge.
+      const l = await loadLease(c, a.user, `bot:${a.user}`, true)
+      const out = (await c.query(`SELECT (SELECT left_at IS NOT NULL FROM users WHERE org_user_id = $1) AS left,
+        (SELECT state FROM devices WHERE device_id = $2) AS device`, [a.user, a.device || null])).rows[0]
+      if (out.left || (a.device && out.device !== 'approved')) throw new HttpError(401, 'revoked', 'the member left the organization or the device was revoked', { wipe: true })
+      if (!l || effectiveState(l) !== 'held' || l.token_hash !== sha256hex(b.lease_token))
+        throw new HttpError(409, 'lease_conflict', `lease_token does not hold bot:${a.user}`, l ? { current: leaseView(l) } : {})
+      const length = Number((await c.query('SELECT coalesce(max(seq) + 1, 0) AS n FROM bot_log WHERE org_user_id = $1', [a.user])).rows[0].n)
+      if (b.offset !== length) throw new HttpError(409, 'offset_conflict', `the log is ${length} events long, not ${b.offset}`, { current: { length } })
+      if (b.events.length) {
+        await c.query(`INSERT INTO bot_log(org_user_id, seq, event) SELECT $1, $2 + i - 1, e FROM unnest($3::text[]) WITH ORDINALITY AS t(e, i)`,
+          [a.user, b.offset, b.events.map((e: unknown) => JSON.stringify(e))])
+      }
+      return { length: length + b.events.length }
+    })
+  })
+
+  app.get('/v1/sync/bot/log', async (req, reply) => {
+    const a = await orgAuth(req)
+    const offset = int(query(req).offset, 'offset', 0)
+    const limit = Math.min(Math.max(int(query(req).limit, 'limit', 200), 1), PAGE_MAX)
+    return tx(db, async c => {
+      // Repeatable read: the page and the length are of the same log.
+      await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+      const length = Number((await c.query('SELECT coalesce(max(seq) + 1, 0) AS n FROM bot_log WHERE org_user_id = $1', [a.user])).rows[0].n)
+      // The byte budget is kept by the database (octet_length reads a stored value's size without loading it), so events
+      // past it are never fetched: at least the first, then as many as fit.
+      const rows = (await c.query(`SELECT event FROM (
+          SELECT seq, event, row_number() OVER (ORDER BY seq) AS n, sum(octet_length(event)) OVER (ORDER BY seq) AS total
+          FROM (SELECT seq, event FROM bot_log WHERE org_user_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3) l
+        ) t WHERE n = 1 OR total <= $4 ORDER BY seq`, [a.user, offset, limit, LOG_PAGE_BYTES])).rows
+      const events: string[] = rows.map(r => r.event)
+      // The events go out as the text they came in as.
+      return reply.type('application/json').send(`{"events":[${events.join(',')}],"length":${length}}`)
+    })
+  })
+
   // A member left (PRD F7): bot host, acting for them with the service token, removes their bot workspace's change
-  // stream and its lease. Their devices cannot call this: it is how the cloud copy of the bot's memory is destroyed.
+  // stream, its conversation log and its lease. Their devices cannot call this: it is how the cloud copy of the bot's memory is destroyed.
   app.delete('/v1/sync/bot', async (req, reply) => {
     const a = await orgAuth(req)
     if (a.device) throw new HttpError(403, 'forbidden', 'only Cloister services purge a bot workspace')
@@ -383,8 +434,18 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [LEASE_LOCK, `${a.user}|bot:${a.user}`])
       const r = await c.query('DELETE FROM bot_changes WHERE org_user_id = $1', [a.user])
       await c.query('DELETE FROM bot_change_heads WHERE org_user_id = $1', [a.user])
+      // And the bot's conversation log.
+      const log = await c.query('DELETE FROM bot_log WHERE org_user_id = $1', [a.user])
+      // The stream starts over at seq 1 now (the member may join again). The watchdog's projection of it (services/watchdog)
+      // counts in those seqs: its cursor would skip the new stream up to the old head, and its tickets are the departed
+      // bot's. It goes in this transaction, under the lock the watchdog projects under. Its tables exist only where the
+      // watchdog was deployed.
+      if ((await c.query("SELECT to_regclass('watchdog_bot_cursor') IS NOT NULL AS deployed")).rows[0].deployed) {
+        await c.query('SELECT pg_advisory_xact_lock(727400, hashtext($1))', [a.user])
+        for (const t of ['watchdog_bot_cursor', 'watchdog_bot_tickets', 'watchdog_ticket_actions']) await c.query(`DELETE FROM ${t} WHERE org_user_id = $1`, [a.user])
+      }
       await c.query('DELETE FROM leases WHERE org_user_id = $1 AND resource = $2', [a.user, `bot:${a.user}`])
-      await audit(c, { origin: 'sync', actor: 'bothost', action: 'memory.destroy', resource: `bot:${a.user}`, on_behalf_of: a.user, reason: `member left; ${r.rowCount ?? 0} bot workspace change(s) removed` })
+      await audit(c, { origin: 'sync', actor: 'bothost', action: 'memory.destroy', resource: `bot:${a.user}`, on_behalf_of: a.user, reason: `member left; ${r.rowCount ?? 0} bot workspace change(s) and ${log.rowCount ?? 0} conversation event(s) removed` })
       return r.rowCount ?? 0
     })
     return reply.code(200).send({ removed: n })

@@ -12,9 +12,11 @@
 // CLOISTER_E2E_ENGINE=1 makes the member's cloud bot real: when the bot host asks the orchestrator for the member's
 // daily runner, the daily-tools engine (built from DOVETAIL_DIR, in the dsh under DSH_NODE_MODULES; real-engine.ts)
 // starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…" and otherwise answers
-// "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts.
+// "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts. The fake
+// model is at CLOISTER_E2E_MODEL then: GET /_fake/requests?from=N gives {count, bodies}, the model requests from the
+// N-th on as the engine sent them.
 // The fake WeCom is at CLOISTER_E2E_WECOM: a driver says something as the member and reads what was sent there
-// (fake-wecom.ts, /_fake/say and /_fake/sent).
+// (fake-wecom.ts, /_fake/say, /_fake/click and /_fake/sent).
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
@@ -90,7 +92,8 @@ try {
   const vars: Record<string, string> = {
     CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
     CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
-    CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url
+    CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url,
+    ...bot ? { CLOISTER_E2E_MODEL: bot.model.url } : {}
   }
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
   writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })

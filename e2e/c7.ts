@@ -2,7 +2,10 @@
 // PRD 7 · C7: watchdog. A cloud task that goes in circles (the same tool call over and over) is paused; the owner's
 // Router gets a `watchdog` Trigger and the owner is told on the client and on WeCom; it is audited, and done once per
 // run. A task that reports nothing for too long is paused as stalled, while a task that works normally or waits for
-// a person is left alone. The watchdog also probes the services and records one going down.
+// a person is left alone. The member bot's tickets, as the bot-workspace change stream says them: one whose worker has
+// not reported for too long, and one whose worker ends turn after turn without reporting, are told to the Router and
+// the owner (nothing is stopped), once per quiet spell; a ticket that reports, or waits for someone, is left alone.
+// The watchdog also probes the services and records one going down.
 //
 // As root with containerd (and Go) the tasks are real sandboxes run by the orchestrator (see cloud-env.ts; the test
 // runner plays the spinning task). Otherwise a stand-in orchestrator keeps the tasks in the orchestrator's tables and
@@ -10,14 +13,16 @@
 // Report: e2e/report/c7.md (+ c7-events.json, c7-audit.json).
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import pg from 'pg'
 import { call, conforms, openStream, reportDir, resetClock, sha, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
 import { Engine, until } from './engine.ts'
 
 const real = process.getuid?.() === 0 && process.env.C7_ORCH !== 'fake'
-const STALL_S = 4, REPEAT_N = 5
+const STALL_S = 4, REPEAT_N = 5, SILENT_S = 4, TURNS_N = 3
 const env = await startCloud('c7', {
   bothost: true, sandbox: real, fakeOrch: !real, fastPresence: true,
-  watchdog: { WATCHDOG_TICK_MS: '500', WATCHDOG_REPEAT_N: String(REPEAT_N), WATCHDOG_STALL_S: String(STALL_S), WATCHDOG_HEALTH_MS: '500', WATCHDOG_HEALTH_FAILS: '2' }
+  watchdog: { WATCHDOG_TICK_MS: '500', WATCHDOG_REPEAT_N: String(REPEAT_N), WATCHDOG_STALL_S: String(STALL_S), WATCHDOG_HEALTH_MS: '500', WATCHDOG_HEALTH_FAILS: '2',
+    WATCHDOG_TICKET_SILENT_S: String(SILENT_S), WATCHDOG_TICKET_TURNS_N: String(TURNS_N) }
 })
 const api = env.bothost!
 const { wecom } = env
@@ -164,6 +169,79 @@ try {
     step('a pause whose answer was lost is still followed through: the retry sees the task paused in that run, and the audit record, the Trigger and the notice are made once',
       !!lost && (await stateOf(sl)) === 'paused' && !!told && !!told.meta.snapshot_id && al.length === 1 && (await audits()).filter(r => r.task_id === sl).length === 1 &&
       fromWatchdog(sl).length === 1 && notices(sl).length === 1, { pauses: f.pauses.filter(p => p.task === sl), audit: al })
+  }
+
+  // ---------- member bot tickets (the change stream) ----------
+  {
+    const bl = await call('POST', `${env.sync}/v1/leases/${encodeURIComponent('bot:zhangsan')}/acquire`, { token: A.token, body: { holder: { kind: 'device', id: A.device } } })
+    const now = () => new Date().toISOString()
+    const ticket = (id: string, a: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+      table: 'ticket', pk: id, op: 'update', origin_instance: 'bi_dev_c7', at: now(),
+      row: { id, value: JSON.stringify({ id, title: id, assignments: [{ id: `as_${id}`, state: 'running', createdAt: now(), startedAt: now(), ...a }], inputs: [], undelivered: [], channels: [],
+        createdAt: now(), updatedAt: now(), origin: { triggerId: 'trg_c7', triggerIds: ['trg_c7'] }, ...extra }) }
+    })
+    const push = (changes: any[]) => call('POST', `${env.sync}/v1/sync/bot/changes`, { token: A.token, body: { lease_token: bl.json?.lease_token, changes } })
+    const said = now()
+    const first = await push([
+      ticket('tk_silent', { report: { state: 'progress', summary: '开始整理', at: said } }),
+      ticket('tk_wait', { report: { state: 'waiting', summary: '等用户回复', at: said } }),
+      ticket('tk_asked', { report: { state: 'progress', summary: '查资料', at: said } }, { attention: { id: 'att_1', question: '要哪个版本？' } }),
+      ticket('tk_busy', { report: { state: 'progress', summary: 'step 0', at: said } }),
+      ticket('tk_turns', { report: { state: 'progress', summary: '开始', at: said } })
+    ])
+    // tk_turns: three turns end, no new report. tk_busy: a new report every second.
+    for (let i = 1; i <= TURNS_N; i++) { await sleep(150); await push([ticket('tk_turns', { report: { state: 'progress', summary: '开始', at: said }, idleAt: now() })]) }
+    const t0 = Date.now()
+    for (let i = 1; Date.now() - t0 < (SILENT_S + 3) * 1000; i++) { await sleep(1000); await push([ticket('tk_busy', { report: { state: 'progress', summary: `step ${i}`, at: now() } })]) }
+    const told = (id: string) => eng.triggers.filter(t => t.meta?.cloisterSource === 'watchdog' && t.meta.ticket_id === id && !t.meta.task_id)
+    const quiet = s.frames.filter(f => f.type === 'outbox.message' && f.message.kind === 'notice' && f.message.text.includes('没有进展'))
+    await until(async () => told('tk_silent').length && told('tk_turns').length ? true : undefined, 10000)
+    step(`a bot ticket whose worker reported nothing for ${SILENT_S} s is told (rule silent); one whose worker ended ${TURNS_N} turns without a report is told at once (rule turns)`,
+      first.status === 200 && told('tk_silent')[0]?.meta.rule === 'silent' && told('tk_turns')[0]?.meta.rule === 'turns' && told('tk_turns')[0].text.includes('没有停下'), [first.json, told('tk_silent'), told('tk_turns')])
+    await sleep(3000)
+    const notes = s.frames.filter(f => f.type === 'outbox.message' && f.message.kind === 'notice' && f.message.text.includes('没有进展'))
+    const tAudit = ((await admin('/v1/admin/audit?action=watchdog.ticket')).json ?? []) as any[]
+    step('the owner gets a notice per ticket (no task link: nothing was paused), audited (watchdog.ticket), and only once per quiet spell',
+      notes.length === 2 && quiet.length <= 2 && told('tk_silent').length === 1 && told('tk_turns').length === 1 && tAudit.length === 2 && tAudit.every(r => conforms('audit-record', r)) &&
+      notes.every(f => !f.message.actions?.length), { notes: notes.map(f => f.message.text), audit: tAudit })
+    step('a ticket that keeps reporting, one waiting for the person (waiting report, open question) is left alone',
+      !told('tk_busy').length && !told('tk_wait').length && !told('tk_asked').length, eng.triggers.filter(t => t.meta?.cloisterSource === 'watchdog').map(t => t.meta))
+    await push([ticket('tk_silent', { report: { state: 'progress', summary: '整理完一半', at: now() } })])
+    const again = await until(async () => told('tk_silent').length === 2 ? true : undefined, (SILENT_S + 6) * 1000)
+    step('a new report starts a new quiet spell: silent again, told again', !!again && told('tk_silent')[1].meta.rule === 'silent', told('tk_silent').map(t => t.meta))
+
+    // Notices claimed while the bot host could not be reached wait in watchdog_ticket_actions. By the time it is back,
+    // the spell may be over: tk_silent reported since (its mark now is a later report's), tk_gone is no ticket any more.
+    // Those are not sent.
+    const wdb = new pg.Client({ connectionString: env.databaseUrl }); await wdb.connect()
+    try {
+      await wdb.query(`INSERT INTO watchdog_ticket_actions(org_user_id, ticket_id, assignment_id, mark, rule, detail, state) VALUES
+        ('zhangsan', 'tk_silent', 'as_tk_silent', '2000-01-01T00:00:00.000Z', 'silent', '已经 30 分钟没有报告进展', 'claimed'),
+        ('zhangsan', 'tk_gone', 'as_tk_gone', $1, 'turns', '连续 8 个回合没有报告进展', 'claimed')`, [said])
+      const silentBefore = told('tk_silent').length
+      const settled = await until(async () => {
+        const rows = (await wdb.query("SELECT ticket_id, state FROM watchdog_ticket_actions WHERE (ticket_id, mark) IN (('tk_silent', '2000-01-01T00:00:00.000Z'), ('tk_gone', $1))", [said])).rows
+        return rows.length === 2 && rows.every(r => r.state !== 'claimed') ? rows : undefined
+      }, 10000)
+      step('a notice claimed while the bot host was away is dropped when the spell is over by then (the ticket reported since, or is gone): nobody is told a moving ticket is stuck',
+        !!settled && settled.every((r: any) => r.state === 'dropped') && told('tk_silent').length === silentBefore && !told('tk_gone').length, { settled, silent: told('tk_silent').length, silentBefore, gone: told('tk_gone').length })
+    } finally { await wdb.end() }
+
+    // The member's bot workspace is purged (as on leaving, DELETE /v1/sync/bot by the bot host): the stream starts over
+    // at seq 1. What the watchdog projected from the old one goes with it, so the new stream is read from its start and
+    // the old tickets are not told about again.
+    const purge = await fetch(`${env.sync}/v1/sync/bot`, { method: 'DELETE', headers: { authorization: `Bearer ${env.serviceToken}`, 'x-cloister-on-behalf-of': 'zhangsan' } })
+    const bl2 = await call('POST', `${env.sync}/v1/leases/${encodeURIComponent('bot:zhangsan')}/acquire`, { token: A.token, body: { holder: { kind: 'device', id: A.device } } })
+    const push2 = (changes: any[]) => call('POST', `${env.sync}/v1/sync/bot/changes`, { token: A.token, body: { lease_token: bl2.json?.lease_token, changes } })
+    const fresh = now()
+    const restarted = await push2([ticket('tk_after', { report: { state: 'progress', summary: '重新开始', at: fresh } })])
+    for (let i = 1; i <= TURNS_N; i++) { await sleep(150); await push2([ticket('tk_after', { report: { state: 'progress', summary: '重新开始', at: fresh }, idleAt: now() })]) }
+    const after = await until(async () => told('tk_after').length ? true : undefined, 10000)
+    await sleep((SILENT_S + 3) * 1000)
+    step('the member\'s bot workspace is purged and starts over (seq from 1): a ticket on the new stream is told (rule turns), the old stream\'s tickets are not told about again',
+      purge.status === 200 && restarted.status === 200 && restarted.json?.last_seq <= TURNS_N + 1 && !!after && told('tk_after')[0].meta.rule === 'turns' &&
+      told('tk_silent').length === 2 && told('tk_turns').length === 1,
+      { purge: purge.status, last_seq: restarted.json?.last_seq, after: told('tk_after').map(t => t.meta), silent: told('tk_silent').length, turns: told('tk_turns').length })
   }
 
   // ---------- health ----------

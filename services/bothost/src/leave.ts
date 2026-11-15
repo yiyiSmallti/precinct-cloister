@@ -124,6 +124,15 @@ export class LeaveWorker {
         if (!page.changes?.length || page.last_seq === after) break
         after = page.last_seq
       }
+      // The bot's main conversation, as the log that follows the bot holds it: each event as its JSON text. The log keeps
+      // any event the engine had (NUL characters included); the export is jsonb, which takes no NUL, so an event goes
+      // in as a string whose escapes stay escapes, and JSON.parse gives it back as it was.
+      const conversation: string[] = []
+      for (;;) {
+        const page = await this.d.syncAs(user, 'GET', `/v1/sync/bot/log?offset=${conversation.length}&limit=1000`)
+        conversation.push(...(page.events ?? []).map((event: unknown) => JSON.stringify(event)))
+        if (!page.events?.length || conversation.length >= page.length) break
+      }
       const out = {
         org_id: cfg.orgId, org_user_id: user, ...(u?.display_name ? { display_name: u.display_name } : {}), ...(u?.left_at ? { left_at: new Date(u.left_at).toISOString() } : {}),
         exported_at: new Date().toISOString(),
@@ -134,7 +143,7 @@ export class LeaveWorker {
           schedules: (await rows('SELECT schedule FROM bot_schedules WHERE org_user_id = $1 ORDER BY schedule_id')).map(r => r.schedule),
           local_tasks: await rows('SELECT task_id, ticket_id, launch, state, workspace_id, answered_at FROM bot_local_tasks WHERE org_user_id = $1 ORDER BY task_id')
         },
-        bot_workspace_changes: changes
+        bot_workspace_changes: changes, bot_conversation: conversation
       }
       // The bot workspace on the orchestrator (engine SQLite, dsh home), when a cloud runner ever ran for the member.
       const r = await fetch(`${cfg.orchestratorUrl}/internal/v1/daily/${path}/export`, { headers: { authorization: `Bearer ${cfg.serviceToken}` }, signal: AbortSignal.timeout(120_000) })
@@ -147,7 +156,7 @@ export class LeaveWorker {
         await q.query(`INSERT INTO leave_exports(org_user_id, job_id, export, workspace) VALUES ($1, $2, $3, $4)
           ON CONFLICT (org_user_id) DO UPDATE SET job_id = EXCLUDED.job_id, export = EXCLUDED.export, workspace = EXCLUDED.workspace, created_at = now()`, [user, job.job_id, out, workspace])
         await audit(q, { origin: 'bothost', actor: 'bothost', action: 'memory.export', resource: `user:${user}`, on_behalf_of: user,
-          reason: `on leave: ${out.bot.triggers.length} trigger(s), ${out.bot.outbox.length} message(s), ${out.bot.schedules.length} schedule(s), ${changes.length} workspace change(s)${workspace ? `, workspace ${workspace.length} bytes` : ''}` })
+          reason: `on leave: ${out.bot.triggers.length} trigger(s), ${out.bot.outbox.length} message(s), ${out.bot.schedules.length} schedule(s), ${changes.length} workspace change(s), ${conversation.length} conversation event(s)${workspace ? `, workspace ${workspace.length} bytes` : ''}` })
       })
     }
 

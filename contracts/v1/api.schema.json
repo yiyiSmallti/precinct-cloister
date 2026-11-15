@@ -238,7 +238,8 @@
             "task.event",
             "device.state",
             "local_task",
-            "outbox.settled"
+            "outbox.settled",
+            "bot.handover"
           ]
         },
         "policy_version": {
@@ -286,6 +287,22 @@
         },
         "local_task": {
           "$ref": "#/$defs/local_task_event"
+        },
+        "handover": {
+          "description": "bot.handover (1.6.0): the bot is being moved away from this device by a switch made elsewhere (another device, WeCom). The device's bot engine pushes what it changed and exits, then the device answers POST /v1/bot/instances/{instance_id}/handed_over; the switch waits for that up to CLOISTER_BOT_HANDOVER_S.",
+          "type": "object",
+          "required": [
+            "handover_id",
+            "instance_id"
+          ],
+          "properties": {
+            "handover_id": {
+              "$ref": "common.schema.json#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "common.schema.json#/$defs/id"
+            }
+          }
         },
         "settled": {
           "description": "outbox.settled: one of the user's messages had a confirm / reject / later action settled (here or on WeCom); every device drops its buttons.",
@@ -706,6 +723,79 @@
         }
       }
     },
+    "bot_log_event": {
+      "description": "One event of the bot's conversation log (1.6.0): an event of the member's bot's main dsh Session as the engine stores it, kept and returned as sent. seq is its position in the log, from 0.",
+      "type": "object",
+      "required": [
+        "seq"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "bot_log_push": {
+      "type": "object",
+      "required": [
+        "lease_token",
+        "offset",
+        "events"
+      ],
+      "properties": {
+        "lease_token": {
+          "description": "Bot-workspace lease. Only its holder appends; anything else is 409 lease_conflict.",
+          "type": "string",
+          "minLength": 1
+        },
+        "offset": {
+          "description": "The length the writer believes the log has; it must be the log's length (otherwise 409 offset_conflict with current.length). events[i].seq must be offset + i.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bot_log_event"
+          }
+        }
+      }
+    },
+    "bot_log_length": {
+      "type": "object",
+      "required": [
+        "length"
+      ],
+      "properties": {
+        "length": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "bot_log_page": {
+      "type": "object",
+      "required": [
+        "events",
+        "length"
+      ],
+      "properties": {
+        "events": {
+          "description": "Events from the asked offset on, at most limit and about 1 MiB of JSON (at least one when there is one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/bot_log_event"
+          }
+        },
+        "length": {
+          "description": "The log's length now.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
     "bot_instance_register": {
       "type": "object",
       "required": [
@@ -717,6 +807,18 @@
         },
         "display_name": {
           "type": "string"
+        }
+      }
+    },
+    "bot_handed_over": {
+      "description": "POST /v1/bot/instances/{instance_id}/handed_over (1.6.0): the device that runs the bot handed it over, as a bot.handover event asked.",
+      "type": "object",
+      "required": [
+        "handover_id"
+      ],
+      "properties": {
+        "handover_id": {
+          "$ref": "common.schema.json#/$defs/id"
         }
       }
     },

@@ -26,6 +26,12 @@ import { SWITCH_ACTION, type WecomChannel } from './wecom.ts'
  */
 export const ORG_BOT = 'org:bot'
 
+/**
+ * The switch-back link of the offline notice. Alcove hands alcove://plugin/<plugin>/... links to that plugin; the
+ * cloister plugin switches the bot (force) through POST /v1/bot/instances/{id}/activate.
+ */
+export const SWITCH_LINK = 'alcove://plugin/@precinct/cloister/bot/activate'
+
 const BOT_LOCK = 727006
 /** access's per-device publish lock (events.ts); taken here for all of a user's devices in sorted order. */
 const PUBLISH_LOCK = 727003
@@ -150,7 +156,7 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       await fanOut(c, user, [{
         id: id('out_offline'), channel: { source: 'client', thread: 'main', address: {} }, kind: 'notice', at: new Date().toISOString(),
         text: `你的 bot 主力环境在「${name}」上，目前离线。需要模型的消息已排队，设备回线后处理；也可以一键切回云端。`,
-        actions: [{ id: 'switch_to_cloud', kind: 'deeplink', label: '切回云端', url: `alcove://bot/activate?instance=${cloudId(user)}&force=1` }]
+        actions: [{ id: 'switch_to_cloud', kind: 'deeplink', label: '切回云端', url: `${SWITCH_LINK}?instance=${cloudId(user)}&force=1` }]
       }])
       await c.query('UPDATE bot_instances SET offline_noticed_at = now() WHERE instance_id = $1', [active.instance_id])
     }
@@ -188,8 +194,13 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     let leftCloud = false
     // Leaving the cloud: its engine hands over what it changed first, while the lease is still the cloud's (best effort;
     // a switch that is then refused only cost the engine a restart).
-    const before = (await db.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [a.user])).rows[0]
+    const before = (await db.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [a.user])).rows[0] as InstanceRow | undefined
     if (before?.kind === 'cloud' && instanceId !== cloudId(a.user)) await d.beforeCloudLeaves?.(a.user).catch(() => {})
+    // Leaving a device, from somewhere else: that device hands over too, if it is there to. (Switched from the device
+    // itself, it did so before asking.) Like the cloud's, best effort: a switch then refused (or an old WeCom card that
+    // `once` turns down) only cost that device's engine a restart.
+    if (before?.kind === 'device' && instanceId !== before.instance_id && before.device_id !== a.device)
+      await deviceHandsOver(a.user, before).catch(e => app.log.warn(`hand-over of ${before.instance_id}: ${(e as Error).message}`))
     const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
       // `once` runs under the user's lock and commits with the switch; false means this request was already carried out.
@@ -237,6 +248,35 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     if (leftCloud) d.onCloudLeft?.(a.user)
     return result
   }
+  /**
+   * Asks the device that runs the bot to hand over (bot.handover): its engine pushes what it changed, including reminders
+   * its host fired that the engine had not heard of, and exits. Waits until the device says so, up to handOverS. An
+   * offline device is not waited for: what it did meanwhile loses to the cloud when it is back (the forced switch).
+   */
+  async function deviceHandsOver(user: string, from: InstanceRow) {
+    if (!(await online(db, from.device_id!))) return
+    const handover = id('ho')
+    await tx(db, async c => {
+      await c.query("DELETE FROM bot_handovers WHERE org_user_id = $1 AND created_at < now() - interval '1 day'", [user])
+      await c.query('INSERT INTO bot_handovers(handover_id, org_user_id, instance_id) VALUES ($1, $2, $3)', [handover, user, from.instance_id])
+      await toDevice(c, user, from.device_id!, { type: 'bot.handover', handover: { handover_id: handover, instance_id: from.instance_id } })
+    })
+    const until = Date.now() + d.cfg.handOverS * 1000
+    while (Date.now() < until) {
+      if ((await db.query('SELECT 1 FROM bot_handovers WHERE handover_id = $1 AND done_at IS NOT NULL', [handover])).rowCount) return
+      await new Promise(r => setTimeout(r, 250))
+    }
+    app.log.warn(`${from.instance_id} did not hand over within ${d.cfg.handOverS} s; switching anyway`)
+  }
+  app.post('/v1/bot/instances/:id/handed_over', async (req, reply) => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/bot_handed_over')
+    const r = await db.query(`UPDATE bot_handovers h SET done_at = now() FROM bot_instances i
+      WHERE h.handover_id = $1 AND h.instance_id = $2 AND i.instance_id = h.instance_id AND i.org_user_id = $3 AND i.device_id = $4`,
+    [b.handover_id, (req.params as Record<string, string>).id, a.user, a.device])
+    if (!r.rowCount) throw new HttpError(404, 'not_found', 'no such hand-over for this device')
+    return reply.code(204).send()
+  })
 
   // ---------- sources ----------
   app.post('/v1/bot/messages', async (req, reply) => {

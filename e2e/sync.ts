@@ -281,6 +281,31 @@ try {
   const pullL = await call('GET', `${sync}/v1/sync/bot/changes?after=0`, { token: L.token })
   step('another user\'s bot stream is separate', pullL.json?.changes?.length === 0 && pullL.json.last_seq === 0, pullL.json)
 
+  // ---------- bot conversation log ----------
+  // Events as the engine stores them; the server keeps them as sent (the NUL escape and the non-ASCII text included).
+  const logEv = (seq: number, text = `第 ${seq} 条`) => ({ seq, type: 'user/message', time: 1700000000000 + seq, data: { role: 'user', content: [{ type: 'text', text }] }, surfaceOp: 'append' })
+  const log1 = await call('POST', `${sync}/v1/sync/bot/log`, { token: A.token, body: { lease_token: bl.json?.lease_token, offset: 0, events: [logEv(0), logEv(1, 'a\u0000b'), logEv(2)] } })
+  step('the bot lease holder starts the conversation log at offset 0', log1.status === 200 && conforms('api#/$defs/bot_log_length', log1.json) && log1.json.length === 3, log1.json)
+  const logStale = await call('POST', `${sync}/v1/sync/bot/log`, { token: B.token, body: { lease_token: 'lt_stale', offset: 3, events: [logEv(3)] } })
+  step('a writer without the bot lease cannot append to the log → 409 lease_conflict', logStale.status === 409 && logStale.json?.error === 'lease_conflict', logStale.json)
+  const logBehind = await call('POST', `${sync}/v1/sync/bot/log`, { token: A.token, body: { lease_token: bl.json?.lease_token, offset: 1, events: [logEv(1, '另一个版本')] } })
+  step('an append at an offset that is not the log\'s length → 409 offset_conflict with the length; nothing is written', logBehind.status === 409 && logBehind.json?.error === 'offset_conflict' && logBehind.json.current?.length === 3, logBehind.json)
+  const logGap = await call('POST', `${sync}/v1/sync/bot/log`, { token: A.token, body: { lease_token: bl.json?.lease_token, offset: 3, events: [logEv(4)] } })
+  step('events whose seq is not their position are refused (400)', logGap.status === 400 && logGap.json?.error === 'invalid_request', logGap.json)
+  // Two big ones: a page stops at about 1 MiB, with at least one event.
+  const big = 'x'.repeat(700 * 1024)
+  const log2 = await call('POST', `${sync}/v1/sync/bot/log`, { token: A.token, body: { lease_token: bl.json?.lease_token, offset: 3, events: [logEv(3, big), logEv(4, big)] } })
+  const page1 = await call('GET', `${sync}/v1/sync/bot/log?offset=0&limit=10`, { token: B.token })
+  const page2 = await call('GET', `${sync}/v1/sync/bot/log?offset=${page1.json?.events?.length ?? 0}&limit=10`, { token: B.token })
+  const page3 = await call('GET', `${sync}/v1/sync/bot/log?offset=1&limit=1`, { token: B.token })
+  step('the log is read in pages from an offset, bounded by limit and by size, with its length; events come back exactly as sent',
+    log2.status === 200 && log2.json.length === 5 && conforms('api#/$defs/bot_log_page', page1.json) &&
+    page1.json.events.map((e: any) => e.seq).join() === '0,1,2,3' && page1.json.length === 5 && page2.json?.events?.map((e: any) => e.seq).join() === '4' &&
+    JSON.stringify(page1.json.events[1]) === JSON.stringify(logEv(1, 'a\u0000b')) && page1.json.events[3].data.content[0].text === big &&
+    page3.json?.events?.length === 1 && page3.json.events[0].seq === 1, { log2: log2.json, seqs1: page1.json?.events?.map((e: any) => e.seq), seqs2: page2.json?.events?.map((e: any) => e.seq), page3: page3.json?.events?.length })
+  const logL = await call('GET', `${sync}/v1/sync/bot/log?offset=0`, { token: L.token })
+  step('another user\'s bot log is separate', logL.status === 200 && logL.json.events.length === 0 && logL.json.length === 0, logL.json)
+
   // ---------- revocation ----------
   await call('POST', `${access}/v1/admin/devices/${B.device}/revoke`, { token: adminToken })
   const rev = await call('GET', `${sync}/v1/sync/workspaces/${ws}/revisions/latest`, { token: B.token })

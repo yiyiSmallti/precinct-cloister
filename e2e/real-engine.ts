@@ -20,7 +20,9 @@ const here = dirname(fileURLToPath(import.meta.url))
  *  another patch version is outside the package's engines.dsh range, so this is not a floor. */
 export const DSH_VERSION = '0.2.1-rc.5'
 
-export interface EngineKit { dsh: string; home: string; dovetail: string; version: string }
+/** `conversationLog`: the checkout's engine replicates its main Session (host interface 4.3 `replica.log.*`, Dovetail
+ *  daily-tools 0.1.0-alpha.8 on); older checkouts, such as a main that has not taken that change yet, do not. */
+export interface EngineKit { dsh: string; home: string; dovetail: string; version: string; conversationLog: boolean }
 
 /** Builds the daily package and a dsh home holding the daily profile with it installed. Slow (a minute or two). */
 export function prepareEngine(work: string): EngineKit {
@@ -45,7 +47,8 @@ export function prepareEngine(work: string): EngineKit {
   const env = { ...process.env, DSH_HOME: home }
   sh(process.execPath, [dsh, '--profile', 'daily', '--from-default-profile', 'sdk', '--dump-config'], { env })
   sh(process.execPath, [dsh, 'plugin', '--profile', 'daily', 'add', tgz], { env })
-  return { dsh, home, dovetail: sh('git', ['rev-parse', '--short', 'HEAD'], { cwd: dovetail }).trim(), version: pkg.version }
+  const conversationLog = readFileSync(join(dovetail, 'bundles/daily-tools/protocol/types.ts'), 'utf8').includes("'replica.log.push'")
+  return { dsh, home, dovetail: sh('git', ['rev-parse', '--short', 'HEAD'], { cwd: dovetail }).trim(), version: pkg.version, conversationLog }
 }
 
 // ---------- fake model ----------
@@ -60,15 +63,23 @@ export interface Asked { triggerId: string; text: string; calls: number; lastRes
 export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
   const calls: (ToolCall & { triggerId: string })[] = []
   const results: string[] = []
+  // Every model request as sent, for a driver that checks what the engine told the model (GET /_fake/requests?from=N).
+  const bodies: string[] = []
   let requests = 0
   const srv = createHttpServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', d => chunks.push(d))
     req.on('end', () => {
+      if (req.url?.startsWith('/_fake/requests')) {
+        const from = Number(new URL(req.url, 'http://x').searchParams.get('from') ?? 0) || 0
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ count: bodies.length, bodies: bodies.slice(from) }))
+      }
       if (!req.url?.endsWith('/messages')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"data":[]}') }
       requests++
+      bodies.push(Buffer.concat(chunks).toString())
       let body: any = {}
-      try { body = JSON.parse(Buffer.concat(chunks).toString()) } catch {}
+      try { body = JSON.parse(bodies.at(-1)!) } catch {}
       const asked: Asked = { triggerId: '', text: '', calls: 0, lastResult: '' }
       for (const m of body.messages ?? []) {
         for (const b of Array.isArray(m.content) ? m.content : []) {
@@ -104,7 +115,7 @@ export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
   })
   await new Promise<void>(r => srv.listen(0, '127.0.0.1', r))
   return {
-    url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, calls, results,
+    url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, calls, results, bodies,
     get requests() { return requests },
     close: () => new Promise<void>(r => { srv.closeAllConnections(); srv.close(() => r()) })
   }

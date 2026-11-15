@@ -257,29 +257,35 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   })
 
   // ---------- watchdog (internal: service token) ----------
-  // The watchdog paused one of the user's cloud tasks. Their Router hears it as a `watchdog` Trigger, and the person is
-  // told directly (client, and WeCom as a push): a paused task must not depend on a model turn to be noticed.
+  // The watchdog paused one of the user's cloud tasks (task_id), or found one of their bot's tickets going nowhere
+  // (ticket_id without task_id: nothing was stopped). Their Router hears it as a `watchdog` Trigger, and the person is
+  // told directly (client, and WeCom as a push): it must not depend on a model turn to be noticed.
   app.post('/internal/v1/bot/watchdog', async (req, reply) => {
     const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
     if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken)) throw new HttpError(401, 'unauthorized', 'service token required')
     const b = (req.body ?? {}) as Record<string, any>
-    for (const k of ['org_user_id', 'task_id', 'rule', 'detail']) if (typeof b[k] !== 'string' || !b[k]) throw new HttpError(400, 'invalid_request', `${k} is required`)
-    if (!ID_RE.test(b.org_user_id) || !ID_RE.test(b.task_id)) throw new HttpError(400, 'invalid_request', 'org_user_id and task_id must be ids')
-    const key = sha256(`${b.task_id}|${b.run ?? 0}`).slice(0, 32)
+    const task = typeof b.task_id === 'string' && b.task_id !== ''
+    for (const k of ['org_user_id', 'rule', 'detail', ...(task ? ['task_id'] : ['ticket_id', 'spell'])]) if (typeof b[k] !== 'string' || !b[k]) throw new HttpError(400, 'invalid_request', `${k} is required`)
+    if (!ID_RE.test(b.org_user_id) || (task && !ID_RE.test(b.task_id))) throw new HttpError(400, 'invalid_request', 'org_user_id and task_id must be ids')
+    const key = sha256(task ? `${b.task_id}|${b.run ?? 0}` : `ticket|${b.ticket_id}|${b.spell}`).slice(0, 32)
     const at = new Date().toISOString()
     const channel = { source: 'client', thread: 'main', address: {} }
     const trigger = {
       id: `trg_watchdog_${key}`, source: 'watchdog', threads: [{ source: 'watchdog', id: b.ticket_id ?? b.task_id }], actor: { source: 'watchdog', id: 'watchdog', name: 'watchdog' },
-      human: false, at, text: `watchdog 暂停了云端任务 ${b.task_id}：${b.detail}。已经告诉用户；任务可以恢复或取消。`, channel,
-      meta: { task_id: b.task_id, ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), rule: b.rule, detail: b.detail, ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), notified: true }
+      human: false, at, channel,
+      text: task ? `watchdog 暂停了云端任务 ${b.task_id}：${b.detail}。已经告诉用户；任务可以恢复或取消。`
+        : `watchdog 发现事项 ${b.ticket_id} ${b.detail}。已经告诉用户，没有停下它的工作；看看它卡在哪里，需要的话问用户是否停下。`,
+      meta: { ...(task ? { task_id: b.task_id } : {}), ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), rule: b.rule, detail: b.detail, ...(b.snapshot_id ? { snapshot_id: b.snapshot_id } : {}), notified: true }
     }
     const v = contracts.validate('trigger', trigger)
     if (!v.ok) throw new HttpError(400, 'invalid_request', `trigger: ${v.errors.join('; ')}`)
     const fresh = await tx(db, async c => {
       if (!(await bot.route(c, b.org_user_id, trigger))) return false
-      await bot.fanOut(c, b.org_user_id, [{
+      await bot.fanOut(c, b.org_user_id, [task ? {
         id: `out_watchdog_${key}`, channel, kind: 'notice', at, text: `有一个云端任务看起来卡住了，已先暂停：${b.detail}。\n可以在 Alcove 里查看，再决定继续还是取消。`,
         actions: [{ id: 'open_task', kind: 'deeplink', label: '查看任务', url: `alcove://task/${b.task_id}` }]
+      } : {
+        id: `out_watchdog_${key}`, channel, kind: 'notice', at, text: `助手手上的一件事看起来没有进展：${b.detail}。\n它还在做，没有被停下；可以问问助手进展，或让它停下。`
       }])
       return true
     })
