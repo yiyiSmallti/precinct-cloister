@@ -18,12 +18,14 @@ await migrate(db, join(dirname(fileURLToPath(import.meta.url)), '..', 'migration
 const events = new EventHub(db, cfg.databaseUrl)
 const pusher = new TaskEventPusher(db, cfg.databaseUrl, events)
 await pusher.start()
-const { app, bot, orch, wecom, syncAs } = buildApp({ cfg, db, events })
+const { app, bot, orch, wecom, syncAs, hooks } = buildApp({ cfg, db, events })
 await wecom?.start()
 await app.listen({ port: cfg.port, host: cfg.host })
 // Cloud daily runners connect here (through the orchestrator); also fires schedules.
-const daily = new DailyHost({ cfg, db, bot, orch })
+const daily = new DailyHost({ cfg, db, bot, orch, syncAs })
 await daily.start()
+// Before the bot leaves the cloud, its engine hands over what it changed (bot.ts activate).
+hooks.beforeCloudLeaves = user => daily.handOver(user)
 // Members who left: export and destroy their cloud data as policy says.
 const leave = new LeaveWorker({ cfg, db, bot, daily, orch, syncAs })
 await leave.start()

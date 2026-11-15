@@ -109,7 +109,11 @@ try {
     moved.status === 200 && c4.status === 204 && !eng.settled.some(p => p.messageId === 'confirm:p4'), [moved.status, c4.status, eng.settled.map(p => p.messageId)])
   const back = await pub('POST', '/v1/bot/instances/bi_cloud_zhangsan/activate', L.token, { force: true })
   const r4 = await until(() => eng.settled.find(p => p.messageId === 'confirm:p4'), 15000)
-  step('moved back to the cloud, the engine that runs the bot again is told of it, once', back.status === 200 && r4?.kind === 'confirm' && eng.settled.filter(p => p.messageId === 'confirm:p4').length === 1, [back.status, r4])
+  // The engine stayed attached through the move, so it replayed long ago; coming back still has to end the catch-up, or the
+  // cloud would fire none of the member's schedules again and keep asking for a runner.
+  const settledUp = await until(async () => !(await db.query("SELECT 1 FROM bot_daily_runners WHERE org_user_id = 'zhangsan' AND catch_up")).rowCount, 5000)
+  step('moved back to the cloud, the engine that runs the bot again is told of it, once, and the cloud is caught up again',
+    back.status === 200 && r4?.kind === 'confirm' && eng.settled.filter(p => p.messageId === 'confirm:p4').length === 1 && !!settledUp, [back.status, r4, settledUp])
 
   // ---------- (8) nobody else ----------
   const other2 = engine()

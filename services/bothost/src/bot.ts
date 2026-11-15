@@ -46,6 +46,11 @@ export interface BotDeps {
   syncAsDevice: (a: Caller, method: string, path: string, b?: unknown) => Promise<any>
   /** Called after a switch away from the cloud instance commits (stops the cloud daily runner). */
   onCloudLeft?: (user: string) => void
+  /**
+   * Called before a switch away from the cloud instance takes the bot-workspace lease from it: the cloud engine pushes what
+   * it changed while it still holds the lease, so the device starts from all of it.
+   */
+  beforeCloudLeaves?: (user: string) => Promise<void>
 }
 
 export type BotApi = ReturnType<typeof registerBot>
@@ -181,6 +186,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
    */
   async function activate(a: Caller, instanceId: string, b: { force?: boolean }, via = 'client', once?: (c: pg.PoolClient) => Promise<boolean>) {
     let leftCloud = false
+    // Leaving the cloud: its engine hands over what it changed first, while the lease is still the cloud's (best effort;
+    // a switch that is then refused only cost the engine a restart).
+    const before = (await db.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [a.user])).rows[0]
+    if (before?.kind === 'cloud' && instanceId !== cloudId(a.user)) await d.beforeCloudLeaves?.(a.user).catch(() => {})
     const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
       // `once` runs under the user's lock and commits with the switch; false means this request was already carried out.
@@ -209,6 +218,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       if (target.kind === 'cloud') {
         await c.query(`INSERT INTO bot_cloud_leases(org_user_id, lease_token, generation) VALUES ($1, $2, $3)
           ON CONFLICT (org_user_id) DO UPDATE SET lease_token = EXCLUDED.lease_token, generation = EXCLUDED.generation`, [a.user, lease.lease_token, lease.generation])
+        // Back in the cloud: its engine starts and replays what happened on the device before anything else (daily.ts),
+        // and the cloud fires no schedule until then (its copy is from before the device).
+        await c.query(`INSERT INTO bot_daily_runners(org_user_id, catch_up) VALUES ($1, true)
+          ON CONFLICT (org_user_id) DO UPDATE SET catch_up = true`, [a.user])
       } else await c.query('DELETE FROM bot_cloud_leases WHERE org_user_id = $1', [a.user])
       // An unfinished turn goes back in the queue for the new instance.
       const open = (await c.query("UPDATE bot_turns SET state = 'cancelled', closed_at = now() WHERE org_user_id = $1 AND state = 'open' RETURNING turn_id", [a.user])).rows
@@ -429,5 +442,25 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return { accepted: n }
   })
 
-  return { route, fanOut, lockUser, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
+  /**
+   * The cloud's token for the bot-workspace lease, for pushing the cloud engine's changes. While the cloud instance is the
+   * active one and holds no live lease (it is active by default without ever taking one, or its lease ran out between
+   * runners), it takes the lease for itself, under the user's lock so a switch to a device cannot interleave. Undefined
+   * when a device runs the bot: what the cloud engine still pushes then is merged as a non-holder's.
+   */
+  async function cloudLease(user: string, renew = false): Promise<string | undefined> {
+    return tx(db, async c => {
+      await lockUser(c, user)
+      const held = (await c.query('SELECT lease_token FROM bot_cloud_leases WHERE org_user_id = $1', [user])).rows[0]?.lease_token as string | undefined
+      if (held && !renew) return held
+      const active = (await c.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0]
+      if (active && active.kind !== 'cloud') return undefined
+      const lease = await d.syncAs(user, 'POST', `${botLease(user)}/reclaim`, { to: { kind: 'cloud_bot', id: cloudId(user) }, reason: 'the cloud instance runs the bot and takes its workspace lease' })
+      await c.query(`INSERT INTO bot_cloud_leases(org_user_id, lease_token, generation) VALUES ($1, $2, $3)
+        ON CONFLICT (org_user_id) DO UPDATE SET lease_token = EXCLUDED.lease_token, generation = EXCLUDED.generation`, [user, lease.lease_token, lease.generation])
+      return lease.lease_token as string
+    })
+  }
+
+  return { route, fanOut, lockUser, cloudLease, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
 }
