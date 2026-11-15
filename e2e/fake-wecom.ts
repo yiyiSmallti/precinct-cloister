@@ -9,6 +9,8 @@
 // It also plays WeCom's side of the app callback: say() posts a member's message (direct, or in a group chat with
 // chatId), click() a card button, signed and AES-encrypted like the real callback (setCallback gives the URL and keys).
 // Who "scans the QR code" is set with POST /_fake/login {"userid": "..."} (default: first member).
+// A driver in another process plays the member in WeCom over HTTP: POST /_fake/say {"userid", "text", "chat_id"?}
+// does what say() does and answers with the app's reply status; GET /_fake/sent[?touser=] lists what the app sent.
 // A userid not in the directory logs in as a non-member (openid only), like an outsider scanning.
 import { createCipheriv, createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -56,6 +58,14 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     const r = await fetch(`${cb.url}?${q}`, { method: 'POST', headers: { 'content-type': 'text/xml' },
       body: `<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><AgentID><![CDATA[${cb.agentId}]]></AgentID><Encrypt><![CDATA[${e.encrypted}]]></Encrypt></xml>` })
     return { status: r.status, text: await r.text() }
+  }
+
+  /** A member sends a text message to the app (direct), or in a group chat when chatId is given. */
+  const say = (userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) => {
+    const msgId = o.msgId ?? String(++msgSeq)
+    return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
+      `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
+      `${o.chatId ? `<ChatId><![CDATA[${o.chatId}]]></ChatId>` : ''}</xml>`, o.tamper)
   }
 
   const server = createServer(async (req, res) => {
@@ -111,6 +121,19 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       nextLogin = JSON.parse(raw).userid
       return json({ ok: true, next_login: nextLogin })
     }
+    if (url.pathname === '/_fake/say' && req.method === 'POST') {
+      let raw = ''; for await (const ch of req) raw += ch
+      let b: { userid?: unknown; text?: unknown; chat_id?: unknown }
+      try { b = JSON.parse(raw) } catch { return json({ error: 'bad json' }, 400) }
+      if (typeof b.userid !== 'string' || typeof b.text !== 'string') return json({ error: 'needs userid and text' }, 400)
+      // The app's answer to WeCom's callback, passed on: what a failed delivery looks like is the driver's to judge.
+      const r = await say(b.userid, b.text, typeof b.chat_id === 'string' ? { chatId: b.chat_id } : {}).catch((e: Error) => ({ status: 0, text: e.message }))
+      return json({ status: r.status, text: r.text })
+    }
+    if (url.pathname === '/_fake/sent' && req.method === 'GET') {
+      const to = q.get('touser')
+      return json(sent.filter(m => !to || m.touser === to))
+    }
     json({ errcode: 404, errmsg: 'not found' }, 404)
   })
   await new Promise<void>(r => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', r))
@@ -126,13 +149,7 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     failSends(n: number) { failSends = n },
     /** false makes template_card sends fail with errcode 40008, as for an app or client without card support. */
     setCards(on: boolean) { cards = on },
-    /** A member sends a text message to the app (direct), or in a group chat when chatId is given. */
-    say(userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) {
-      const msgId = o.msgId ?? String(++msgSeq)
-      return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
-        `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
-        `${o.chatId ? `<ChatId><![CDATA[${o.chatId}]]></ChatId>` : ''}</xml>`, o.tamper)
-    },
+    say,
     /** A member clicks a button of a card the app sent. */
     click(userid: string, taskId: string, key: string, responseCode?: string) {
       return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +

@@ -8,11 +8,21 @@
 // CLOISTER_E2E_GATEWAY_URL, when set, is the gateway address devices are told: a driver that runs a real Gatehouse
 // picks where it will listen first, starts this, then starts Gatehouse there with the access address and
 // CLOISTER_E2E_GATEWAY_SECRET from <env-file>. Unset, devices are told an address nothing answers at.
+// CLOISTER_E2E_ENGINE=1 makes the member's cloud bot real: when the bot host asks the orchestrator for the member's
+// daily runner, the daily-tools engine (built from DOVETAIL_DIR, in the dsh under DSH_NODE_MODULES; real-engine.ts)
+// starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…" and otherwise answers
+// "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts.
+// The fake WeCom is at CLOISTER_E2E_WECOM: a driver says something as the member and reads what was sent there
+// (fake-wecom.ts, /_fake/say and /_fake/sent).
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
-import { renameSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { startCloud, type CloudEnv } from './cloud-env.ts'
+import { hostToken } from './engine.ts'
+import { launchEngine, prepareEngine, startFakeModel, type EngineKit, type RunningEngine, type ToolCall } from './real-engine.ts'
 
 const file = process.argv[2]
 if (!file) { console.error('usage: node serve.ts <env-file>'); process.exit(2) }
@@ -22,15 +32,46 @@ const USER = 'zhangsan'
 // then everything it started is stopped as usual. Without a handler Node would exit at once and leave them behind.
 let env: CloudEnv | undefined
 let stopping = false, asked = false
+let bot: { kit: EngineKit; work: string; model: Awaited<ReturnType<typeof startFakeModel>>; engine?: RunningEngine; watch?: NodeJS.Timeout } | undefined
 const stop = async (code: number) => {
   if (stopping || !env) return
   stopping = true
+  if (bot) {
+    clearInterval(bot.watch)
+    await bot.engine?.stop().catch(e => { console.error(e); code = 1 })
+    await bot.model.close()
+    rmSync(bot.work, { recursive: true, force: true })
+  }
   await env.stop().catch(e => { console.error(e); code = 1 })
   process.exit(code)
 }
 const onSignal = () => { asked = true; void stop(0) }
 process.on('SIGTERM', onSignal)
 process.on('SIGINT', onSignal)
+
+if (process.env.CLOISTER_E2E_ENGINE === '1') {
+  const work = mkdtempSync(join(tmpdir(), 'serve-bot-'))
+  let kit: EngineKit
+  // Synchronous builds: a signal that comes meanwhile is handled once this returns.
+  try { kit = prepareEngine(work) }
+  catch (e) {
+    console.error(`could not prepare the engine: ${(e as any).stderr ?? ''}${(e as Error).message}`)
+    rmSync(work, { recursive: true, force: true })
+    process.exit(2)
+  }
+  if (asked) { rmSync(work, { recursive: true, force: true }); process.exit(0) }
+  const model = await startFakeModel(a => {
+    const reply = (text: string): ToolCall => ({ name: 'orchestrator_reply', input: { trigger_id: a.triggerId, purpose: 'answer', text } })
+    const done: ToolCall = { name: 'orchestrator_route', input: { decisions: [{ kind: 'ignore', trigger_id: a.triggerId, reason: '已答复' }] } }
+    const m = /(\d+)\s*秒后提醒我(.+?)[。.!！]?$/.exec(a.text.trim())
+    if (!m) return [reply(`收到：${a.text.trim()}`), done]
+    // The time is worked out when the model asks for the reminder, as a model reading the clock would.
+    const at = new Date(Date.now() + Number(m[1]) * 1000).toISOString()
+    return [{ name: 'schedule_create', input: { at, timezone: 'Asia/Shanghai', kind: 'notify', text: `提醒：${m[2]}`, trigger_id: a.triggerId } },
+      reply(`好的，${m[1]} 秒后提醒你${m[2]}。`), done]
+  })
+  bot = { kit, work, model }
+}
 
 env = await startCloud('serve', {
   bothost: true, sandbox: false, fakeOrch: true, fastPresence: true,
@@ -46,7 +87,7 @@ try {
   const vars: Record<string, string> = {
     CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
     CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
-    CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e'
+    CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url
   }
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
   writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })
@@ -55,6 +96,33 @@ try {
 } catch (e) {
   console.error(`could not publish the variables to ${file}: ${(e as Error).message}`)
   await stop(1)
+}
+
+// The member's runner: started when the bot host asks for it, stopped when it says to stop. One member, one engine.
+if (bot) {
+  const b = bot, orch = env.fakeOrch!
+  let asks = 0, stops = 0, runs = 0, busy = false
+  b.watch = setInterval(async () => {
+    if (busy || stopping) return
+    busy = true
+    try {
+      if (orch.dailyStopped.length > stops) {
+        stops = orch.dailyStopped.length
+        await b.engine?.stop()
+        b.engine = undefined
+      }
+      if (orch.dailyAsked.length > asks) {
+        asks = orch.dailyAsked.length
+        if (!b.engine || b.engine.p.exitCode !== null) {
+          const e = b.engine = await launchEngine(b.kit, { cwd: join(b.work, 'bot'), dailyHost: env!.dailyHost, token: hostToken(env!.serviceToken, USER, `dr_${USER}_${++runs}`), modelUrl: b.model.url })
+          console.log(`daily engine ${runs} attached for ${USER}`)
+          void e.exited.then(code => { if (!stopping && b.engine === e) console.error(`daily engine exited (${code}):\n${e.stderr().slice(-4000)}`) })
+        }
+      }
+    } catch (e) {
+      console.error(`daily engine: ${(e as Error).message}`)
+    } finally { busy = false }
+  }, 200)
 }
 
 // A service that dies takes the run with it: the driver would otherwise wait on a dead endpoint.
