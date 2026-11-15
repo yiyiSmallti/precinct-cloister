@@ -353,13 +353,16 @@ export class DailyHost {
     const c = this.live(user)
     if (!c) return false
     if (!c.replicating) return true
+    // The bot came back to the cloud (bot.ts): set even while this engine stayed attached and replayed long ago, so it is
+    // cleared once the replay below reaches the end of the stream, not only after a hello.
+    const back = (await this.d.db.query('SELECT 1 FROM bot_daily_runners WHERE org_user_id = $1 AND catch_up', [user])).rowCount! > 0
     const PAGE = 500
     for (;;) {
       const page = await this.d.syncAs(user, 'GET', `/v1/sync/bot/changes?after=${c.applied}&limit=${PAGE}`)
       const changes = (page?.changes ?? []).map((ch: any) => ({ seq: ch.seq, table: ch.table, pk: ch.pk, op: ch.op,
         ...(ch.row ? { row: ch.row } : {}), origin_instance: ch.origin_instance }))
       const last = changes.length < PAGE
-      if (!changes.length && c.caughtUp) return true
+      if (!changes.length && c.caughtUp) break
       const conn = this.live(user); if (!conn) return false
       let res: any
       try { res = await conn.request('replica.apply', { changes, ...(last && !c.caughtUp ? { done: true } : {}) }) } catch (e) {
@@ -373,7 +376,7 @@ export class DailyHost {
       c.applied = Math.max(c.applied, Number(res?.applied) || 0)
       if (last) break
     }
-    if (!c.caughtUp) {
+    if (!c.caughtUp || back) {
       c.caughtUp = true
       await this.d.db.query('UPDATE bot_daily_runners SET catch_up = false WHERE org_user_id = $1', [user])
       this.log(`daily: ${user} engine caught up at ${c.applied}`)
