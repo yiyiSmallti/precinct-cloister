@@ -105,7 +105,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 ## watchdog 通知与退出组织
 
 - `POST /internal/v1/bot/watchdog`（服务令牌）：watchdog 暂停了某成员的云端任务后调用。给该成员路由一条 `watchdog` Trigger（`meta` 里有 task_id、ticket_id、rule、detail、snapshot_id、`notified: true`），并直接发一条带 `alcove://task/<id>` 链接的通知；按任务和运行次数幂等。只带 `ticket_id` 和 `spell`（不带 `task_id`）时是成员 bot 的某件事没有进展：Trigger 说明没有停下工作，通知不带链接和按钮；按 Ticket 和那段安静期幂等。
-- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；断开只是第一道，真正的围栏在库里——引擎的写入（日程、本机任务）在成员锁内核对 `left_at`，所以已经读进来、排在队列里的请求，以及别的副本上那条连接，都写不回已经清掉的数据；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、设备事件日志里发给他各设备的副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与会话日志（`DELETE /v1/sync/bot`；导出时会话日志放在 `bot_conversation`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
+- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；断开只是第一道，真正的围栏在库里——引擎的写入（日程、本机任务）在成员锁内核对 `left_at`，所以已经读进来、排在队列里的请求，以及别的副本上那条连接，都写不回已经清掉的数据；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、设备事件日志里发给他各设备的副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与会话日志（`DELETE /v1/sync/bot`；导出时会话日志放在 `bot_conversation`，每条事件是它的 JSON 文本：日志里可能有 NUL，而导出存在 jsonb 里）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
 
 ## 测试
 

@@ -52,7 +52,7 @@ async function seedBot(user: string, dev: { device: string; token: string }, run
   const push = await call('POST', `${sync}/v1/sync/bot/changes`, { token: dev.token, body: { lease_token: lease.json.lease_token, changes: [{ table: 'memory', pk: `mem_${user}`, op: 'insert', row: { id: `mem_${user}`, kind: 'fact', content: '对花生过敏' }, origin_instance: `bi_cloud_${user}`, at: new Date().toISOString() }] } })
   if (push.status !== 200 || !push.json.changes?.length) throw new Error(`seed bot changes for ${user}: ${push.status} ${JSON.stringify(push.json)}`)
   // And a turn of the bot's main conversation, in its log.
-  const turn = [{ seq: 0, type: 'turn/start', time: Date.now(), data: { turn: 1 } }, { seq: 1, type: 'turn/end', time: Date.now(), data: { turn: 1, reason: 'completed', note: `${user}：花生` } }]
+  const turn = [{ seq: 0, type: 'turn/start', time: Date.now(), data: { turn: 1 } }, { seq: 1, type: 'turn/end', time: Date.now(), data: { turn: 1, reason: 'completed', note: `${user}：花生`, raw: 'a\u0000b' } }]
   const log = await call('POST', `${sync}/v1/sync/bot/log`, { token: dev.token, body: { lease_token: lease.json.lease_token, offset: 0, events: turn } })
   if (log.status !== 200 || log.json.length !== 2) throw new Error(`seed bot log for ${user}: ${log.status} ${JSON.stringify(log.json)}`)
   return eng
@@ -130,10 +130,12 @@ try {
   const mine = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: A2.refresh } })
   artifacts.export = mine.json
   const e = mine.json?.export
-  step('policy says export_then_destroy: zhangsan fetches the export from a device the departure revoked (with its refresh token): the conversation, the reminder, the bot workspace changes and the bot conversation log',
+  // Each conversation event is its JSON text (jsonb takes no NUL; this one has one).
+  const conversation = (e?.bot_conversation ?? []).map((x: string) => JSON.parse(x))
+  step('policy says export_then_destroy: zhangsan fetches the export from a device the departure revoked (with its refresh token): the conversation, the reminder, the bot workspace changes and the bot conversation log (an event with a NUL in it as well)',
     mine.status === 200 && e?.org_user_id === 'zhangsan' && e.bot.triggers.some((t: any) => t.text.includes('花生过敏')) && e.bot.outbox.some((m: any) => m.text === '记住了：你对花生过敏。') &&
     e.bot.schedules.some((s: any) => s.id === 'sch_zhangsan') && e.bot_workspace_changes.some((c: any) => c.pk === 'mem_zhangsan') &&
-    e.bot_conversation?.map((x: any) => x.seq).join() === '0,1' && e.bot_conversation[1].data.note === 'zhangsan：花生' && mine.json.has_workspace === true, mine.json)
+    conversation.map((x: any) => x.seq).join() === '0,1' && conversation[1].data.note === 'zhangsan：花生' && conversation[1].data.raw === 'a\u0000b' && mine.json.has_workspace === true, mine.json)
   const tgz = await call('POST', `${access}/v1/access/export/workspace`, { body: { refresh_token: A1.refresh } })
   step('the bot workspace kept by the orchestrator is part of the export, byte for byte', tgz.status === 200 && tgz.bytes.equals(orch.workspaces.get('zhangsan')!), tgz.status)
   const lostDev = await call('POST', `${access}/v1/access/export`, { body: { refresh_token: A3.refresh } })

@@ -208,6 +208,22 @@ try {
     await push([ticket('tk_silent', { report: { state: 'progress', summary: '整理完一半', at: now() } })])
     const again = await until(async () => told('tk_silent').length === 2 ? true : undefined, (SILENT_S + 6) * 1000)
     step('a new report starts a new quiet spell: silent again, told again', !!again && told('tk_silent')[1].meta.rule === 'silent', told('tk_silent').map(t => t.meta))
+
+    // The member's bot workspace is purged (as on leaving, DELETE /v1/sync/bot by the bot host): the stream starts over
+    // at seq 1. What the watchdog projected from the old one goes with it, so the new stream is read from its start and
+    // the old tickets are not told about again.
+    const purge = await fetch(`${env.sync}/v1/sync/bot`, { method: 'DELETE', headers: { authorization: `Bearer ${env.serviceToken}`, 'x-cloister-on-behalf-of': 'zhangsan' } })
+    const bl2 = await call('POST', `${env.sync}/v1/leases/${encodeURIComponent('bot:zhangsan')}/acquire`, { token: A.token, body: { holder: { kind: 'device', id: A.device } } })
+    const push2 = (changes: any[]) => call('POST', `${env.sync}/v1/sync/bot/changes`, { token: A.token, body: { lease_token: bl2.json?.lease_token, changes } })
+    const fresh = now()
+    const restarted = await push2([ticket('tk_after', { report: { state: 'progress', summary: '重新开始', at: fresh } })])
+    for (let i = 1; i <= TURNS_N; i++) { await sleep(150); await push2([ticket('tk_after', { report: { state: 'progress', summary: '重新开始', at: fresh }, idleAt: now() })]) }
+    const after = await until(async () => told('tk_after').length ? true : undefined, 10000)
+    await sleep((SILENT_S + 3) * 1000)
+    step('the member\'s bot workspace is purged and starts over (seq from 1): a ticket on the new stream is told (rule turns), the old stream\'s tickets are not told about again',
+      purge.status === 200 && restarted.status === 200 && restarted.json?.last_seq <= TURNS_N + 1 && !!after && told('tk_after')[0].meta.rule === 'turns' &&
+      told('tk_silent').length === 2 && told('tk_turns').length === 1,
+      { purge: purge.status, last_seq: restarted.json?.last_seq, after: told('tk_after').map(t => t.meta), silent: told('tk_silent').length, turns: told('tk_turns').length })
   }
 
   // ---------- health ----------

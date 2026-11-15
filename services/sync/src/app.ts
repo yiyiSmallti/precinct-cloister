@@ -437,6 +437,14 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       await c.query('DELETE FROM bot_change_heads WHERE org_user_id = $1', [a.user])
       // And the bot's conversation log.
       const log = await c.query('DELETE FROM bot_log WHERE org_user_id = $1', [a.user])
+      // The stream starts over at seq 1 now (the member may join again). The watchdog's projection of it (services/watchdog)
+      // counts in those seqs: its cursor would skip the new stream up to the old head, and its tickets are the departed
+      // bot's. It goes in this transaction, under the lock the watchdog projects under. Its tables exist only where the
+      // watchdog was deployed.
+      if ((await c.query("SELECT to_regclass('watchdog_bot_cursor') IS NOT NULL AS deployed")).rows[0].deployed) {
+        await c.query('SELECT pg_advisory_xact_lock(727400, hashtext($1))', [a.user])
+        for (const t of ['watchdog_bot_cursor', 'watchdog_bot_tickets', 'watchdog_ticket_actions']) await c.query(`DELETE FROM ${t} WHERE org_user_id = $1`, [a.user])
+      }
       await c.query('DELETE FROM leases WHERE org_user_id = $1 AND resource = $2', [a.user, `bot:${a.user}`])
       await audit(c, { origin: 'sync', actor: 'bothost', action: 'memory.destroy', resource: `bot:${a.user}`, on_behalf_of: a.user, reason: `member left; ${r.rowCount ?? 0} bot workspace change(s) and ${log.rowCount ?? 0} conversation event(s) removed` })
       return r.rowCount ?? 0

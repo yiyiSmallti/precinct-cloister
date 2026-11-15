@@ -124,11 +124,13 @@ export class LeaveWorker {
         if (!page.changes?.length || page.last_seq === after) break
         after = page.last_seq
       }
-      // The bot's main conversation, as the log that follows the bot holds it.
-      const conversation: unknown[] = []
+      // The bot's main conversation, as the log that follows the bot holds it: each event as its JSON text. The log keeps
+      // any event the engine had (NUL characters included); the export is jsonb, which takes no NUL, so an event goes
+      // in as a string whose escapes stay escapes, and JSON.parse gives it back as it was.
+      const conversation: string[] = []
       for (;;) {
         const page = await this.d.syncAs(user, 'GET', `/v1/sync/bot/log?offset=${conversation.length}&limit=1000`)
-        conversation.push(...(page.events ?? []))
+        conversation.push(...(page.events ?? []).map((event: unknown) => JSON.stringify(event)))
         if (!page.events?.length || conversation.length >= page.length) break
       }
       const out = {
