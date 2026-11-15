@@ -68,7 +68,7 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 - Source 映射：引擎只认 `chat`、`wecom`、`org`、`schedule` 四种来源。`client`、`delivery` 等其他来源交付时改写成 `org`（`threads[].source` 一并改），原来源记在 `meta.cloisterSource` 和 `channel.address.cloisterSource`；引擎在这个 channel 上回复，`channel.send` 和到点的 `notify` 日程据此恢复原来源、去掉该地址键。设备侧 cloister 插件对 org link 做同样的改写（Dovetail `plugins/alcove/cloister`）。
 - Outbox：`channel.send` 按消息 id 幂等，发给该用户所有已批准设备，回 `sent`；临时失败回 `-32020`。未发出的消息由引擎在下次握手后重发（宿主接口规定宿主不读引擎 SQLite，这一点替代了 SPEC 原写的"宿主读 SQLite 补发"）。
 - 空闲退出：引擎连续 `CLOISTER_DAILY_IDLE_S` 无往来、没有待交付 Trigger 时发 `engine.idle`；引擎回 `quiescent` 后自行退出，沙盒随之删除。回 `quiescent: false` 时按 `retryAfterMs` 再问。连接断开后若还有待交付的，立刻起下一个。
-- 切换：bot 从云端切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
+- 切换：bot 从云端切走之前，引擎还没收到的已发提醒（`bot_schedule_fired` 未确认）先交给引擎，需要时为此拉起沙盒（30 秒为限），然后让引擎 `engine.idle` 推完改动；切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
 
 ## 本机任务
 

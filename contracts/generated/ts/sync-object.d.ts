@@ -90,7 +90,7 @@ export interface Segment {
   sha256: string
 }
 /**
- * Record-level change of the bot workspace orchestrator.sqlite. trigger/decision/effect/outbox/memory are immutable and merge by union; ticket/assignment follow the active instance, conflicts land in sync_conflicts.
+ * Record-level change of the bot workspace orchestrator.sqlite. The history (trigger/decision/memory) merges by union; everything else, including effect and outbox (work for whoever runs the bot), follows the active instance, and a stale writer's changes come back as conflicts.
  */
 export interface SqliteChange {
   kind: 'sqlite_change'

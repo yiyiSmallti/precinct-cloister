@@ -114,13 +114,19 @@ try {
   // What it did while offline: a note (append-only) and a change to the Ticket, pushed with the lease it no longer holds.
   const back = await call('POST', `${sync}/v1/sync/bot/changes`, { token: L.token, body: { lease_token: leaseL!.lease.lease_token, changes: [
     { table: 'memory', pk: 'mem_offline', op: 'insert', row: { id: 'mem_offline', content: '离线时记的：周五交周报' }, origin_instance: reg.json.instance_id, at: at() },
-    { table: 'ticket', pk: 'tk_report', op: 'update', row: { id: 'tk_report', title: '交周报', status: 'blocked' }, origin_instance: reg.json.instance_id, at: at() }] } })
+    { table: 'ticket', pk: 'tk_report', op: 'update', row: { id: 'tk_report', title: '交周报', status: 'blocked' }, origin_instance: reg.json.instance_id, at: at() },
+    // and a reply it wrote but could not send: work for whoever runs the bot, not for the cloud to send again.
+    { table: 'outbox', pk: 'ob_offline', op: 'insert', row: { id: 'ob_offline', value: '{"status":"pending","text":"离线时写的回复"}' }, origin_instance: reg.json.instance_id, at: at() },
+    { table: 'effect', pk: { kind: 'reply', key: 'ob_offline' }, op: 'insert', row: { kind: 'reply', key: 'ob_offline', value: '{}' }, origin_instance: reg.json.instance_id, at: at() }] } })
   conflicts = back.json?.conflicts ?? []
   const pull = await call('GET', `${sync}/v1/sync/bot/changes?after=0`, { token: L.token })
   const tk = pull.json?.changes?.filter((c: any) => c.pk === 'tk_report').at(-1)
   step('设备回线后冲突 Ticket 呈现给用户: the laptop learns the cloud is active; its append-only record merges, its Ticket change comes back as a conflict (for Alcove to show), and the cloud\'s version stands',
     !!instEv && back.status === 200 && conforms('api#/$defs/bot_changes_page', back.json) && back.json.changes.map((c: any) => c.table).join() === 'memory' &&
-    conflicts.length === 1 && conflicts[0].table === 'ticket' && conflicts[0].row.status === 'blocked' && tk?.row.status === 'done', [back.json, tk])
+    conflicts.length === 3 && conflicts[0].table === 'ticket' && conflicts[0].row.status === 'blocked' && tk?.row.status === 'done', [back.json, tk])
+  step('each conflict carries the record as the stream has it, so the laptop can put its copy back: the cloud\'s closed Ticket, and no such reply or effect (they are not the cloud\'s to send)',
+    conflicts[0]?.current?.row?.status === 'done' && conflicts[0].current.seq === tk?.seq &&
+    conflicts.slice(1).map((c: any) => `${c.table}:${c.current}`).join() === 'outbox:null,effect:null' && !pull.json?.changes?.some((c: any) => c.table === 'outbox' || c.table === 'effect'), conflicts)
   const stale = await pub('POST', '/v1/bot/outbox', L.token, { messages: [{ id: 'out_stale', channel: wecomCh, kind: 'reply', text: '离线时写的回复', at: at() }] })
   await sleep(800)
   step('the returned laptop is standby: it may not post for the bot, and nothing of that reaches WeCom', stale.status === 403 && !wecom.sent.some(m => m.text === '离线时写的回复'), stale.json)

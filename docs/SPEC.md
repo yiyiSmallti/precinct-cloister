@@ -41,7 +41,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 ### 3.2 同步与租约
 
 - 对象：文件按 sha256 内容寻址，去重；会话 JSONL 按 4 MB 分段追加；快照 = 文件清单 + 分段指针 + dsh home 的 sessions 目录清单 + profile lock。
-- bot 工作区：`orchestrator.sqlite` 以 SQLite session extension 或触发器表产出记录级变更流（表名 + 主键 + 操作 + 行 JSON），同步传变更流而非整库；接收端重放。trigger/decision/effect/outbox 不可变可直接并集；ticket/assignment 按激活方为准，冲突记录写入 `sync_conflicts` 由 Alcove 呈现。
+- bot 工作区：`orchestrator.sqlite` 以 SQLite session extension 或触发器表产出记录级变更流（表名 + 主键 + 操作 + 行 JSON），同步传变更流而非整库；接收端重放。历史（trigger/decision/memory）不可变，可直接并集；其余（ticket、日程、待办，以及 effect/outbox 这种“谁在跑 bot 谁去做”的工作）按激活方为准，不持有租约的一方写的作为冲突退回，带着变更流里的版本，由写入方改回自己的副本并在 Alcove 里呈现。
 - 租约：Postgres `leases` 行（用户 + 资源为键），持有者 + TTL（默认 30 min，持有方心跳续租）+ generation；转移需当前持有者确认或 TTL 过期/强制回收。每次写入在同一事务里锁租约行并核对 lease_token，所以失去租约的一方连已经发出的请求也写不进去（栅栏）。这一点 Redis 锁做不到与写入同事务，故首期不用 Redis。
 - 存储后端：blob 与 JSONL 分段首期写本地目录（`BlobStore`，内容寻址、校验后原子落盘），单机部署够用；接 MinIO/S3 时只换 `BlobStore` 实现，接口与元数据表不变。
 
@@ -58,7 +58,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（PR 7）：云端 daily 回合进程与 schedule。orchestrator 的 `ensureDailyRunner` 为 `POST /internal/v1/daily/{user}`，每用户一个 daily 档位沙盒；引擎经沙盒里的 unix socket（orchestrator 转发到 bothost 的 daily 宿主端口）按 daily-tools 宿主接口 v1 连回 bothost，令牌由 orchestrator 用服务令牌 HMAC 签发。唤醒走 Postgres `NOTIFY cloister_bot_wake`，由持有连接的副本交付。日程由 bothost 保存并到点触发（RRULE 子集），引擎不在也照常提醒。bot 工作区在 orchestrator 本地磁盘（`CLOISTER_BOT_DIR/<user>`）跨次保留。
 
-实现说明（bot 工作区复制，第一阶段）：引擎用 SQLite 触发器把各表的行变更记进 `replica_log`（daily-tools 宿主接口 §4.3），bothost 在握手结果里给 `replica: {origin: bi_cloud_<user>}` 打开复制。引擎的 `replica.push` 由 bothost 以成员身份带云端持有的 bot 租约写进 sync 的变更流；云端不持有时（bot 在设备上）被退回的只记日志。引擎握手后 bothost 从它报的位置分页 `replica.apply`，第一轮最后一页带 `done`，引擎在此之前不做事。切到云端时 `activate()` 收回租约并把 `bot_daily_runners.catch_up` 置真：bothost 为追上变更流拉起回合进程，追上之前不触发这个用户的日程。从云端切走前先让在跑的引擎 `engine.idle`（推完改动再退出，20 秒为限）。设备一侧见 Dovetail cloister 与 daily 插件。没做（第二阶段）：设备离线时被强制切回云端，设备回来后的改动合并；旧引擎（不认 `replica.apply`）照旧只用本地状态。
+实现说明（bot 工作区复制，第一阶段）：引擎用 SQLite 触发器把各表的行变更记进 `replica_log`（daily-tools 宿主接口 §4.3），bothost 在握手结果里给 `replica: {origin: bi_cloud_<user>}` 打开复制。引擎的 `replica.push` 由 bothost 以成员身份带云端持有的 bot 租约写进 sync 的变更流；云端不持有时（bot 在设备上）被退回的只记日志。引擎握手后 bothost 从它报的位置分页 `replica.apply`，第一轮最后一页带 `done`，引擎在此之前不做事。切到云端时 `activate()` 收回租约并把 `bot_daily_runners.catch_up` 置真：bothost 为追上变更流拉起回合进程，追上之前不触发这个用户的日程。从云端切走前先让在跑的引擎 `engine.idle`（推完改动再退出，20 秒为限）。bothost 自己发出的提醒（notify 不拉起引擎）在引擎收到 `schedule.fired` 之前不在变更流里，设备接手后会再发一遍；所以 `bot_schedule_fired` 里还有引擎没确认的，切走前先拉起回合进程，等它追上并收下这些（30 秒为限），再让它 `engine.idle`。设备一侧见 Dovetail cloister 与 daily 插件。第二阶段（设备离线时被强制切回云端）：以云端为准。sync 对不持有 bot 租约的写入只收历史表的插入，effect 和 outbox 也退回（否则云端回放后会把设备离线时写的回复再发一遍），每条冲突附上变更流里这条记录的最新版本 `current`；设备回来后把副本改回这个版本，设置页说明哪些没有采用。设备离线前没推出去的改动同样不采用：强制切换已经把它没关的回合交给云端重做，晚到的合并只会重复。云端替离线设备代发提醒时，云端引擎被退回的改动仍只记日志。旧引擎（不认 `replica.apply`）照旧只用本地状态。
 
 实现说明（企微通道，`services/bothost/src/wecom.ts`）：企微通道没有单独成服务，回调入口 `/v1/wecom/callback` 和发送都在 bothost 里，因为发送要和 Outbox 入库在同一个事务里排队。
 
