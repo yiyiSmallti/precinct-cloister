@@ -56,7 +56,9 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（PR 5、6）：`services/bothost` 已有云端任务部分（对外 `/v1/tasks`、租约交接、`task.event` 推送）和日常 bot 宿主部分：BotInstance 与切换、client 与 delivery 两个 Source、按激活实例串行交付（设备激活发 `bot.turn`，离线时提示并可强制切回）、Outbox 分发、按钮落账。每用户串行用 Postgres 按用户加的事务锁，不用 Redis 队列（与租约同理，状态和锁在同一个库里）。wecom 与 wecom-group 还没做。
 
-实现说明（PR 7）：云端 daily 回合进程与 schedule。orchestrator 的 `ensureDailyRunner` 为 `POST /internal/v1/daily/{user}`，每用户一个 daily 档位沙盒；引擎经沙盒里的 unix socket（orchestrator 转发到 bothost 的 daily 宿主端口）按 daily-tools 宿主接口 v1 连回 bothost，令牌由 orchestrator 用服务令牌 HMAC 签发。唤醒走 Postgres `NOTIFY cloister_bot_wake`，由持有连接的副本交付。日程由 bothost 保存并到点触发（RRULE 子集），引擎不在也照常提醒。bot 工作区目前只在 orchestrator 本地磁盘（`CLOISTER_BOT_DIR/<user>`）跨次保留，与设备之间经 sync 变更流复制还没做。
+实现说明（PR 7）：云端 daily 回合进程与 schedule。orchestrator 的 `ensureDailyRunner` 为 `POST /internal/v1/daily/{user}`，每用户一个 daily 档位沙盒；引擎经沙盒里的 unix socket（orchestrator 转发到 bothost 的 daily 宿主端口）按 daily-tools 宿主接口 v1 连回 bothost，令牌由 orchestrator 用服务令牌 HMAC 签发。唤醒走 Postgres `NOTIFY cloister_bot_wake`，由持有连接的副本交付。日程由 bothost 保存并到点触发（RRULE 子集），引擎不在也照常提醒。bot 工作区在 orchestrator 本地磁盘（`CLOISTER_BOT_DIR/<user>`）跨次保留。
+
+实现说明（bot 工作区复制，第一阶段）：引擎用 SQLite 触发器把各表的行变更记进 `replica_log`（daily-tools 宿主接口 §4.3），bothost 在握手结果里给 `replica: {origin: bi_cloud_<user>}` 打开复制。引擎的 `replica.push` 由 bothost 以成员身份带云端持有的 bot 租约写进 sync 的变更流；云端不持有时（bot 在设备上）被退回的只记日志。引擎握手后 bothost 从它报的位置分页 `replica.apply`，第一轮最后一页带 `done`，引擎在此之前不做事。切到云端时 `activate()` 收回租约并把 `bot_daily_runners.catch_up` 置真：bothost 为追上变更流拉起回合进程，追上之前不触发这个用户的日程。从云端切走前先让在跑的引擎 `engine.idle`（推完改动再退出，20 秒为限）。设备一侧见 Dovetail cloister 与 daily 插件。没做（第二阶段）：设备离线时被强制切回云端，设备回来后的改动合并；旧引擎（不认 `replica.apply`）照旧只用本地状态。
 
 实现说明（企微通道，`services/bothost/src/wecom.ts`）：企微通道没有单独成服务，回调入口 `/v1/wecom/callback` 和发送都在 bothost 里，因为发送要和 Outbox 入库在同一个事务里排队。
 
@@ -100,7 +102,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 已做的规则：打转（当前这次运行里最近 `WATCHDOG_REPEAT_N` 条事件都是同一个工具调用的 progress，即 `tool.name` 与 `tool.args_hash` 都相同；runner 没报 `tool` 或没给 `args_hash` 时比较 `summary`）；停滞（`WATCHDOG_STALL_S` 内没有任何事件，且不是在等人：最后一条不是 waiting / approval_request / question / blocked）。
 - 动作：每个任务的每次运行只处理一次（`watchdog_actions` 先占位，多副本和后续轮询都看得到）。暂停任务（快照、租约还给设备）→ 写审计 `watchdog.pause` → 调 bothost 的内部端点，bothost 给该成员的 Router 路由一条 `watchdog` Trigger，并直接给本人发一条带任务链接的通知（客户端和企微），不依赖模型回合。暂停请求带 `expected_run`，编排器在同一把任务锁里核对，所以针对上一次运行的结论不会停掉恢复后的新一次运行。某一步失败就从做到的那一步接着做（审计记录的 id 按任务和运行固定，重复写只有一条）；暂停已经生效但应答丢了时，重试会看到任务在同一次运行里已暂停，照常记审计并通知。
 - 健康：按 `WATCHDOG_HEALTH_MS` 探测 bothost、orchestrator，以及配置了地址的 access、sync、Gatehouse；连续 `WATCHDOG_HEALTH_FAILS` 次失败记为 down。结果存 `watchdog_health`，控制台用 `GET /v1/admin/health` 读；状态变化写审计 `watchdog.health_down` / `watchdog.health_up`。
-- 没做："Ticket 超过 N 分钟无 report"和"回合数超阈值无进展"要读 bot 工作区的 SQLite 副本，bot 工作区从云端回合进程到 sync 的复制还没做；"沙盒 CPU 长期打满无事件"需要编排器报 cgroup 用量，目前用"长时间没有事件"代替。
+- 没做："Ticket 超过 N 分钟无 report"和"回合数超阈值无进展"要读 bot 工作区的 SQLite 副本，变更流已有（见上文 bot 工作区复制），从它重放出只读副本还没做；"沙盒 CPU 长期打满无事件"需要编排器报 cgroup 用量，目前用"长时间没有事件"代替。
 
 ### 3.6 策略
 

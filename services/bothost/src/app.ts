@@ -246,8 +246,11 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     await stillMember(c.sub)
     return { user: c.sub, scope: c.scope }
   }
+  // Set by main once the daily host runs: it hands the cloud engine's changes over before the bot leaves the cloud.
+  const hooks: { beforeCloudLeaves?: (user: string) => Promise<void> } = {}
   const bot = registerBot(app, {
     cfg, db, events, HttpError, body, deviceAuth, bizAuth, syncAs,
+    beforeCloudLeaves: user => hooks.beforeCloudLeaves?.(user) ?? Promise.resolve(),
     syncAsDevice: (a, method, path, b) => upstream(cfg.syncUrl, method, path, { bearer: a.bearer, body: b }),
     // The bot moved to a device: end the cloud daily runner (best effort; the engine also stops getting triggers).
     onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
@@ -304,7 +307,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return { app, bot, orch, wecom, syncAs }
+  return { app, bot, orch, wecom, syncAs, hooks }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

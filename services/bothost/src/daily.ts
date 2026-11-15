@@ -38,6 +38,8 @@ export const PROTOCOL = 'daily-tools-host/1'
 const HOST = { name: 'cloister-bothost', version: '0.1.0' }
 const E = { parse: -32700, invalid: -32600, method: -32601, params: -32602, attached: -32010, protocol: -32011, unauthorized: -32012, notReady: -32013, retry: -32020, unsupported: -32021 }
 const WAKE_THROTTLE_S = 20
+/** The cloud instance of a member's bot (bot.ts), the origin of what its cloud engine changes. */
+const cloudId = (user: string) => `bi_cloud_${user}`
 const HEARTBEAT_MS = 5000
 const RESCAN_MS = 10000
 const MAX_LINE = 4 << 20
@@ -107,6 +109,8 @@ class EngineConn {
   launching = 0
   /** The member left: whatever is still queued on this connection is refused. */
   departed = false
+  /** Replication (a member's bot): the stream position the engine replayed, and whether its first replay is done. */
+  replicating = false; applied = 0; caughtUp = false
   private buf = ''
   inbound: Promise<unknown> = Promise.resolve()
   // A multibyte character can be split across chunks.
@@ -157,6 +161,8 @@ export interface DailyDeps {
   db: Db
   bot: BotApi
   orch: (method: string, path: string, body?: unknown) => Promise<any>
+  /** Sync, acting for a member with the service token: the bot-workspace change stream. */
+  syncAs: (user: string, method: string, path: string, b?: unknown) => Promise<any>
   log?: (msg: string) => void
 }
 
@@ -263,14 +269,15 @@ export class DailyHost {
   private async pending(user: string) {
     return (await this.d.db.query(`SELECT EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
       OR EXISTS (SELECT 1 FROM bot_local_task_updates WHERE org_user_id = $1 AND NOT acked)
-      OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked) AS p`, [user])).rows[0].p as boolean
+      OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)
+      OR EXISTS (SELECT 1 FROM bot_daily_runners WHERE org_user_id = $1 AND catch_up) AS p`, [user])).rows[0].p as boolean
   }
   /** Users with pending work on the cloud instance that no engine here is taking. */
   private async rescan() {
     await this.expireLocalTasks()
     const r = await this.d.db.query(`SELECT DISTINCT p.org_user_id FROM (
         SELECT org_user_id FROM bot_triggers WHERE NOT done UNION SELECT org_user_id FROM bot_local_task_updates WHERE NOT acked
-        UNION SELECT org_user_id FROM bot_actions WHERE report AND NOT acked) p
+        UNION SELECT org_user_id FROM bot_actions WHERE report AND NOT acked UNION SELECT org_user_id FROM bot_daily_runners WHERE catch_up) p
       JOIN bot_instances i ON i.org_user_id = p.org_user_id AND i.state = 'active' AND i.kind = 'cloud'`)
     for (const row of r.rows) this.wake(row.org_user_id)
   }
@@ -293,6 +300,8 @@ export class DailyHost {
   }
   private async flushOnce(user: string) {
     const { db } = this.d
+    // A member's engine replays what happened elsewhere before it gets anything; after that, before each delivery.
+    if (!(await this.replicate(user))) return
     const fired = (await db.query('SELECT schedule_id, at FROM bot_schedule_fired WHERE org_user_id = $1 AND NOT acked ORDER BY at', [user])).rows
     for (const f of fired) {
       const conn = this.live(user); if (!conn) return
@@ -334,6 +343,67 @@ export class DailyHost {
         if (res?.accepted === false) this.log(`daily: ${user} engine refused ${p.trigger_id}: ${res.reason ?? ''}`)
       }
     }
+  }
+  /**
+   * Replays to the user's engine the bot-workspace changes it has not seen (Dovetail daily-tools host interface 4.3): the
+   * first time after its hello, all of them, ending with done; later, whatever arrived since. False when the engine is
+   * gone or going.
+   */
+  private async replicate(user: string): Promise<boolean> {
+    const c = this.live(user)
+    if (!c) return false
+    if (!c.replicating) return true
+    const PAGE = 500
+    for (;;) {
+      const page = await this.d.syncAs(user, 'GET', `/v1/sync/bot/changes?after=${c.applied}&limit=${PAGE}`)
+      const changes = (page?.changes ?? []).map((ch: any) => ({ seq: ch.seq, table: ch.table, pk: ch.pk, op: ch.op,
+        ...(ch.row ? { row: ch.row } : {}), origin_instance: ch.origin_instance }))
+      const last = changes.length < PAGE
+      if (!changes.length && c.caughtUp) return true
+      const conn = this.live(user); if (!conn) return false
+      let res: any
+      try { res = await conn.request('replica.apply', { changes, ...(last && !c.caughtUp ? { done: true } : {}) }) } catch (e) {
+        // An engine from before replication: it runs on what it has, as it did.
+        if (!(e instanceof RpcError) || (e.code !== E.method && e.code !== E.unsupported)) throw e
+        this.log(`daily: ${user} engine does not replicate (${e.message})`)
+        c.replicating = false
+        await this.d.db.query('UPDATE bot_daily_runners SET catch_up = false WHERE org_user_id = $1', [user])
+        return true
+      }
+      c.applied = Math.max(c.applied, Number(res?.applied) || 0)
+      if (last) break
+    }
+    if (!c.caughtUp) {
+      c.caughtUp = true
+      await this.d.db.query('UPDATE bot_daily_runners SET catch_up = false WHERE org_user_id = $1', [user])
+      this.log(`daily: ${user} engine caught up at ${c.applied}`)
+    }
+    return true
+  }
+  /**
+   * Hands the cloud engine's changes to the change stream, with the cloud's lease while the cloud runs the bot. A lease
+   * that ran out between runners is taken again once; without one (a device runs the bot) the stream keeps what a
+   * non-holder may add and hands back the rest, which is only logged here.
+   */
+  private async push(user: string, changes: any[]) {
+    const origin = cloudId(user)
+    const wire = changes.map(ch => ({ table: ch.table, pk: ch.pk, op: ch.op, ...(ch.op !== 'delete' && ch.row ? { row: ch.row } : {}), origin_instance: origin, at: ch.at }))
+    const post = (token: string | undefined, list: unknown[]) => this.d.syncAs(user, 'POST', '/v1/sync/bot/changes', { lease_token: token ?? 'none', changes: list })
+    let token = await this.d.bot.cloudLease(user)
+    let res = await post(token, wire)
+    if (res?.conflicts?.length && token && (token = await this.d.bot.cloudLease(user, true))) res = await post(token, res.conflicts)
+    if (res?.conflicts?.length) this.log(`daily: ${user} ${res.conflicts.length} bot workspace change(s) not taken: the bot runs elsewhere`)
+  }
+  /**
+   * The bot is about to leave the cloud: its engine, if attached here, pushes what it changed and exits (engine.idle),
+   * while the cloud still holds the lease. Best effort, bounded: a turn in progress keeps it from going idle.
+   */
+  async handOver(user: string) {
+    const c = this.conns.get(user)
+    if (!c?.hello || c.closed || !c.replicating) return
+    c.idleAsked = true
+    const res = await c.request('engine.idle', {}, 20000).catch(e => { this.log(`daily: ${user} hand-over: ${(e as Error).message}`); return undefined })
+    if (!res?.quiescent) c.idleAsked = false
   }
   /** The user's engine connection, if it is attached and not being asked to go idle. */
   private live(user: string) {
@@ -437,13 +507,17 @@ export class DailyHost {
       acceptMode = (await snapshot(this.d.db, this.d.cfg.orgId, { org_user_id: c.user, department: dept })).rules?.daily_bot?.accept_mode ?? 'observe'
     }
     c.hello = true
+    // A member's bot workspace follows where the bot runs: this engine's changes are the cloud instance's, and it replays from
+    // where it says it is.
+    if (!org) { c.replicating = true; c.applied = Math.max(0, Number(p.replica?.applied) || 0) }
     this.log(`daily: ${c.user} engine ${c.runner} attached (${p.engine?.version ?? '?'})`)
     // Delivery starts after the hello result is on the wire.
     setImmediate(() => this.flush(c.user))
     // The org bot: group content is untrusted (no trusted sources) but is what it is there to look at (observed), it has
     // no schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
     if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], observedSources: OBSERVED_SOURCES, acceptMode, now: new Date().toISOString() }
-    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString() }
+    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
+      replica: { origin: cloudId(c.user) } }
   }
 
   private async method(c: EngineConn, method: string, p: any) {
@@ -467,6 +541,11 @@ export class DailyHost {
       case 'schedule.cancel':
         if (typeof p.id !== 'string') throw new RpcError(E.params, 'id is required')
         await this.d.db.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND schedule_id = $2', [c.user, p.id])
+        return { ok: true }
+      case 'replica.push':
+        if (!c.replicating) throw new RpcError(E.unsupported, 'replication is off for this engine')
+        if (!Array.isArray(p.changes)) throw new RpcError(E.params, 'replica.push needs changes')
+        await this.push(c.user, p.changes)
         return { ok: true }
       case 'task.launch': return this.launch(c, p)
       case 'task.input': return this.taskInput(c.user, p)
@@ -626,8 +705,15 @@ export class DailyHost {
     try {
       for (let i = 0; i < 100; i++) {
         const fired = await tx(this.d.db, async q => {
-          const due = (await q.query(`SELECT org_user_id, schedule_id FROM bot_schedules WHERE next_at <= now() AND NOT (org_user_id = ANY($1))
-            ORDER BY next_at LIMIT 1`, [busy])).rows[0]
+          // Not while a device that is online runs the member's bot: it fires its own, from the same schedules (the bot
+          // workspace followed it). An offline one cannot, so the cloud stands in, as before replication. And not before the
+          // cloud's engine caught up with the device: this copy is from before it, and may hold what was done or
+          // cancelled there.
+          const due = (await q.query(`SELECT s.org_user_id, s.schedule_id FROM bot_schedules s WHERE s.next_at <= now() AND NOT (s.org_user_id = ANY($1))
+              AND NOT EXISTS (SELECT 1 FROM bot_instances i JOIN device_presence p ON p.device_id = i.device_id
+                WHERE i.org_user_id = s.org_user_id AND i.state = 'active' AND i.kind = 'device' AND p.seen_at > now() - make_interval(secs => $2))
+              AND NOT EXISTS (SELECT 1 FROM bot_daily_runners r WHERE r.org_user_id = s.org_user_id AND r.catch_up)
+            ORDER BY s.next_at LIMIT 1`, [busy, this.d.cfg.presenceWindowS])).rows[0]
           if (!due) return undefined
           // Another replica (or a write of the same user) holds the lock: leave this owner to it and look further.
           if (!(await this.d.bot.tryLockUser(q, due.org_user_id))) { busy.push(due.org_user_id); return { user: undefined } }
