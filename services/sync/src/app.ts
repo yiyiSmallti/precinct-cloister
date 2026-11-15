@@ -413,14 +413,13 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       // Repeatable read: the page and the length are of the same log.
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
       const length = Number((await c.query('SELECT coalesce(max(seq) + 1, 0) AS n FROM bot_log WHERE org_user_id = $1', [a.user])).rows[0].n)
-      const rows = (await c.query('SELECT event FROM bot_log WHERE org_user_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3', [a.user, offset, limit])).rows
-      const events: string[] = []
-      let size = 0
-      for (const r of rows) {
-        const n = Buffer.byteLength(r.event)
-        if (events.length && size + n > LOG_PAGE_BYTES) break
-        events.push(r.event); size += n
-      }
+      // The byte budget is kept by the database (octet_length reads a stored value's size without loading it), so events
+      // past it are never fetched: at least the first, then as many as fit.
+      const rows = (await c.query(`SELECT event FROM (
+          SELECT seq, event, row_number() OVER (ORDER BY seq) AS n, sum(octet_length(event)) OVER (ORDER BY seq) AS total
+          FROM (SELECT seq, event FROM bot_log WHERE org_user_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3) l
+        ) t WHERE n = 1 OR total <= $4 ORDER BY seq`, [a.user, offset, limit, LOG_PAGE_BYTES])).rows
+      const events: string[] = rows.map(r => r.event)
       // The events go out as the text they came in as.
       return reply.type('application/json').send(`{"events":[${events.join(',')}],"length":${length}}`)
     })

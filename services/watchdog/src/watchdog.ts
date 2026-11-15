@@ -176,7 +176,7 @@ export class Watchdog {
     // Read on from each member's cursor, up to the head seen now, under a lock per member (one replica at a time).
     const behind = (await db.query(`SELECT h.org_user_id, h.last_seq AS head, COALESCE(c.last_seq, 0) AS cur FROM bot_change_heads h
       LEFT JOIN watchdog_bot_cursor c USING (org_user_id) WHERE h.last_seq > COALESCE(c.last_seq, 0)`)).rows
-    for (const b of behind) await this.project(b.org_user_id, Number(b.head))
+    for (const b of behind) await this.project(b.org_user_id)
     // Out of reach (a device whose stream is down, or no active instance): the quiet spell is not the worker's doing.
     await db.query(`UPDATE watchdog_bot_tickets t SET quiet_since = now() WHERE watched AND NOT EXISTS (
       SELECT 1 FROM bot_instances i LEFT JOIN device_presence p ON p.device_id = i.device_id
@@ -217,20 +217,26 @@ export class Watchdog {
       } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e } finally { c.release() }
     }
   }
-  /** Brings one member's projection up to `head`: their ticket rows, in stream order. */
-  private async project(user: string, head: number) {
+  /**
+   * Brings one member's projection up to their stream's head: their ticket rows, in stream order. The head is read under
+   * the lock a purge of the stream takes too (sync, DELETE /v1/sync/bot), and the cursor keeps only what was read: a
+   * stream purged meanwhile leaves no cursor at its old head for the next one, which starts at seq 1, to be skipped up to.
+   */
+  private async project(user: string) {
     const c = await this.db.connect()
     try {
       await c.query('BEGIN')
       if (!(await c.query('SELECT pg_try_advisory_xact_lock(727400, hashtext($1)) AS ok', [user])).rows[0].ok) { await c.query('ROLLBACK'); return }
-      let cur = Number((await c.query('SELECT last_seq FROM watchdog_bot_cursor WHERE org_user_id = $1', [user])).rows[0]?.last_seq ?? 0)
+      const head = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1', [user])).rows[0]?.last_seq ?? 0)
+      const from = Number((await c.query('SELECT last_seq FROM watchdog_bot_cursor WHERE org_user_id = $1', [user])).rows[0]?.last_seq ?? 0)
+      let cur = from
       while (cur < head) {
         const page = (await c.query(`SELECT seq, change FROM bot_changes WHERE org_user_id = $1 AND seq > $2 AND seq <= $3 ORDER BY seq LIMIT 500`, [user, cur, head])).rows
         if (!page.length) break
         for (const { change } of page) if (change.table === 'ticket') await this.applyTicket(c, user, change)
         cur = Number(page.at(-1).seq)
       }
-      await c.query(`INSERT INTO watchdog_bot_cursor(org_user_id, last_seq) VALUES ($1, $2) ON CONFLICT (org_user_id) DO UPDATE SET last_seq = EXCLUDED.last_seq`, [user, head])
+      if (cur > from) await c.query(`INSERT INTO watchdog_bot_cursor(org_user_id, last_seq) VALUES ($1, $2) ON CONFLICT (org_user_id) DO UPDATE SET last_seq = EXCLUDED.last_seq`, [user, cur])
       await c.query('COMMIT')
     } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e } finally { c.release() }
   }
