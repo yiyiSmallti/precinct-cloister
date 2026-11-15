@@ -312,6 +312,13 @@ export async function startFake(opts: FakeOptions = {}) {
     gwTokens.set(tok, { user: a.user, exp, device: a.device, instance: a.device, workspace: b.workspace_id, data_class: w.data_class })
     return { ref: 'api#/$defs/gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), ...(process.env.FAKE_GATEWAY_URL ? { gateway_url: process.env.FAKE_GATEWAY_URL } : {}), workspace_id: b.workspace_id, data_class: w.data_class } }
   })
+  on('POST', '/v1/access/bot-gateway-token', async c => {
+    const a = orgAuth(c.req)
+    if (policy.rules.executors?.local?.enabled === false) throw new HttpError(403, 'forbidden', 'policy does not allow running the bot on devices')
+    const tok = rid('gwt'); const exp = Date.now() + 3600e3
+    gwTokens.set(tok, { user: a.user, exp, device: a.device, instance: a.device, data_class: 'internal' })
+    return { ref: 'api#/$defs/bot_gateway_token_grant', body: { gateway_token: tok, expires_at: iso(new Date(exp)), ...(process.env.FAKE_GATEWAY_URL ? { gateway_url: process.env.FAKE_GATEWAY_URL } : {}), data_class: 'internal' } }
+  })
   // sync: revisions
   on('POST', '/v1/sync/workspaces/{ws}/revisions', async c => {
     const a = orgAuth(c.req); const ws = decodeURIComponent(c.params[0]); const b = await json(c, 'api#/$defs/revision_commit')

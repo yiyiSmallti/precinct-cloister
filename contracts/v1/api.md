@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.4.0 · 2026-11-13（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.5.0 · 2026-11-15（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -25,6 +25,7 @@
 | GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
 | POST | `/v1/access/gateway-token` | org | `api#/$defs/gateway_token_request` | `api#/$defs/gateway_token_grant`；工作区未登记 404；策略关了本机执行或本机组织工作区 403 `forbidden` |
+| POST | `/v1/access/bot-gateway-token` | org | — | `api#/$defs/bot_gateway_token_grant`（1.5.0）：成员在这台设备上的日常 bot 引擎用（组织成员的 bot 工作区归组织，模型调用同样经组织网关）；不带工作区，分级固定 internal，解析出的网关上下文没有 `workspace_id`；策略关了本机执行（`executors.local.enabled: false`）403 `forbidden` |
 
 ## 同步（services/sync）
 
