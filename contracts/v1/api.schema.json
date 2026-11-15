@@ -937,6 +937,32 @@
         }
       }
     },
+    "bot_gateway_token_grant": {
+      "description": "POST /v1/access/bot-gateway-token (no body): a gateway_token for the member's daily bot engine on this device (an organisation member's bot workspace is the organisation's), so its model calls go through the org gateway like an org workspace's. The bot's conversation is internal.",
+      "type": "object",
+      "required": [
+        "gateway_token",
+        "expires_at",
+        "data_class"
+      ],
+      "properties": {
+        "gateway_token": {
+          "description": "Opaque; Gatehouse resolves it through POST /v1/gateway/resolve (a context without workspace_id). TTL at most 1 h.",
+          "type": "string",
+          "minLength": 1
+        },
+        "expires_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "gateway_url": {
+          "description": "Base URL of the org gateway, when the deployment configures one.",
+          "type": "string"
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        }
+      }
+    },
     "local_task_event": {
       "description": "local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.",
       "type": "object",

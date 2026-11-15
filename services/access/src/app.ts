@@ -14,6 +14,8 @@ const ORG_TOKEN_TTL_S = 15 * 60
 const OAUTH_STATE_TTL_S = 10 * 60
 const DEFAULT_GRACE_DAYS = 7
 const GATEWAY_TOKEN_TTL_S = 60 * 60
+/** The class of an organisation member's bot conversation at the gateway: internal (it is the member's work talk). */
+const BOT_DATA_CLASS = 'internal'
 
 export class HttpError extends Error {
   status: number; code: string; extra: Record<string, unknown>
@@ -257,7 +259,25 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     return { gateway_token: token, expires_at: exp.toISOString(), ...(cfg.gatewayUrl ? { gateway_url: cfg.gatewayUrl } : {}), workspace_id: b.workspace_id, data_class: ws.data_class }
   })
 
+  // The member's daily bot engine on one of their devices: an organisation member's bot workspace is the
+  // organisation's, so its model calls go through the gateway as an org workspace's do. Its conversation is internal.
+  app.post('/v1/access/bot-gateway-token', async req => {
+    const a = await orgAuth(req)
+    const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
+    if (botLocalDisabled(snap.rules ?? {})) {
+      await audit(db, { origin: 'access', actor: a.user, action: 'gateway.token', resource: `bot:${a.user}`, result: 'denied', reason: 'local execution disabled by policy', policy_version: snap.policy_version })
+      throw new HttpError(403, 'forbidden', 'policy does not allow running on devices')
+    }
+    const token = secret('gwt')
+    const exp = new Date(Date.now() + GATEWAY_TOKEN_TTL_S * 1000)
+    await db.query('INSERT INTO gateway_tokens(token_hash, org_user_id, device_id, workspace_id, data_class, expires_at) VALUES ($1, $2, $3, NULL, $4, $5)',
+      [sha256(token), a.user, a.device, BOT_DATA_CLASS, exp])
+    await db.query("DELETE FROM gateway_tokens WHERE expires_at < now() - interval '1 day'")
+    return { gateway_token: token, expires_at: exp.toISOString(), ...(cfg.gatewayUrl ? { gateway_url: cfg.gatewayUrl } : {}), data_class: BOT_DATA_CLASS }
+  })
+
   const localDisabled = (r: any) => r.executors?.local?.enabled === false || r.workspaces?.local_org_workspace?.enabled === false
+  const botLocalDisabled = (r: any) => r.executors?.local?.enabled === false
   function gatewayAuth(req: FastifyRequest) {
     if (!cfg.gatewaySecret) throw new HttpError(503, 'unavailable', 'gateway policy is not configured (CLOISTER_GATEWAY_SECRET)')
     const t = bearer(req)
@@ -276,11 +296,11 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     if (t.device_state !== 'approved') throw new HttpError(401, 'unauthorized', `device ${t.device_state}`)
     const snap = await snapshot(db, cfg.orgId, { org_user_id: t.org_user_id, department: t.department })
     const rules = snap.rules ?? {}
-    // Policy changes apply to tokens already issued, not only to new ones.
-    if (localDisabled(rules)) throw new HttpError(403, 'forbidden', 'policy does not allow running org workspaces on devices')
+    // Policy changes apply to tokens already issued, not only to new ones. A bot token has no workspace.
+    if (t.workspace_id ? localDisabled(rules) : botLocalDisabled(rules)) throw new HttpError(403, 'forbidden', 'policy does not allow running on devices')
     return {
       tenant: cfg.orgId, user: t.org_user_id, ...(t.department ? { department: t.department } : {}), on_behalf_of: t.org_user_id,
-      instance_id: t.device_id, workspace_id: t.workspace_id, data_class: t.data_class,
+      instance_id: t.device_id, ...(t.workspace_id ? { workspace_id: t.workspace_id } : {}), data_class: t.data_class,
       allowed_groups: allowedGroups(rules, t.data_class),
       byo_api: { enabled: !!rules.byo_api?.enabled, ...(rules.byo_api?.max_data_class ? { max_class: rules.byo_api.max_data_class } : {}) },
       ...(rules.redaction ? { redaction: rules.redaction } : {}),

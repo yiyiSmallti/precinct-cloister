@@ -1080,6 +1080,30 @@ export interface GatewayTokenGrant {
   data_class: 'public' | 'internal' | 'confidential'
 }
 /**
+ * POST /v1/access/bot-gateway-token (no body): a gateway_token for the member's daily bot engine on this device (an organisation member's bot workspace is the organisation's), so its model calls go through the org gateway like an org workspace's. The bot's conversation is internal.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_gateway_token_grant".
+ */
+export interface BotGatewayTokenGrant {
+  /**
+   * Opaque; Gatehouse resolves it through POST /v1/gateway/resolve (a context without workspace_id). TTL at most 1 h.
+   */
+  gateway_token: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
+  /**
+   * Base URL of the org gateway, when the deployment configures one.
+   */
+  gateway_url?: string
+  /**
+   * Data classification of a workspace or request. confidential is routed to organization-local models only.
+   */
+  data_class: 'public' | 'internal' | 'confidential'
+}
+/**
  * POST /v1/bot/local-tasks/{task_id}/answer: the user confirmed or declined a local_task launch on this device. The first answer wins (409 conflict afterwards).
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema

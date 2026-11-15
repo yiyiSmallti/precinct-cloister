@@ -12,7 +12,7 @@ npm run fake         # http://127.0.0.1:8787
 npm run fake:smoke   # 跑一遍 C1/C3/C4/C8 的切片与 Gatehouse 两个端点，全绿即可用
 ```
 
-环境变量：`PORT`（默认 8787）、`HOST`、`FAKE_REQUIRE_APPROVAL=1`（新设备先 pending，需要审批）、`FAKE_GW_SECRET`（`gatehouse-cloister` 调 `/v1/gateway/*` 的服务密钥，默认 `fake-gw-secret`）、`FAKE_GATEWAY_URL`（设了就在 `POST /v1/access/gateway-token` 的结果里带 `gateway_url`，和真 access 的 `CLOISTER_GATEWAY_URL` 一样；不设时插件的启动钩子不给组织网关路由）。
+环境变量：`PORT`（默认 8787）、`HOST`、`FAKE_REQUIRE_APPROVAL=1`（新设备先 pending，需要审批）、`FAKE_GW_SECRET`（`gatehouse-cloister` 调 `/v1/gateway/*` 的服务密钥，默认 `fake-gw-secret`）、`FAKE_GATEWAY_URL`（设了就在 `POST /v1/access/gateway-token` 与 `/v1/access/bot-gateway-token` 的结果里带 `gateway_url`，和真 access 的 `CLOISTER_GATEWAY_URL` 一样；不设时插件的启动钩子不给组织网关路由）。
 
 也可以在测试里内嵌：`import { startFake } from '@precinct/cloister-fake/server.ts'`，`const f = await startFake({ requireApproval: true })`，用完 `await f.close()`。
 
