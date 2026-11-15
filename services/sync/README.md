@@ -29,7 +29,7 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 - 租约：acquire 只能给调用设备自己；transfer 由当前持有者发起，目标设备须是本人已批准设备；reclaim 是用户强制切换（写审计，带原因），由本人的设备发起；例外是 bothost 用服务令牌代成员把 `bot:<user>` 回收给云端实例（成员在企微上点"切回云端"），别的资源或别的目标一律 403；每次换手 generation +1。`lease.changed` 经 access 的设备事件流推给本人所有已批准设备，持有设备那一份带 lease_token。
 - 修订：parent 必须是最新修订，否则 409 `revision_conflict`（带 current）；引用的 blob 必须已上传。作者与租约 generation 写进修订。
 - 会话流：按 offset 追加，offset 必须等于当前长度（409 `offset_conflict`），每段 1 字节到 4 MiB；读取可从任意 offset 开始。
-- bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者只接受不可变表（trigger、decision、effect、outbox、memory），ticket/assignment 等原样退回到 `conflicts`，由 Alcove 写进 sync_conflicts。成员退出组织后，bothost 用服务令牌调 `DELETE /v1/sync/bot` 删掉他的变更流与 `bot:` 租约（设备调用是 403），写审计 `memory.destroy`。变更流的写入在拿到资源锁之后会再核对一次成员没有退出、设备仍是已批准，所以退出前已通过鉴权的请求写不回已销毁的内容。
+- bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者（例如离线期间被强制切走 bot 的设备）只接受历史表（trigger、decision、memory）的新增，按并集合并；其余改动，包括 effect 和 outbox（这两张表记的是“谁在跑 bot 谁去做”的事，不能交给现在跑 bot 的一方再做一遍），原样退回到 `conflicts`，每条附上变更流里这条记录的最新版本 `current`（`{seq, op, row?}`，没有这条记录时为 null），写入方据此把自己的副本恢复成变更流的样子，并告诉成员哪些没有采用。成员退出组织后，bothost 用服务令牌调 `DELETE /v1/sync/bot` 删掉他的变更流与 `bot:` 租约（设备调用是 403），写审计 `memory.destroy`。变更流的写入在拿到资源锁之后会再核对一次成员没有退出、设备仍是已批准，所以退出前已通过鉴权的请求写不回已销毁的内容。
 - 存储：blob 与分段首期写本地目录（`src/blobs.ts`，临时文件边写边算摘要，校验通过后原子改名到位）。接 MinIO/S3 只需换 `BlobStore` 实现。
 
 ## 测试

@@ -38,6 +38,8 @@ export const PROTOCOL = 'daily-tools-host/1'
 const HOST = { name: 'cloister-bothost', version: '0.1.0' }
 const E = { parse: -32700, invalid: -32600, method: -32601, params: -32602, attached: -32010, protocol: -32011, unauthorized: -32012, notReady: -32013, retry: -32020, unsupported: -32021 }
 const WAKE_THROTTLE_S = 20
+// How long a switch away from the cloud waits for an engine to start and hear the reminders fired here (handOver).
+const HAND_OVER_START_MS = 30000
 /** The cloud instance of a member's bot (bot.ts), the origin of what its cloud engine changes. */
 const cloudId = (user: string) => `bi_cloud_${user}`
 const HEARTBEAT_MS = 5000
@@ -250,10 +252,10 @@ export class DailyHost {
   private async cloudActive(user: string) {
     return (await this.d.db.query("SELECT 1 FROM bot_instances WHERE org_user_id = $1 AND state = 'active' AND kind = 'cloud'", [user])).rowCount! > 0
   }
-  private async maybeStart(user: string) {
+  private async maybeStart(user: string, needed = false) {
     const { db, cfg } = this.d
     if (!(await this.cloudActive(user))) return
-    if (!(await this.pending(user))) return
+    if (!needed && !(await this.pending(user))) return
     // One replica asks, and not again while an engine is attached (fresh heartbeat) or a start is under way.
     const claim = await db.query(`INSERT INTO bot_daily_runners(org_user_id, wake_at) VALUES ($1, now())
       ON CONFLICT (org_user_id) DO UPDATE SET wake_at = now()
@@ -394,14 +396,34 @@ export class DailyHost {
     const post = (token: string | undefined, list: unknown[]) => this.d.syncAs(user, 'POST', '/v1/sync/bot/changes', { lease_token: token ?? 'none', changes: list })
     let token = await this.d.bot.cloudLease(user)
     let res = await post(token, wire)
-    if (res?.conflicts?.length && token && (token = await this.d.bot.cloudLease(user, true))) res = await post(token, res.conflicts)
+    if (res?.conflicts?.length && token && (token = await this.d.bot.cloudLease(user, true))) res = await post(token, res.conflicts.map(({ current, ...ch }: any) => ch))
     if (res?.conflicts?.length) this.log(`daily: ${user} ${res.conflicts.length} bot workspace change(s) not taken: the bot runs elsewhere`)
   }
   /**
    * The bot is about to leave the cloud: its engine, if attached here, pushes what it changed and exits (engine.idle),
    * while the cloud still holds the lease. Best effort, bounded: a turn in progress keeps it from going idle.
+   *
+   * Reminders this host fired without an engine (a notify does not start one) are not in the stream until an engine hears
+   * schedule.fired: the device would find them still due and send them again. So when one is unheard, an engine is
+   * started for it first, and the hand-over waits until it replayed and heard them.
    */
   async handOver(user: string) {
+    const { db } = this.d
+    const unheard = async () => (await db.query('SELECT 1 FROM bot_schedule_fired WHERE org_user_id = $1 AND NOT acked LIMIT 1', [user])).rowCount! > 0
+    if (await unheard()) {
+      const until = Date.now() + HAND_OVER_START_MS
+      if (!this.conns.get(user)?.hello) {
+        // A wake within the throttle may already have asked for one; either way the wait below sees it attach.
+        await this.maybeStart(user, true).catch(e => this.log(`daily: ${user} hand-over: start runner: ${(e as Error).message}`))
+      }
+      for (;;) {
+        const c = this.conns.get(user)
+        if (c?.hello && !c.closed && (!c.replicating || c.caughtUp) && !this.flushing.has(user) && !(await unheard())) break
+        if (Date.now() >= until) { this.log(`daily: ${user} hand-over: fired reminders not handed to an engine in time`); break }
+        if (c?.hello && !this.flushing.has(user)) this.flush(user)
+        await new Promise(resolve => setTimeout(resolve, 250))
+      }
+    }
     const c = this.conns.get(user)
     if (!c?.hello || c.closed || !c.replicating) return
     c.idleAsked = true

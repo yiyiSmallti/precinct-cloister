@@ -8,6 +8,7 @@
 // CLOISTER_E2E_GATEWAY_URL, when set, is the gateway address devices are told: a driver that runs a real Gatehouse
 // picks where it will listen first, starts this, then starts Gatehouse there with the access address and
 // CLOISTER_E2E_GATEWAY_SECRET from <env-file>. Unset, devices are told an address nothing answers at.
+// CLOISTER_E2E_DAILY_IDLE_S, when set, is how long the member's cloud engine stays without traffic (CLOISTER_DAILY_IDLE_S).
 // CLOISTER_E2E_ENGINE=1 makes the member's cloud bot real: when the bot host asks the orchestrator for the member's
 // daily runner, the daily-tools engine (built from DOVETAIL_DIR, in the dsh under DSH_NODE_MODULES; real-engine.ts)
 // starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…" and otherwise answers
@@ -76,7 +77,9 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
 env = await startCloud('serve', {
   bothost: true, sandbox: false, fakeOrch: true, fastPresence: true,
   members: [{ userid: USER, name: '张三', department: [2] }],
-  gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined
+  gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
+  // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
+  ...process.env.CLOISTER_E2E_DAILY_IDLE_S ? { bothostEnv: { CLOISTER_DAILY_IDLE_S: process.env.CLOISTER_E2E_DAILY_IDLE_S } } : {}
 })
 if (asked) await stop(0)
 // From here on everything is up, so nothing may fail without taking it down again: a variables file that cannot be

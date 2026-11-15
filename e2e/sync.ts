@@ -268,9 +268,14 @@ try {
   const push2 = await call('POST', `${sync}/v1/sync/bot/changes`, { token: B.token, body: { lease_token: 'lt_stale', changes: [
     { table: 'decision', pk: 'de_1', op: 'insert', row: { id: 'de_1' }, origin_instance: 'bi_dev_b', at },
     { table: 'ticket', pk: 'tk_1', op: 'update', row: { id: 'tk_1', status: 'done' }, origin_instance: 'bi_dev_b', at },
-    { table: 'trigger', pk: 'tr_1', op: 'delete', origin_instance: 'bi_dev_b', at }
+    { table: 'trigger', pk: 'tr_1', op: 'delete', origin_instance: 'bi_dev_b', at },
+    { table: 'outbox', pk: 'ob_1', op: 'insert', row: { id: 'ob_1', status: 'pending' }, origin_instance: 'bi_dev_b', at }
   ] } })
-  step('a non-holder: immutable inserts merge by union; ticket update and trigger delete come back as conflicts', push2.status === 200 && push2.json.changes.length === 1 && push2.json.changes[0].table === 'decision' && push2.json.changes[0].seq === 3 && push2.json.conflicts?.map((c: any) => `${c.table}.${c.op}`).join() === 'ticket.update,trigger.delete', push2.json)
+  const cur = Object.fromEntries((push2.json?.conflicts ?? []).map((c: any) => [c.table, c.current]))
+  step('a non-holder: history inserts merge by union; a ticket update, a trigger delete and an outbox insert (work for whoever runs the bot) come back as conflicts, each with the record as the stream has it',
+    push2.status === 200 && push2.json.changes.length === 1 && push2.json.changes[0].table === 'decision' && push2.json.changes[0].seq === 3 &&
+    push2.json.conflicts?.map((c: any) => `${c.table}.${c.op}`).join() === 'ticket.update,trigger.delete,outbox.insert' &&
+    cur.ticket?.seq === 2 && cur.ticket.op === 'insert' && cur.ticket.row?.status === 'open' && cur.trigger?.seq === 1 && cur.trigger.row?.id === 'tr_1' && cur.outbox === null, push2.json)
   const pull = await call('GET', `${sync}/v1/sync/bot/changes?after=1&limit=10`, { token: B.token })
   step('changes are pulled in seq order after a cursor', pull.status === 200 && conforms('api#/$defs/bot_changes_page', pull.json) && pull.json.changes.map((c: any) => c.seq).join() === '2,3' && pull.json.last_seq === 3, pull.json)
   const pullL = await call('GET', `${sync}/v1/sync/bot/changes?after=0`, { token: L.token })

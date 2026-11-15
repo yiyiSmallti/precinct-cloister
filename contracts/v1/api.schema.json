@@ -624,7 +624,7 @@
       ],
       "properties": {
         "lease_token": {
-          "description": "Bot-workspace lease. Immutable tables (trigger, decision, effect, outbox, memory) are also accepted from a non-holder after a forced reclaim, to merge by union.",
+          "description": "Bot-workspace lease. Without it (a non-holder, e.g. a device the bot was taken from while it was offline) only inserts into the history tables (trigger, decision, memory) are taken, to merge by union; everything else comes back in conflicts.",
           "type": "string",
           "minLength": 1
         },
@@ -697,7 +697,7 @@
           "minimum": 0
         },
         "conflicts": {
-          "description": "Records rejected from a stale writer (ticket/assignment), to be shown in Alcove as sync_conflicts.",
+          "description": "Changes refused from a writer that does not hold the bot lease, each as sent plus `current`: the record's latest change in the stream ({seq, op, row?}), or null when the stream has no such record. The writer puts its copy back to `current` and shows the member what was not taken.",
           "type": "array",
           "items": {
             "type": "object",

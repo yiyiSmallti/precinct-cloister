@@ -21,7 +21,9 @@ const SEGMENT_MAX = 4 * 1024 * 1024
 const PAGE_MAX = 1000
 const LEASE_LOCK = 727004
 /** Bot-workspace tables that never change after insert; they merge by union, also from a non-holder. */
-const IMMUTABLE_TABLES = new Set(['trigger', 'decision', 'effect', 'outbox', 'memory'])
+// The bot workspace's history, which a writer that does not hold the bot lease may still add to (union merge). Its effect and
+// outbox rows are not: they are work for whoever runs the bot, and one that does not would have it done again where it runs.
+const UNION_TABLES = new Set(['trigger', 'decision', 'memory'])
 const SHA_RE = /^[0-9a-f]{64}$/
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
 const RESOURCE_RE = /^(workspace|bot):[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
@@ -342,11 +344,17 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       const holder = !!l && effectiveState(l) === 'held' && l.token_hash === sha256hex(b.lease_token)
       await c.query('INSERT INTO bot_change_heads(org_user_id) VALUES ($1) ON CONFLICT DO NOTHING', [a.user])
       let seq = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1 FOR UPDATE', [a.user])).rows[0].last_seq)
-      const accepted: unknown[] = []; const conflicts: unknown[] = []
+      const accepted: unknown[] = []; const conflicts: any[] = []
       for (const ch of b.changes) {
-        // A non-holder may only add rows to immutable tables (union merge). Its ticket/assignment rows, and any
-        // update or delete, are refused and handed back for sync_conflicts.
-        if (!holder && !(IMMUTABLE_TABLES.has(ch.table) && ch.op === 'insert')) { conflicts.push(ch); continue }
+        // A non-holder may only add rows to the history (union merge). Anything else it changed, made while the bot ran
+        // elsewhere, is refused and handed back with the record as the stream has it (`current`, null when the stream
+        // has no such record), so the writer can put its copy back and show the member what was not taken.
+        if (!holder && !(UNION_TABLES.has(ch.table) && ch.op === 'insert')) {
+          const cur = (await c.query(`SELECT change FROM bot_changes WHERE org_user_id = $1 AND change->>'table' = $2 AND change->'pk' = $3::jsonb
+            ORDER BY seq DESC LIMIT 1`, [a.user, ch.table, JSON.stringify(ch.pk)])).rows[0]?.change
+          conflicts.push({ ...ch, current: cur ? { seq: cur.seq, op: cur.op, ...(cur.op !== 'delete' && cur.row ? { row: cur.row } : {}) } : null })
+          continue
+        }
         // Server fields last, so a client cannot choose its own seq or namespace.
         const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: ++seq }
         await c.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, $2, $3)', [a.user, seq, full])

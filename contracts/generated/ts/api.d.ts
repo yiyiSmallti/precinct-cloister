@@ -747,7 +747,7 @@ export interface Segment {
  */
 export interface BotChangesPush {
   /**
-   * Bot-workspace lease. Immutable tables (trigger, decision, effect, outbox, memory) are also accepted from a non-holder after a forced reclaim, to merge by union.
+   * Bot-workspace lease. Without it (a non-holder, e.g. a device the bot was taken from while it was offline) only inserts into the history tables (trigger, decision, memory) are taken, to merge by union; everything else comes back in conflicts.
    */
   lease_token: string
   changes: {
@@ -782,14 +782,14 @@ export interface BotChangesPage {
   changes: SqliteChange[]
   last_seq: number
   /**
-   * Records rejected from a stale writer (ticket/assignment), to be shown in Alcove as sync_conflicts.
+   * Changes refused from a writer that does not hold the bot lease, each as sent plus `current`: the record's latest change in the stream ({seq, op, row?}), or null when the stream has no such record. The writer puts its copy back to `current` and shows the member what was not taken.
    */
   conflicts?: {
     [k: string]: unknown
   }[]
 }
 /**
- * Record-level change of the bot workspace orchestrator.sqlite. trigger/decision/effect/outbox/memory are immutable and merge by union; ticket/assignment follow the active instance, conflicts land in sync_conflicts.
+ * Record-level change of the bot workspace orchestrator.sqlite. The history (trigger/decision/memory) merges by union; everything else, including effect and outbox (work for whoever runs the bot), follows the active instance, and a stale writer's changes come back as conflicts.
  */
 export interface SqliteChange {
   kind: 'sqlite_change'
