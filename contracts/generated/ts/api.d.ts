@@ -229,6 +229,7 @@ export interface ServerEvent {
     | 'device.state'
     | 'local_task'
     | 'outbox.settled'
+    | 'bot.handover'
   policy_version?: number
   lease?: Lease
   instance?: BotInstance
@@ -246,6 +247,19 @@ export interface ServerEvent {
   event?: Event
   device_state?: 'pending' | 'approved' | 'rejected' | 'revoked'
   local_task?: LocalTaskEvent
+  /**
+   * bot.handover (1.6.0): the bot is being moved away from this device by a switch made elsewhere (another device, WeCom). The device's bot engine pushes what it changed and exits, then the device answers POST /v1/bot/instances/{instance_id}/handed_over; the switch waits for that up to CLOISTER_BOT_HANDOVER_S.
+   */
+  handover?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    handover_id: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    instance_id: string
+  }
   /**
    * outbox.settled: one of the user's messages had a confirm / reject / later action settled (here or on WeCom); every device drops its buttons.
    */
@@ -827,6 +841,52 @@ export interface SqliteChange {
   at: string
 }
 /**
+ * One event of the bot's conversation log (1.6.0): an event of the member's bot's main dsh Session as the engine stores it, kept and returned as sent. seq is its position in the log, from 0.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_log_event".
+ */
+export interface BotLogEvent {
+  seq: number
+  [k: string]: unknown
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_log_push".
+ */
+export interface BotLogPush {
+  /**
+   * Bot-workspace lease. Only its holder appends; anything else is 409 lease_conflict.
+   */
+  lease_token: string
+  /**
+   * The length the writer believes the log has; it must be the log's length (otherwise 409 offset_conflict with current.length). events[i].seq must be offset + i.
+   */
+  offset: number
+  events: BotLogEvent[]
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_log_length".
+ */
+export interface BotLogLength {
+  length: number
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_log_page".
+ */
+export interface BotLogPage {
+  /**
+   * Events from the asked offset on, at most limit and about 1 MiB of JSON (at least one when there is one).
+   */
+  events: BotLogEvent[]
+  /**
+   * The log's length now.
+   */
+  length: number
+}
+/**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "bot_instance_register".
  */
@@ -836,6 +896,18 @@ export interface BotInstanceRegister {
    */
   device_id: string
   display_name?: string
+}
+/**
+ * POST /v1/bot/instances/{instance_id}/handed_over (1.6.0): the device that runs the bot handed it over, as a bot.handover event asked.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "bot_handed_over".
+ */
+export interface BotHandedOver {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  handover_id: string
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema

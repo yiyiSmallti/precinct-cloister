@@ -22,6 +22,7 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `CLOISTER_ORCHESTRATOR_URL` / `CLOISTER_SYNC_URL` | 两个上游 |
 | `DSH_VERSION` | 写进 TaskSpec 的 dsh 版本，默认 `0.2.1` |
 | `CLOISTER_BIZ_TOKEN_TTL_S` | 任务申请的每个 business token 的时长，默认且最长 3600 |
+| `CLOISTER_BOT_HANDOVER_S` | 从别处切走时等原设备交出改动的上限，默认 30 秒 |
 | `CLOISTER_PRESENCE_WINDOW_S` | 设备事件流在线判定窗口，默认 60（access 每次 ping 刷新，ping 间隔 `CLOISTER_STREAM_PING_MS` 默认 25 s） |
 | `HOST` / `PORT` | 默认 `0.0.0.0:8083` |
 | `CLOISTER_DAILY_HOST_PORT` | daily 宿主端口，默认 8084；orchestrator 的 `BOTHOST_DAILY_ADDR` 指向它 |
@@ -51,8 +52,8 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 ## 日常 bot
 
 - 实例：每个用户第一次用到时自动有一个云端实例（`bi_cloud_<user>`，默认激活）；设备注册为 standby，同一设备重复注册返回同一实例。
-- 切换（架构文档 4.6）：目标是设备时须为已批准且在线；当前激活的是另一台不在线的设备时须带 `force`。bot 工作区租约（`bot:<user>`）随之移动：云端持有时用云端保存的令牌转交，否则以调用设备身份回收（`force` 另记审计 `bot.force_switch`）。未完成回合的 Trigger 放回队列，交给新实例。
-- 交付：每个 Trigger 只存一次（id 幂等），按到达顺序成批发出，每个用户同一时刻只有一个未完成回合（跨副本由 Postgres 按用户加锁）。设备激活时发 `bot.turn` 到该设备事件流，设备用 `POST /v1/bot/outbox`（带 `turn_id`）交回结果后关闭回合并发下一批。设备离线时回合照样写进它的事件流（回线后补收），并给用户其他设备发一条离线提示（每次离线只发一次，带切回云端的深链）。云端激活时交给云端 daily 回合进程（见下节）。
+- 切换（架构文档 4.6）：目标是设备时须为已批准且在线；当前激活的是另一台不在线的设备时须带 `force`。bot 工作区租约（`bot:<user>`）随之移动：云端持有时用云端保存的令牌转交，否则以调用设备身份回收（`force` 另记审计 `bot.force_switch`）。从别的设备把 bot 从一台在线设备切走时，先给那台设备的事件流发 `bot.handover`（`bot_handovers` 一行），等它推完改动、引擎退出后回 `POST /v1/bot/instances/{id}/handed_over`，最多等 `CLOISTER_BOT_HANDOVER_S` 秒，超时照样切换；在那台设备自己上切换、或它已离线时不发。未完成回合的 Trigger 放回队列，交给新实例。
+- 交付：每个 Trigger 只存一次（id 幂等），按到达顺序成批发出，每个用户同一时刻只有一个未完成回合（跨副本由 Postgres 按用户加锁）。设备激活时发 `bot.turn` 到该设备事件流，设备用 `POST /v1/bot/outbox`（带 `turn_id`）交回结果后关闭回合并发下一批。设备离线时回合照样写进它的事件流（回线后补收），并给用户其他设备发一条离线提示（每次离线只发一次，带切回云端的深链 `alcove://plugin/@precinct/cloister/bot/activate?instance=…&force=1`，由客户端的 cloister 插件处理）。云端激活时交给云端 daily 回合进程（见下节）。
 - Outbox：只接受当前激活设备的提交，按消息 id 幂等，发给该用户所有已批准设备（`outbox.message`）。
 - 按钮：confirm / reject / later 由宿主直接落账，每条消息只落一次（同一按钮重复返回 204，另一按钮 409），写审计；带 `ticketId` 的消息补发一个同 source 同线程的 Trigger（`meta.action`）。
 - 问人一句再回报（`settlement: "report"`）：消息带这个字段时，按钮照常落账，然后把这次点击告诉引擎——`action.settled { messageId, actionId, kind, at }`，引擎不在就向编排器要 runner，引擎没答复就留着（`bot_actions.report`、`acked`），下一个连上来的引擎再收到同一条。它不是 Trigger，不经准入，引擎拿它当"人确实点了"的凭据：成员的 bot 改自己的设置或提示词只能先提议、发这样一张卡片，成员在设备或企微上点了"确认修改"才生效。握手里用 `confirmSources: ["org", "wecom"]` 告诉成员的引擎可以在哪些会话里这样问；总 bot 的握手不给，所以它永远提议不了。只有消息的主人能点（别人是 404）。
@@ -68,7 +69,8 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 - Source 映射：引擎只认 `chat`、`wecom`、`org`、`schedule` 四种来源。`client`、`delivery` 等其他来源交付时改写成 `org`（`threads[].source` 一并改），原来源记在 `meta.cloisterSource` 和 `channel.address.cloisterSource`；引擎在这个 channel 上回复，`channel.send` 和到点的 `notify` 日程据此恢复原来源、去掉该地址键。设备侧 cloister 插件对 org link 做同样的改写（Dovetail `plugins/alcove/cloister`）。
 - Outbox：`channel.send` 按消息 id 幂等，发给该用户所有已批准设备，回 `sent`；临时失败回 `-32020`。未发出的消息由引擎在下次握手后重发（宿主接口规定宿主不读引擎 SQLite，这一点替代了 SPEC 原写的"宿主读 SQLite 补发"）。
 - 空闲退出：引擎连续 `CLOISTER_DAILY_IDLE_S` 无往来、没有待交付 Trigger 时发 `engine.idle`；引擎回 `quiescent` 后自行退出，沙盒随之删除。回 `quiescent: false` 时按 `retryAfterMs` 再问。连接断开后若还有待交付的，立刻起下一个。
-- 切换：bot 从云端切走之前，引擎还没收到的已发提醒（`bot_schedule_fired` 未确认）先交给引擎，需要时为此拉起沙盒（30 秒为限），然后让引擎 `engine.idle` 推完改动；切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
+- 会话记录：引擎的 `replica.log.pull {offset, limit}` 由本服务以成员身份读 sync 的 bot 会话日志，`replica.log.push {offset, events}` 带云端持有的 bot 租约写进去（租约冲突时先续一次云端的租约再试）。日志长度不等于 `offset` 或租约不在云端时回 `{ok: false, length?}`，引擎这次运行不再推；sync 暂时失败回 `-32020`。
+- 切换：bot 从云端切走之前，引擎还没收到的已发提醒（`bot_schedule_fired` 未确认）先交给引擎，需要时为此拉起沙盒（30 秒为限），然后让引擎 `engine.idle` 推完改动（含主 Session 的会话记录）；切到设备后调 orchestrator 停掉沙盒；切回云端时，设备没答完的回合放回队列，由新起的沙盒处理。
 
 ## 本机任务
 
@@ -102,8 +104,8 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 ## watchdog 通知与退出组织
 
-- `POST /internal/v1/bot/watchdog`（服务令牌）：watchdog 暂停了某成员的云端任务后调用。给该成员路由一条 `watchdog` Trigger（`meta` 里有 task_id、ticket_id、rule、detail、snapshot_id、`notified: true`），并直接发一条带 `alcove://task/<id>` 链接的通知；按任务和运行次数幂等。
-- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；断开只是第一道，真正的围栏在库里——引擎的写入（日程、本机任务）在成员锁内核对 `left_at`，所以已经读进来、排在队列里的请求，以及别的副本上那条连接，都写不回已经清掉的数据；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、设备事件日志里发给他各设备的副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流（`DELETE /v1/sync/bot`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
+- `POST /internal/v1/bot/watchdog`（服务令牌）：watchdog 暂停了某成员的云端任务后调用。给该成员路由一条 `watchdog` Trigger（`meta` 里有 task_id、ticket_id、rule、detail、snapshot_id、`notified: true`），并直接发一条带 `alcove://task/<id>` 链接的通知；按任务和运行次数幂等。只带 `ticket_id` 和 `spell`（不带 `task_id`）时是成员 bot 的某件事没有进展：Trigger 说明没有停下工作，通知不带链接和按钮；按 Ticket 和那段安静期幂等。
+- 成员退出或被移除后，access 留下 `leave_jobs`，本服务的 leave worker（[`src/leave.ts`](src/leave.ts)）执行：断开引擎、停 daily 回合进程、取消未结束的云端任务；断开只是第一道，真正的围栏在库里——引擎的写入（日程、本机任务）在成员锁内核对 `left_at`，所以已经读进来、排在队列里的请求，以及别的副本上那条连接，都写不回已经清掉的数据；策略为 `export_then_destroy` 时把 bot 记录和编排器上的 bot 工作区存进 `leave_exports`；然后删除该成员在本服务各表里的记录、设备事件日志里发给他各设备的副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与会话日志（`DELETE /v1/sync/bot`；导出时会话日志放在 `bot_conversation`）和编排器上的 bot 工作区（`DELETE /internal/v1/daily/{user}?purge=1`）。已退出的成员不再接收任何 Trigger。
 
 ## 测试
 

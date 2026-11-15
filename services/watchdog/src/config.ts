@@ -11,6 +11,12 @@ export interface Config {
   repeatN: number
   /** A running task that is not waiting for anyone and reported nothing for this long counts as stalled. */
   stallS: number
+  /** A member bot's ticket whose running assignment has not reported for this long counts as silent. */
+  ticketSilentS: number
+  /** This many worker turns ended in a row without a new report count as going nowhere. */
+  ticketTurnsN: number
+  /** A device runs the bot within reach while its event-stream presence is younger than this (bothost's window). */
+  presenceWindowS: number
   /** Health probes: how often, and how many failures in a row turn a target down. */
   healthMs: number
   healthFails: number
@@ -38,6 +44,9 @@ export function loadConfig(env = process.env): Config {
     tickMs: Number(env.WATCHDOG_TICK_MS ?? 15000),
     repeatN: Math.max(2, Number(env.WATCHDOG_REPEAT_N ?? 5)),
     stallS: Number(env.WATCHDOG_STALL_S ?? 900),
+    ticketSilentS: Number(env.WATCHDOG_TICKET_SILENT_S ?? 1800),
+    ticketTurnsN: Math.max(2, Number(env.WATCHDOG_TICKET_TURNS_N ?? 8)),
+    presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60),
     healthMs: Number(env.WATCHDOG_HEALTH_MS ?? 30000),
     healthFails: Math.max(1, Number(env.WATCHDOG_HEALTH_FAILS ?? 3)),
     targets

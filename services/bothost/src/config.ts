@@ -24,6 +24,11 @@ export interface Config {
   dailyHostPort: number
   /** An attached engine is asked to exit (engine.idle) after this long without traffic and with nothing pending. */
   dailyIdleS: number
+  /**
+   * A switch made elsewhere (another device, WeCom) away from an online device waits this long for that device to hand
+   * over what its bot changed (bot.handover); after that it switches anyway and the device's late changes lose to the cloud.
+   */
+  handOverS: number
   /** How often the host looks for due schedules. */
   scheduleTickMs: number
   /** A reminder fired later than this after its time says when it was due. */
@@ -86,6 +91,7 @@ export function loadConfig(env = process.env): Config {
     presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60),
     dailyHostPort: Number(env.CLOISTER_DAILY_HOST_PORT ?? 8084),
     dailyIdleS: Number(env.CLOISTER_DAILY_IDLE_S ?? 300),
+    handOverS: Number(env.CLOISTER_BOT_HANDOVER_S ?? 30),
     scheduleTickMs: Number(env.CLOISTER_SCHEDULE_TICK_MS ?? 1000),
     scheduleLateS: Number(env.CLOISTER_SCHEDULE_LATE_S ?? 60),
     localTasks: env.CLOISTER_LOCAL_TASKS === 'off' ? 'off' : 'online',

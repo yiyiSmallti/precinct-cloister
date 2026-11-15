@@ -60,15 +60,23 @@ export interface Asked { triggerId: string; text: string; calls: number; lastRes
 export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
   const calls: (ToolCall & { triggerId: string })[] = []
   const results: string[] = []
+  // Every model request as sent, for a driver that checks what the engine told the model (GET /_fake/requests?from=N).
+  const bodies: string[] = []
   let requests = 0
   const srv = createHttpServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', d => chunks.push(d))
     req.on('end', () => {
+      if (req.url?.startsWith('/_fake/requests')) {
+        const from = Number(new URL(req.url, 'http://x').searchParams.get('from') ?? 0) || 0
+        res.writeHead(200, { 'content-type': 'application/json' })
+        return res.end(JSON.stringify({ count: bodies.length, bodies: bodies.slice(from) }))
+      }
       if (!req.url?.endsWith('/messages')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end('{"data":[]}') }
       requests++
+      bodies.push(Buffer.concat(chunks).toString())
       let body: any = {}
-      try { body = JSON.parse(Buffer.concat(chunks).toString()) } catch {}
+      try { body = JSON.parse(bodies.at(-1)!) } catch {}
       const asked: Asked = { triggerId: '', text: '', calls: 0, lastResult: '' }
       for (const m of body.messages ?? []) {
         for (const b of Array.isArray(m.content) ? m.content : []) {
@@ -104,7 +112,7 @@ export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
   })
   await new Promise<void>(r => srv.listen(0, '127.0.0.1', r))
   return {
-    url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, calls, results,
+    url: `http://127.0.0.1:${(srv.address() as { port: number }).port}`, calls, results, bodies,
     get requests() { return requests },
     close: () => new Promise<void>(r => { srv.closeAllConnections(); srv.close(() => r()) })
   }

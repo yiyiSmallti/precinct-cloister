@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.5.0 · 2026-11-15（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.6.0 · 2026-11-15（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -45,8 +45,12 @@
 | GET | `/v1/sync/workspaces/{ws}/streams/{stream}/data?offset=` | org | — | 从 offset 起的原始字节 |
 | POST | `/v1/sync/bot/changes` | org | `api#/$defs/bot_changes_push` | `api#/$defs/bot_changes_page`（含服务端分配的 seq 与冲突） |
 | GET | `/v1/sync/bot/changes?after=<seq>&limit=` | org | — | `api#/$defs/bot_changes_page` |
+| POST | `/v1/sync/bot/log` | org | `api#/$defs/bot_log_push` | `api#/$defs/bot_log_length`（1.6.0）；不持有 bot 租约 409 `lease_conflict`；`offset` 不等于日志现在的长度 409 `offset_conflict`，`current` 为 `{length}`；`events[i].seq` 不等于 `offset + i` 400 |
+| GET | `/v1/sync/bot/log?offset=&limit=` | org | — | `api#/$defs/bot_log_page`（1.6.0）；`limit` 默认 200、至多 1000，一页另按大小截在约 1 MiB |
 
 `{stream}` 需 URL 编码（如 `sessions%2F<session_id>.jsonl`）。
+
+bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件，每个成员一份，跟变更流一样随主力在云端与设备之间走（Dovetail daily-tools 宿主接口 4.3 `replica.log.*`）。只有持有 `bot:<org_user_id>` 租约的一方能写，只能接在末尾；事件按原文存、原文返回，服务端只核对 `seq` 连续。写入方的 `offset` 与日志长度不符说明 bot 在别处跑过，以日志为准，写入方下次启动时拉。成员退出组织时与变更流一起删掉（`DELETE /v1/sync/bot`）。
 
 ## 租约（services/sync）
 
@@ -88,12 +92,15 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 与 `/internal/v1/dai
 | GET | `/v1/bot/instances` | org | — | `bot-instance.schema.json` 数组 |
 | POST | `/v1/bot/instances` | org | `api#/$defs/bot_instance_register` | 201 `bot-instance.schema.json`（standby） |
 | POST | `/v1/bot/instances/{instance_id}/activate` | org | `api#/$defs/bot_activate` | `bot-instance.schema.json`；切换流程按架构文档 4.6 |
+| POST | `/v1/bot/instances/{instance_id}/handed_over` | org | `api#/$defs/bot_handed_over` | 204（1.6.0）；只有该实例所在的设备可调用，不是它发起的那次交接 404 |
 | POST | `/v1/bot/messages` | org | `api#/$defs/client_message` | 202 `trigger.schema.json`（source `client`） |
 | POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎。例外：消息带 `settlement: "report"` 时，落账后经 daily-tools 宿主接口的 `action.settled` 告诉引擎（引擎不在就拉起），这是引擎提议的设置修改唯一的生效途径 |
 | POST | `/v1/bot/outbox` | org | `api#/$defs/outbox_post` | `api#/$defs/accepted`；仅本机激活实例可调用 |
 | POST | `/v1/deliveries` | biz:`inbox.post:<user>` | `api#/$defs/delivery_request` | 202 `trigger.schema.json`（对方的 source `delivery`） |
 | POST | `/v1/bot/local-tasks/{task_id}/answer` | org | `api#/$defs/local_task_answer` | `api#/$defs/accepted`；先到先得，已答过 409 `conflict`，过期 409 |
 | POST | `/v1/bot/local-tasks/{task_id}/updates` | org | `api#/$defs/local_task_update` | `api#/$defs/accepted`；只有接下任务的设备可调用，按 `event.id` 幂等 |
+
+在别处切走（1.6.0）：切换的发起方（另一台设备、企微里的「切回云端」）不是当前运行 bot 的那台设备、且那台设备在线时，bothost 先给它推 `bot.handover`，等它的引擎把改动推完、退出，设备再调 `handed_over`，然后才移动租约；最多等 `CLOISTER_BOT_HANDOVER_S`（默认 30 秒），等不到照样切，那台设备之后推上来的改动按"不持有租约"处理（变更流不收，作为冲突带 `current` 退回）。设备离线时不等。从运行 bot 的设备自己发起的切换不发这个事件，设备在调 `activate` 之前已经交出。
 
 本机任务（1.3.0，架构文档"云端 bot 发起的本地任务"）：云端 daily 引擎的 `task.launch`（daily-tools 宿主接口 `task.local`）只在引擎握手时本人有设备在线（且 `CLOISTER_LOCAL_TASKS` 不是 `off`）才声明，此后这次运行里新开的 Ticket 都交给设备；握手时没有设备在线则照旧在云端 runner 里跑。`task.launch`在 bothost 变成推给本人所有已批准设备的 `local_task` 事件（`op: launch`）。没有在线设备时直接回 `{accepted: false, reason}`，引擎让主会话告诉用户可改派云端或等设备上线，不替用户决定。设备弹确认卡，用户选工作区并同意或拒绝（`answer`）；第一个回答生效，其余设备收到 `op: settled` 关卡片；超过 `expires_at`（`CLOISTER_LOCAL_TASK_ANSWER_S`，默认 300 秒）没人回答按拒绝处理。之后的 `task.input`/`task.stop` 以 `op: input`/`stop` 只推给接下任务的设备；该设备把 worker 事件逐条 `updates` 回来，bothost 存下并转成 `task.update` 给引擎，引擎不在时拉起 runner 后重放，直到引擎确认。
 

@@ -10,7 +10,9 @@
 // chatId), click() a card button, signed and AES-encrypted like the real callback (setCallback gives the URL and keys).
 // Who "scans the QR code" is set with POST /_fake/login {"userid": "..."} (default: first member).
 // A driver in another process plays the member in WeCom over HTTP: POST /_fake/say {"userid", "text", "chat_id"?}
-// does what say() does and answers with the app's reply status; GET /_fake/sent[?touser=] lists what the app sent.
+// does what say() does and answers with the app's reply status; POST /_fake/click {"userid", "task_id", "key",
+// "response_code"?} clicks a card button (from a sent card: card.task_id, button_list[].key, response_code);
+// GET /_fake/sent[?touser=] lists what the app sent.
 // A userid not in the directory logs in as a non-member (openid only), like an outsider scanning.
 import { createCipheriv, createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -67,6 +69,12 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
       `${o.chatId ? `<ChatId><![CDATA[${o.chatId}]]></ChatId>` : ''}</xml>`, o.tamper)
   }
+
+  /** A member clicks a button of a card the app sent. */
+  const click = (userid: string, taskId: string, key: string, responseCode?: string) =>
+    post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
+      `<MsgType><![CDATA[event]]></MsgType><Event><![CDATA[template_card_event]]></Event><EventKey><![CDATA[${key}]]></EventKey><TaskId><![CDATA[${taskId}]]></TaskId>` +
+      `<CardType><![CDATA[button_interaction]]></CardType>${responseCode ? `<ResponseCode><![CDATA[${responseCode}]]></ResponseCode>` : ''}<AgentID>${cb?.agentId}</AgentID></xml>`)
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://fake')
@@ -130,6 +138,14 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       const r = await say(b.userid, b.text, typeof b.chat_id === 'string' ? { chatId: b.chat_id } : {}).catch((e: Error) => ({ status: 0, text: e.message }))
       return json({ status: r.status, text: r.text })
     }
+    if (url.pathname === '/_fake/click' && req.method === 'POST') {
+      let raw = ''; for await (const ch of req) raw += ch
+      let b: { userid?: unknown; task_id?: unknown; key?: unknown; response_code?: unknown }
+      try { b = JSON.parse(raw) } catch { return json({ error: 'bad json' }, 400) }
+      if (typeof b.userid !== 'string' || typeof b.task_id !== 'string' || typeof b.key !== 'string') return json({ error: 'needs userid, task_id and key' }, 400)
+      const r = await click(b.userid, b.task_id, b.key, typeof b.response_code === 'string' ? b.response_code : undefined).catch((e: Error) => ({ status: 0, text: e.message }))
+      return json({ status: r.status, text: r.text })
+    }
     if (url.pathname === '/_fake/sent' && req.method === 'GET') {
       const to = q.get('touser')
       return json(sent.filter(m => !to || m.touser === to))
@@ -150,12 +166,7 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     /** false makes template_card sends fail with errcode 40008, as for an app or client without card support. */
     setCards(on: boolean) { cards = on },
     say,
-    /** A member clicks a button of a card the app sent. */
-    click(userid: string, taskId: string, key: string, responseCode?: string) {
-      return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
-        `<MsgType><![CDATA[event]]></MsgType><Event><![CDATA[template_card_event]]></Event><EventKey><![CDATA[${key}]]></EventKey><TaskId><![CDATA[${taskId}]]></TaskId>` +
-        `<CardType><![CDATA[button_interaction]]></CardType>${responseCode ? `<ResponseCode><![CDATA[${responseCode}]]></ResponseCode>` : ''}<AgentID>${cb?.agentId}</AgentID></xml>`)
-    },
+    click,
     /** WeCom's URL verification when the callback is saved in the admin console: returns what the app echoed. */
     async verifyUrl() {
       if (!cb) throw new Error('setCallback first')

@@ -2,14 +2,15 @@
 // PRD 7 · C4 (bot host part, without the cloud daily runner): BotInstance registration and primary switch with the
 // bot-workspace lease, client messages and member deliveries as Triggers, per-user serial turns to the active
 // device, outbox fan-out to every device, quick actions settled without the engine, the offline notice, forced
-// switch back to the cloud, and no message lost across switches.
+// switch back to the cloud, no message lost across switches, and a switch made elsewhere waiting for the device that
+// runs the bot to hand over (bot.handover; API 1.6.0).
 //
 // Needs DATABASE_URL only (no containers). Report: e2e/report/bot.md (+ bot-frames.json).
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { call, conforms, openStream, reportDir, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
 
-const env = await startCloud('bot', { bothost: true, sandbox: false, fastPresence: true })
+const env = await startCloud('bot', { bothost: true, sandbox: false, fastPresence: true, bothostEnv: { CLOISTER_BOT_HANDOVER_S: '3' } })
 const { access, sync } = env
 const api = env.bothost!
 const streams: ReturnType<typeof openStream>[] = []
@@ -93,7 +94,9 @@ try {
   const notice = await sD.waitFor(f => f.type === 'outbox.message' && f.message?.kind === 'notice' && f.message.actions?.some((x: any) => x.kind === 'deeplink'))
   await sleep(500)
   const notices = sD.frames.filter(f => f.type === 'outbox.message' && f.message?.kind === 'notice')
-  step('active laptop offline: the user is told once, with a switch-back link', !!notice && notices.length === 1 && notice.message.text.includes('离线') && conforms('outbox-message', notice.message), notices)
+  const link = notice?.message.actions.find((x: any) => x.kind === 'deeplink')?.url
+  step('active laptop offline: the user is told once, with a switch-back link Alcove hands to the cloister plugin', !!notice && notices.length === 1 && notice.message.text.includes('离线') &&
+    link === 'alcove://plugin/@precinct/cloister/bot/activate?instance=bi_cloud_zhangsan&force=1' && conforms('outbox-message', notice.message), notices)
   const soft = await pub('POST', `/v1/bot/instances/bi_cloud_zhangsan/activate`, D.token, {})
   step('switching to the cloud while the laptop is unreachable needs force → 409', soft.status === 409 && soft.json?.error === 'lease_conflict', soft.json)
   const forced = await pub('POST', `/v1/bot/instances/bi_cloud_zhangsan/activate`, D.token, { force: true })
@@ -109,6 +112,35 @@ try {
   const back = await pub('POST', `/v1/bot/instances/${regL.json.instance_id}/activate`, L.token, {})
   const requeued = await sL.waitFor(f => f.type === 'bot.turn' && f.turn.turn_id !== stale?.turn.turn_id && f.turn.triggers.some((t: any) => t.text.includes('推迟')))
   step('switching back to the laptop delivers the queued messages again, none lost', back.status === 200 && requeued?.turn.triggers.map((t: any) => t.text).join('|') === '下午三点的会帮我推迟|顺便订个会议室', requeued?.turn)
+
+  // ---------- a switch made elsewhere: the laptop hands over first ----------
+  await pub('POST', '/v1/bot/outbox', L.token, { turn_id: requeued?.turn.turn_id, messages: [] })
+  const t0 = Date.now()
+  const away = pub('POST', `/v1/bot/instances/bi_cloud_zhangsan/activate`, D.token, {})
+  const ask = await sL.waitFor(f => f.type === 'bot.handover' && f.handover?.instance_id === regL.json.instance_id)
+  step('the desktop switches to the cloud while the laptop runs the bot and is online: the laptop is asked to hand over (bot.handover)',
+    !!ask && conforms('api#/$defs/server_event', ask) && !sD.frames.some(f => f.type === 'bot.handover'), ask)
+  await sleep(1200) // the laptop's engine pushes and exits
+  const notMine = await pub('POST', `/v1/bot/instances/${regL.json.instance_id}/handed_over`, D.token, { handover_id: ask?.handover.handover_id })
+  let settled = false
+  away.then(() => { settled = true })
+  await sleep(300)
+  const waited = !settled
+  const done = await pub('POST', `/v1/bot/instances/${regL.json.instance_id}/handed_over`, L.token, { handover_id: ask?.handover.handover_id })
+  const moved = await away
+  step('the switch waits until the laptop says it handed over (another device cannot say so for it → 404), then moves the bot to the cloud',
+    waited && notMine.status === 404 && done.status === 204 && moved.status === 200 && moved.json.kind === 'cloud' && moved.json.state === 'active' && Date.now() - t0 >= 1500, [notMine.json, done.status, moved.json])
+  await pub('POST', `/v1/bot/instances/${regL.json.instance_id}/activate`, L.token, {})
+  const t1 = Date.now()
+  const away2 = await pub('POST', `/v1/bot/instances/bi_cloud_zhangsan/activate`, D.token, {})
+  const ask2 = sL.frames.filter(f => f.type === 'bot.handover').length
+  step('a laptop that does not answer only delays the switch (CLOISTER_BOT_HANDOVER_S, here 3 s)',
+    away2.status === 200 && away2.json.kind === 'cloud' && ask2 === 2 && Date.now() - t1 >= 2900 && Date.now() - t1 < 10000, [away2.json, Date.now() - t1])
+  const own = sL.frames.filter(f => f.type === 'bot.handover').length
+  await pub('POST', `/v1/bot/instances/${regL.json.instance_id}/activate`, L.token, {})
+  await pub('POST', `/v1/bot/instances/bi_cloud_zhangsan/activate`, L.token, {})
+  await sleep(300)
+  step('a switch made from the laptop itself does not ask it (it handed over before asking)', sL.frames.filter(f => f.type === 'bot.handover').length === own)
   const audit = await call('GET', `${access}/v1/admin/audit?action=bot.force_switch`, { token: env.adminToken })
   step('the forced switch is audited', (audit.json?.records ?? audit.json ?? []).some?.((r: any) => r.action === 'bot.force_switch') ?? false, audit.json)
   framesOut = { laptop: sL.frames, desktop: sD.frames }

@@ -17,6 +17,9 @@
 // Schedules (schedule.sync/set/cancel) are kept by the host and fired here whether or not an engine runs: notify
 // reminders go straight to the user's devices, trigger schedules become a `schedule` Trigger. Each occurrence fires
 // once (bot_schedule_fired); the engine hears schedule.fired now or after its next handshake.
+// The main Session's conversation follows the bot like its rows: replica.log.pull reads the bot's conversation log in
+// sync as the member, replica.log.push extends it with the cloud's bot lease; a push the log does not take (not at its
+// length, or the lease is elsewhere) is answered {ok: false}, and the engine pushes no more until it starts again.
 // Local tasks (task.local, declared when cfg.localTasks is on and one of the user's devices is online at hello): task.launch
 // becomes a local_task request on the user's devices and is answered once a device accepts or declines it, or after
 // localTaskAnswerS (expired). The accepting device runs the worker; its events (POST .../updates) are replayed to the
@@ -400,6 +403,34 @@ export class DailyHost {
     if (res?.conflicts?.length) this.log(`daily: ${user} ${res.conflicts.length} bot workspace change(s) not taken: the bot runs elsewhere`)
   }
   /**
+   * Appends the cloud engine's conversation events to the bot's log (Dovetail daily-tools host interface 4.3, `replica.log.push`)
+   * with the cloud's lease, taken again once when it ran out between runners, as for the change stream. The log refusing
+   * them is an answer, not a failure: it moved on elsewhere (`offset_conflict`), or a device runs the bot. The engine then
+   * stops pushing and takes the log as it is at its next start.
+   */
+  private async pushLog(user: string, offset: number, events: unknown[]) {
+    const post = (token: string | undefined) => this.d.syncAs(user, 'POST', '/v1/sync/bot/log', { lease_token: token ?? 'none', offset, events })
+    const refused = (e: unknown, code: string) => (e as any)?.status === 409 && (e as any)?.code === code
+    let token = await this.d.bot.cloudLease(user)
+    for (let renewed = false; ; renewed = true) {
+      try {
+        const res = await post(token)
+        return { ok: true, length: Number(res?.length) }
+      } catch (e) {
+        if (refused(e, 'offset_conflict')) {
+          const length = (e as any).extra?.current?.length
+          this.log(`daily: ${user} conversation log not taken at ${offset}: it is ${length} events long`)
+          return { ok: false, ...Number.isInteger(length) ? { length } : {} }
+        }
+        if (!refused(e, 'lease_conflict')) throw e
+        if (renewed || !token || !(token = await this.d.bot.cloudLease(user, true))) {
+          this.log(`daily: ${user} conversation log not taken: the bot runs elsewhere`)
+          return { ok: false }
+        }
+      }
+    }
+  }
+  /**
    * The bot is about to leave the cloud: its engine, if attached here, pushes what it changed and exits (engine.idle),
    * while the cloud still holds the lease. Best effort, bounded: a turn in progress keeps it from going idle.
    *
@@ -572,6 +603,19 @@ export class DailyHost {
         if (!Array.isArray(p.changes)) throw new RpcError(E.params, 'replica.push needs changes')
         await this.push(c.user, p.changes)
         return { ok: true }
+      case 'replica.log.push':
+        if (!c.replicating) throw new RpcError(E.unsupported, 'replication is off for this engine')
+        if (!Number.isInteger(p.offset) || p.offset < 0 || !Array.isArray(p.events)) throw new RpcError(E.params, 'replica.log.push needs offset and events')
+        return this.pushLog(c.user, p.offset, p.events)
+      case 'replica.log.pull': {
+        if (!c.replicating) throw new RpcError(E.unsupported, 'replication is off for this engine')
+        if (!Number.isInteger(p.offset) || p.offset < 0) throw new RpcError(E.params, 'replica.log.pull needs offset')
+        const limit = Number.isInteger(p.limit) && p.limit > 0 ? Math.min(p.limit, 1000) : 200
+        const page = await this.d.syncAs(c.user, 'GET', `/v1/sync/bot/log?offset=${p.offset}&limit=${limit}`)
+        // A page without its length is no answer: an empty log would have the engine drop what it has.
+        if (!Array.isArray(page?.events) || !Number.isInteger(page?.length)) throw new RpcError(E.retry, 'sync gave no conversation log page')
+        return { events: page.events, length: page.length }
+      }
       case 'task.launch': return this.launch(c, p)
       case 'task.input': return this.taskInput(c.user, p)
       case 'task.stop': return this.taskStop(c.user, p)
