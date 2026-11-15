@@ -24,7 +24,7 @@ CREATE TABLE watchdog_bot_tickets (
 );
 
 -- One per quiet spell the watchdog told the member about (whichever rule saw it first): claimed → the bot host is
--- still to be told; done.
+-- still to be told; done; dropped when, by the time it could be told (the bot host was away), the spell was over.
 CREATE TABLE watchdog_ticket_actions (
   org_user_id   text NOT NULL,
   ticket_id     text NOT NULL,
@@ -32,7 +32,7 @@ CREATE TABLE watchdog_ticket_actions (
   mark          text NOT NULL,
   rule          text NOT NULL CHECK (rule IN ('silent', 'turns')),
   detail        text NOT NULL,
-  state         text NOT NULL CHECK (state IN ('claimed', 'done')),
+  state         text NOT NULL CHECK (state IN ('claimed', 'done', 'dropped')),
   attempts      integer NOT NULL DEFAULT 0,
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now(),

@@ -13,6 +13,7 @@
 // Report: e2e/report/c7.md (+ c7-events.json, c7-audit.json).
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import pg from 'pg'
 import { call, conforms, openStream, reportDir, resetClock, sha, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
 import { Engine, until } from './engine.ts'
 
@@ -208,6 +209,23 @@ try {
     await push([ticket('tk_silent', { report: { state: 'progress', summary: '整理完一半', at: now() } })])
     const again = await until(async () => told('tk_silent').length === 2 ? true : undefined, (SILENT_S + 6) * 1000)
     step('a new report starts a new quiet spell: silent again, told again', !!again && told('tk_silent')[1].meta.rule === 'silent', told('tk_silent').map(t => t.meta))
+
+    // Notices claimed while the bot host could not be reached wait in watchdog_ticket_actions. By the time it is back,
+    // the spell may be over: tk_silent reported since (its mark now is a later report's), tk_gone is no ticket any more.
+    // Those are not sent.
+    const wdb = new pg.Client({ connectionString: env.databaseUrl }); await wdb.connect()
+    try {
+      await wdb.query(`INSERT INTO watchdog_ticket_actions(org_user_id, ticket_id, assignment_id, mark, rule, detail, state) VALUES
+        ('zhangsan', 'tk_silent', 'as_tk_silent', '2000-01-01T00:00:00.000Z', 'silent', '已经 30 分钟没有报告进展', 'claimed'),
+        ('zhangsan', 'tk_gone', 'as_tk_gone', $1, 'turns', '连续 8 个回合没有报告进展', 'claimed')`, [said])
+      const silentBefore = told('tk_silent').length
+      const settled = await until(async () => {
+        const rows = (await wdb.query("SELECT ticket_id, state FROM watchdog_ticket_actions WHERE (ticket_id, mark) IN (('tk_silent', '2000-01-01T00:00:00.000Z'), ('tk_gone', $1))", [said])).rows
+        return rows.length === 2 && rows.every(r => r.state !== 'claimed') ? rows : undefined
+      }, 10000)
+      step('a notice claimed while the bot host was away is dropped when the spell is over by then (the ticket reported since, or is gone): nobody is told a moving ticket is stuck',
+        !!settled && settled.every((r: any) => r.state === 'dropped') && told('tk_silent').length === silentBefore && !told('tk_gone').length, { settled, silent: told('tk_silent').length, silentBefore, gone: told('tk_gone').length })
+    } finally { await wdb.end() }
 
     // The member's bot workspace is purged (as on leaving, DELETE /v1/sync/bot by the bot host): the stream starts over
     // at seq 1. What the watchdog projected from the old one goes with it, so the new stream is read from its start and

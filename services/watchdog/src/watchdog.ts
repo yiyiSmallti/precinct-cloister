@@ -197,6 +197,15 @@ export class Watchdog {
           ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`)).rows[0]
         if (!a) { await c.query('COMMIT'); break }
         const key = [a.org_user_id, a.ticket_id, a.assignment_id, a.mark]
+        // Told late (the bot host was away): only while the same spell goes on. A report since, a new assignment, or a
+        // ticket that ended, waits for someone or is gone ends it, and a notice now would say a moving ticket is stuck.
+        const goesOn = (await c.query(`SELECT 1 FROM watchdog_bot_tickets WHERE org_user_id = $1 AND ticket_id = $2 AND assignment_id = $3 AND mark = $4 AND watched`, key)).rowCount
+        if (!goesOn) {
+          await c.query("UPDATE watchdog_ticket_actions SET state = 'dropped', updated_at = now() WHERE org_user_id = $1 AND ticket_id = $2 AND assignment_id = $3 AND mark = $4", key)
+          await c.query('COMMIT')
+          this.log(`watchdog: ticket ${a.ticket_id} of ${a.org_user_id}: the quiet spell ended before the bot host could be told; not sent`)
+          continue
+        }
         try {
           await this.tellTicket(a)
           await c.query("UPDATE watchdog_ticket_actions SET state = 'done', updated_at = now() WHERE org_user_id = $1 AND ticket_id = $2 AND assignment_id = $3 AND mark = $4", key)
