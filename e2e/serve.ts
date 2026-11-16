@@ -15,12 +15,14 @@
 // "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts. The fake
 // model is at CLOISTER_E2E_MODEL then: GET /_fake/requests?from=N gives {count, bodies}, the model requests from the
 // N-th on as the engine sent them.
+// CLOISTER_E2E_LOG_DIR, when set, is where every service's log and each cloud engine's stderr are written once this
+// stops (<service>.log, engine-<n>.log), for telling what the cloud did in a run that failed.
 // The fake WeCom is at CLOISTER_E2E_WECOM: a driver says something as the member and reads what was sent there
 // (fake-wecom.ts, /_fake/say, /_fake/click and /_fake/sent).
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startCloud, type CloudEnv } from './cloud-env.ts'
@@ -36,6 +38,20 @@ const USER = 'zhangsan'
 let env: CloudEnv | undefined
 let stopping = false, asked = false
 let bot: { kit: EngineKit; work: string; model: Awaited<ReturnType<typeof startFakeModel>>; engine?: RunningEngine; watch?: NodeJS.Timeout } | undefined
+/** Every engine started, for CLOISTER_E2E_LOG_DIR. */
+const engines: RunningEngine[] = []
+/** The time of day, before each line this prints about the engine. */
+const at = () => new Date().toISOString().slice(11, 23)
+/** Writes the logs to CLOISTER_E2E_LOG_DIR; best effort, a run that failed is not to fail again here. */
+const keepLogs = () => {
+  const dir = process.env.CLOISTER_E2E_LOG_DIR
+  if (!dir) return
+  try {
+    mkdirSync(dir, { recursive: true })
+    for (const r of env?.procs ?? []) writeFileSync(join(dir, `${r.name}.log`), r.log)
+    engines.forEach((e, i) => writeFileSync(join(dir, `engine-${i + 1}.log`), e.stderr()))
+  } catch (e) { console.error(`could not keep the logs in ${dir}: ${(e as Error).message}`) }
+}
 const stop = async (code: number) => {
   if (stopping || !env) return
   stopping = true
@@ -46,6 +62,7 @@ const stop = async (code: number) => {
     rmSync(bot.work, { recursive: true, force: true })
   }
   await env.stop().catch(e => { console.error(e); code = 1 })
+  keepLogs()
   process.exit(code)
 }
 const onSignal = () => { asked = true; void stop(0) }
@@ -121,12 +138,13 @@ if (bot) {
         asks = orch.dailyAsked.length
         if (!b.engine || b.engine.p.exitCode !== null) {
           const e = b.engine = await launchEngine(b.kit, { cwd: join(b.work, 'bot'), dailyHost: env!.dailyHost, token: hostToken(env!.serviceToken, USER, `dr_${USER}_${++runs}`), modelUrl: b.model.url })
-          console.log(`daily engine ${runs} attached for ${USER}`)
-          void e.exited.then(code => { if (!stopping && b.engine === e) console.error(`daily engine exited (${code}):\n${e.stderr().slice(-4000)}`) })
-        }
+          engines.push(e)
+          console.log(`${at()} daily engine ${runs} attached for ${USER}`)
+          void e.exited.then(code => { if (!stopping && b.engine === e) console.error(`${at()} daily engine exited (${code}):\n${e.stderr().slice(-4000)}`) })
+        } else console.log(`${at()} daily runner asked for ${USER} while engine ${runs} still runs: none started`)
       }
     } catch (e) {
-      console.error(`daily engine: ${(e as Error).message}`)
+      console.error(`${at()} daily engine: ${(e as Error).message}`)
     } finally { busy = false }
   }, 200)
 }

@@ -144,18 +144,27 @@ export async function launchEngine(kit: EngineKit, o: { cwd: string; dailyHost: 
     env: { ...process.env, DSH_HOME: kit.home, DAILY_TOOLS_HOST: sock, DAILY_TOOLS_HOST_TOKEN: o.token, DEEPSEEK_API_KEY: 'sk-e2e-org-bot', DEEPSEEK_BASE_URL: o.modelUrl }
   })
   let err = ''; p.stderr!.on('data', d => { err += d })
-  const exited = new Promise<number | null>(r => p.once('exit', r))
   const pending = new Map<number, [(v: any) => void, (e: Error) => void]>(); let id = 0
+  // An engine that exits (it does on engine.idle) closes its stdin: a write racing that exit fails with EPIPE, which
+  // unhandled would take this whole process down. The exit itself is what callers hear of: what was asked fails now.
+  p.stdin!.on('error', () => {})
+  const exited = new Promise<number | null>(r => p.once('exit', code => {
+    for (const [, ko] of pending.values()) ko(new Error(`the engine exited (${code}); stderr: ${err.slice(-1500)}`))
+    pending.clear()
+    r(code)
+  }))
+  const send = (m: unknown) => { if (p.exitCode === null && p.signalCode === null && p.stdin!.writable) p.stdin!.write(JSON.stringify(m) + '\n') }
   createInterface({ input: p.stdout! }).on('line', line => {
     let m: any; try { m = JSON.parse(line) } catch { return }
     if (m.id !== undefined && pending.has(m.id)) { const [ok, ko] = pending.get(m.id)!; pending.delete(m.id); m.error ? ko(new Error(JSON.stringify(m.error))) : ok(m.result) }
-    else if (m.id !== undefined && m.method) p.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'not handled' } }) + '\n')
+    else if (m.id !== undefined && m.method) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'not handled' } })
   })
   const rpc = (method: string, params: unknown, ms: number) => new Promise<any>((ok, ko) => {
+    if (p.exitCode !== null || p.signalCode !== null) return ko(new Error(`${method}: the engine has exited (${p.exitCode ?? p.signalCode})`))
     const i = ++id
     const t = setTimeout(() => { pending.delete(i); ko(new Error(`${method} timed out; stderr: ${err.slice(-1500)}`)) }, ms)
     pending.set(i, [v => { clearTimeout(t); ok(v) }, e => { clearTimeout(t); ko(e) }])
-    p.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id: i, method, params }) + '\n')
+    send({ jsonrpc: '2.0', id: i, method, params })
   })
   const stop = async () => {
     if (p.exitCode === null) {
