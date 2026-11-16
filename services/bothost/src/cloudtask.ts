@@ -65,12 +65,20 @@ export function toTaskUpdate(e: CloudEvent): TaskUpdate | undefined {
   }
 }
 
+/** Why a local task ended when its cloud task reported the end (not the engine's task.stop). */
+const CLOUD_ENDED = 'the cloud task ended'
+
 /**
  * Relays a linked cloud task's events to the engine. Idempotent: the update ids are "<cloud task>:<seq>". Returns how
  * many were new; the caller's transaction wakes the replica holding the engine through cloister_bot_wake.
+ *
+ * The local task follows the cloud task's last word: an end ends it, and a resume (a finished or failed task can be
+ * resumed from its snapshot) opens it again, so task.stop still reaches the sandbox. Only an end the task reported
+ * itself (reason CLOUD_ENDED) is undone; one the engine asked for (task.stop) stays.
  */
 export async function relayCloud(q: Queryable, user: string, localTaskId: string, events: CloudEvent[]) {
-  let added = 0, ended = false
+  let added = 0
+  let last: 'ended' | 'resumed' | undefined
   for (const e of events) {
     const u = toTaskUpdate(e)
     if (!u) continue
@@ -78,9 +86,13 @@ export async function relayCloud(q: Queryable, user: string, localTaskId: string
     const ins = await q.query('INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
       [user, localTaskId, event.id, event])
     added += ins.rowCount ?? 0
-    if (ends(event)) ended = true
+    if (ends(event)) last = 'ended'
+    else if (e.type === 'resumed') last = 'resumed'
   }
-  if (ended) await q.query("UPDATE bot_local_tasks SET state = 'ended' WHERE org_user_id = $1 AND task_id = $2 AND state = 'accepted'", [user, localTaskId])
+  if (last === 'ended') await q.query("UPDATE bot_local_tasks SET state = 'ended', reason = $3 WHERE org_user_id = $1 AND task_id = $2 AND state = 'accepted'",
+    [user, localTaskId, CLOUD_ENDED])
+  if (last === 'resumed') await q.query("UPDATE bot_local_tasks SET state = 'accepted', reason = NULL WHERE org_user_id = $1 AND task_id = $2 AND state = 'ended' AND reason = $3",
+    [user, localTaskId, CLOUD_ENDED])
   if (added) await q.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
   return added
 }
