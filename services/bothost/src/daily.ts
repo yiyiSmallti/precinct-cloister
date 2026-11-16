@@ -671,7 +671,7 @@ export class DailyHost {
       const launch = { title: p.title, prompt: p.prompt, ticketId: p.ticketId, assignmentId: p.assignmentId ?? p.taskId, ...(p.workspace ? { workspace: p.workspace } : {}) }
       await q.query('INSERT INTO bot_local_tasks(org_user_id, task_id, ticket_id, launch, expires_at) VALUES ($1, $2, $3, $4, $5)',
         [user, p.taskId, p.ticketId, launch, expires])
-      await this.d.bot.toUser(q, user, { type: 'local_task', local_task: { task_id: p.taskId, op: 'launch', title: p.title, prompt: p.prompt, expires_at: expires.toISOString() } })
+      await this.d.bot.toUser(q, user, { type: 'local_task', local_task: { task_id: p.taskId, op: 'launch', title: p.title, ticket_id: p.ticketId, prompt: p.prompt, expires_at: expires.toISOString() } })
       return true
     })
     if (!opened) return { accepted: false, reason: '用户的设备都不在线，本机任务没有发出' }
@@ -708,8 +708,9 @@ export class DailyHost {
     if (typeof p.taskId !== 'string' || typeof p.inputId !== 'string' || typeof p.text !== 'string') throw new RpcError(E.params, 'taskId, inputId and text are required')
     return tx(this.d.db, async q => {
       await this.d.bot.lockUser(q, user)
-      const row = (await q.query('SELECT state, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
-      if (row?.state !== 'accepted') return { delivered: false }
+      const row = (await q.query('SELECT state, device_id, cloud_task_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+      // A cloud task takes approvals and answers to its own questions (its card on the device), not free text.
+      if (row?.state !== 'accepted' || row.cloud_task_id) return { delivered: false }
       // Kept on the device's event stream, so it arrives when the device reconnects.
       await this.d.bot.toDevice(q, user, row.device_id, { type: 'local_task', local_task: { task_id: p.taskId, op: 'input', input_id: p.inputId, text: p.text } })
       return { delivered: true }
@@ -718,16 +719,20 @@ export class DailyHost {
   private async taskStop(user: string, p: any) {
     if (typeof p.taskId !== 'string') throw new RpcError(E.params, 'taskId is required')
     const reason = typeof p.reason === 'string' ? p.reason : ''
-    await tx(this.d.db, async q => {
+    const cloud = await tx(this.d.db, async q => {
       await this.d.bot.lockUser(q, user)
-      const row = (await q.query('SELECT state, device_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
-      if (!row || (row.state !== 'requested' && row.state !== 'accepted')) return
+      const row = (await q.query('SELECT state, device_id, cloud_task_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
+      if (!row || (row.state !== 'requested' && row.state !== 'accepted')) return undefined
       await q.query("UPDATE bot_local_tasks SET state = 'ended', reason = $3 WHERE org_user_id = $1 AND task_id = $2", [user, p.taskId, reason || 'stopped'])
+      if (row.cloud_task_id) return row.cloud_task_id as string
       const ev = { type: 'local_task', local_task: { task_id: p.taskId, op: 'stop', reason } }
       // Not answered yet: every device drops the card. Running: the device stops the worker.
       if (row.state === 'requested') await this.d.bot.toUser(q, user, ev)
       else await this.d.bot.toDevice(q, user, row.device_id, ev)
+      return undefined
     })
+    // In the cloud: cancelling gives the workspace lease back to the device, as the card's own cancel does.
+    if (cloud) await this.d.orch('POST', `/internal/v1/tasks/${encodeURIComponent(cloud)}/cancel`)
     return { ok: true }
   }
 

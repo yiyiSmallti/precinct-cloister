@@ -54,8 +54,10 @@ export function prepareEngine(work: string): EngineKit {
 // ---------- fake model ----------
 export interface ToolCall { name: string; input: Record<string, unknown> }
 /** What the model was asked about, as the fake reads it from the request: the newest candidate card, how many tool
- *  calls it has made for it, and the latest tool result. */
-export interface Asked { triggerId: string; text: string; calls: number; lastResult: string }
+ *  calls it has made for it, and the latest tool result. When the newest thing the engine showed it is a worker's
+ *  report (worker_report or worker_attention, relayed into the main Session), `report` is that relay and `triggerId`
+ *  names it instead (report:<ticket>:<state>, so each new state is a new thing to act on). */
+export interface Asked { triggerId: string; text: string; calls: number; lastResult: string; report?: Record<string, any> }
 
 /** A stand-in model endpoint speaking the Anthropic Messages API that dsh's DeepSeek adapter uses (SSE). For the
  *  newest candidate card in the conversation, `plan` returns the tool calls to make, one per request, then it ends
@@ -86,7 +88,13 @@ export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
           if (b.type === 'text' && typeof b.text === 'string' && b.text.includes('"kind":"candidate"')) {
             try {
               const card = JSON.parse(b.text)
-              if (card.trigger_id && card.trigger_id !== asked.triggerId) { asked.triggerId = card.trigger_id; asked.text = String(card.text ?? ''); asked.calls = 0 }
+              if (card.trigger_id && card.trigger_id !== asked.triggerId) { asked.triggerId = card.trigger_id; asked.text = String(card.text ?? ''); asked.calls = 0; delete asked.report }
+            } catch {}
+          } else if (b.type === 'text' && typeof b.text === 'string' && /"kind":"worker_(report|attention)"/.test(b.text)) {
+            try {
+              const r = JSON.parse(b.text.slice(b.text.indexOf('{'), b.text.lastIndexOf('}') + 1))
+              const cue = `report:${r.ticket?.ticket_id}:${r.kind}:${r.state}`
+              if (cue !== asked.triggerId) { asked.triggerId = cue; asked.text = String(r.summary ?? ''); asked.calls = 0; asked.report = r }
             } catch {}
           } else if (b.type === 'tool_use' && asked.triggerId) asked.calls++
           // A tool result is text, or blocks of it.

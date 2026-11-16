@@ -2,7 +2,10 @@
 // Keeps the e2e cloud up for a driver that lives in another repository: precinct-dovetail's cloister plugin runs its
 // own end-to-end tests (plugins/alcove/cloister/internal/core/real*_test.go: join, approval, policy, turns, org
 // workspaces, local tasks, leaving) against real access, sync and bothost. The orchestrator is the stand-in, so this
-// needs neither containerd nor root.
+// needs neither containerd nor root, unless CLOISTER_E2E_SANDBOX=1: then cloud tasks run in real sandboxes (the
+// orchestrator itself, with e2e/sandbox/runner.js as the runner; root, containerd and Go, as for C3), the stand-in only
+// takes the member's daily runner, and the variables say CLOISTER_E2E_TASKS=1. Run as root through sudo, the variables
+// file is handed to the user who ran sudo.
 //
 // Usage: node serve.ts <env-file>     Needs DATABASE_URL.
 // CLOISTER_E2E_GATEWAY_URL, when set, is the gateway address devices are told: a driver that runs a real Gatehouse
@@ -11,8 +14,9 @@
 // CLOISTER_E2E_DAILY_IDLE_S, when set, is how long the member's cloud engine stays without traffic (CLOISTER_DAILY_IDLE_S).
 // CLOISTER_E2E_ENGINE=1 makes the member's cloud bot real: when the bot host asks the orchestrator for the member's
 // daily runner, the daily-tools engine (built from DOVETAIL_DIR, in the dsh under DSH_NODE_MODULES; real-engine.ts)
-// starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…" and otherwise answers
-// "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts. The fake
+// starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…", takes "派到云端：…" as work
+// (a Ticket, which goes to the member's device as a local task card while one is online, where the member may send it
+// to the cloud), tells the member a worker's result and what it asks of them, and otherwise answers "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts. The fake
 // model is at CLOISTER_E2E_MODEL then: GET /_fake/requests?from=N gives {count, bodies}, the model requests from the
 // N-th on as the engine sent them.
 // CLOISTER_E2E_LOG_DIR, when set, is where every service's log and each cloud engine's stderr are written once this
@@ -22,7 +26,7 @@
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chownSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startCloud, type CloudEnv } from './cloud-env.ts'
@@ -83,6 +87,17 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
   const model = await startFakeModel(a => {
     const reply = (text: string): ToolCall => ({ name: 'orchestrator_reply', input: { trigger_id: a.triggerId, purpose: 'answer', text } })
     const done: ToolCall = { name: 'orchestrator_route', input: { decisions: [{ kind: 'ignore', trigger_id: a.triggerId, reason: '已答复' }] } }
+    if (a.report) {
+      // A worker's report relayed to the bot: a result and a question for the member go out, progress does not.
+      const r = a.report, ticket = r.ticket?.ticket_id
+      if (r.kind === 'worker_report' && r.state === 'ready') return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'result', text: `任务「${r.ticket?.title}」做完了：${r.summary}` } }]
+      if (r.kind === 'worker_attention' && r.ticket?.attention?.question)
+        return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'attention', human_action: r.ticket.attention.question, text: r.ticket.attention.question } }]
+      return []
+    }
+    const work = /^派到云端[:：]\s*(.+)$/.exec(a.text.trim())
+    if (work) return [{ name: 'orchestrator_route', input: { decisions: [{ kind: 'accept', trigger_id: a.triggerId, title: work[1], worktree_name: 'cloud-task',
+      acknowledgement: `好的，「${work[1]}」交给工作任务去做，你在客户端上确认在哪儿跑。` }] } }]
     const m = /(\d+)\s*秒后提醒我(.+?)[。.!！]?$/.exec(a.text.trim())
     if (!m) return [reply(`收到：${a.text.trim()}`), done]
     // The time is worked out when the model asks for the reminder, as a model reading the clock would.
@@ -93,8 +108,9 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
   bot = { kit, work, model }
 }
 
+const sandbox = process.env.CLOISTER_E2E_SANDBOX === '1'
 env = await startCloud('serve', {
-  bothost: true, sandbox: false, fakeOrch: true, fastPresence: true,
+  bothost: true, sandbox, fakeOrch: true, fastPresence: true,
   members: [{ userid: USER, name: '张三', department: [2] }],
   gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
   // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
@@ -110,10 +126,13 @@ try {
     CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
     CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
     CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url,
-    ...bot ? { CLOISTER_E2E_MODEL: bot.model.url } : {}
+    ...bot ? { CLOISTER_E2E_MODEL: bot.model.url } : {},
+    ...sandbox ? { CLOISTER_E2E_TASKS: '1' } : {}
   }
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
   writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })
+  // Under sudo the driver is the user who ran it.
+  if (process.env.SUDO_UID) chownSync(file + '.tmp', Number(process.env.SUDO_UID), Number(process.env.SUDO_GID ?? process.env.SUDO_UID))
   renameSync(file + '.tmp', file)
   console.log(`cloud up: access ${env.access}, bothost ${env.bothost}, sync ${env.sync}; variables in ${file}`)
 } catch (e) {

@@ -1,6 +1,9 @@
 // A stand-in orchestrator for scenarios that run without containerd: it keeps tasks and their events in the
 // orchestrator's own tables (same migrations) and serves the part of the internal API the watchdog and the bot host
-// use (health, task state, events, pause). The scenario plays the runner: addTask() starts a task, emit() reports.
+// use (health, task state, events, pause, and creating a task from its spec). The scenario plays the runner:
+// addTask() starts a task, emit() reports.
+// With `forward` (a real orchestrator's URL) it stands in for the daily runners only, so that a scenario can run its
+// own daily engine next to real task sandboxes: every other request goes to the real one, which owns the tables.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
@@ -9,9 +12,9 @@ import { connect, migrate, tx, type Queryable } from '@precinct/cloister-access/
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-export async function startFakeOrch(databaseUrl: string, port: number, serviceToken: string) {
+export async function startFakeOrch(databaseUrl: string, port: number, serviceToken: string, forward?: string) {
   const db = connect(databaseUrl)
-  await migrate(db, join(here, '../services/orchestrator/migrations'))
+  if (!forward) await migrate(db, join(here, '../services/orchestrator/migrations'))
   /** Faults for the next pause requests: refuse them (503) before doing anything, or make the pause and drop the answer. */
   const faults = { refusePauses: 0, loseAnswers: 0 }
   /** Pause requests received: the task, the run the caller expected (0: any) and the answer (0: the answer was lost). */
@@ -21,6 +24,8 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   /** Daily runners the bot host stopped; purge is the request to delete the bot workspace too. */
   const dailyStopped: { user: string; purge: boolean }[] = []
   const cancelled: string[] = []
+  /** Tasks created through the API (POST /internal/v1/tasks). */
+  const created: string[] = []
   /** Bot workspaces "on the orchestrator's disk" (gzipped tar bytes), for the export on leave. */
   const workspaces = new Map<string, Buffer>()
   const now = () => new Date().toISOString()
@@ -45,6 +50,24 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
       if (u.pathname === '/internal/v1/health') return json(200, { status: 'ok' })
       const bearer = Buffer.from(String(req.headers.authorization ?? '').replace(/^Bearer /, ''))
       if (bearer.length !== token.length || !timingSafeEqual(bearer, token)) return json(401, { error: 'unauthorized', message: 'service token required' })
+      if (forward && !u.pathname.startsWith('/internal/v1/daily/')) {
+        const chunks: Buffer[] = []
+        for await (const ch of req) chunks.push(ch as Buffer)
+        const r = await fetch(forward + (req.url ?? '/'), { method: req.method, headers: { authorization: String(req.headers.authorization ?? ''), 'content-type': 'application/json' },
+          ...(chunks.length ? { body: Buffer.concat(chunks) } : {}) })
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' })
+        return res.end(Buffer.from(await r.arrayBuffer()))
+      }
+      if (u.pathname === '/internal/v1/tasks' && req.method === 'POST') {
+        // A dispatch: the task runs at once (run 1) and reports started; the scenario plays the rest.
+        let raw = ''; for await (const ch of req) raw += ch
+        const { spec } = JSON.parse(raw)
+        await db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run) VALUES ($1, $2, $3, $4, 'running', $5, 1)",
+          [spec.task_id, spec.org_user_id, spec.workspace_id, spec, spec.session_id ?? `sess_${spec.task_id}`])
+        await append(db, spec.task_id, { type: 'started' })
+        created.push(spec.task_id)
+        return json(201, { ...(await view(spec.task_id)), tier: spec.executor?.tier })
+      }
       const dm = /^\/internal\/v1\/daily\/([^/]+)$/.exec(u.pathname)
       if (dm && req.method === 'POST') { dailyAsked.push(decodeURIComponent(dm[1])); return json(200, { runner_id: `dr_${randomBytes(4).toString('hex')}`, started: true }) }
       if (dm && req.method === 'DELETE') { dailyStopped.push({ user: decodeURIComponent(dm[1]), purge: u.searchParams.get('purge') === '1' }); res.writeHead(204); return res.end() }
@@ -94,7 +117,7 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r))
 
   return {
-    pauses, faults, dailyAsked, dailyStopped, cancelled, workspaces,
+    pauses, faults, dailyAsked, dailyStopped, cancelled, created, workspaces,
     /** A running task of the user (run 1), with its started event. */
     async addTask(user: string, workspace: string, ticket?: string) {
       const taskId = `task_${randomBytes(10).toString('hex')}`

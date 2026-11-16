@@ -7,6 +7,7 @@
 import pg from 'pg'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
+import { relayCloud } from './cloudtask.ts'
 
 const RECONNECT_MS = 1000
 const PAGE = 500
@@ -84,6 +85,9 @@ export class TaskEventPusher {
         if (!evs.length) return false
         const devs = (await c.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [task.org_user_id])).rows
         for (const e of evs) for (const d of devs) await this.events.publish(d.device_id, { type: 'task.event', event: e.event }, c)
+        // A task the user dispatched for one of the bot's local task cards also reports to the engine (cloudtask.ts).
+        const link = (await c.query('SELECT task_id FROM bot_local_tasks WHERE org_user_id = $1 AND cloud_task_id = $2', [task.org_user_id, taskId])).rows[0]
+        if (link) await relayCloud(c, task.org_user_id, link.task_id, evs.map(e => e.event))
         await c.query('UPDATE task_event_push SET pushed_seq = $2 WHERE task_id = $1', [taskId, evs[evs.length - 1].seq])
         return evs.length === PAGE
       })

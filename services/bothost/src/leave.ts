@@ -141,7 +141,7 @@ export class LeaveWorker {
           outbox: (await rows('SELECT message FROM bot_outbox WHERE org_user_id = $1 ORDER BY created_at, message_id')).map(r => r.message),
           actions: await rows('SELECT message_id, action_id, kind, settled_at FROM bot_actions WHERE org_user_id = $1 ORDER BY settled_at'),
           schedules: (await rows('SELECT schedule FROM bot_schedules WHERE org_user_id = $1 ORDER BY schedule_id')).map(r => r.schedule),
-          local_tasks: await rows('SELECT task_id, ticket_id, launch, state, workspace_id, answered_at FROM bot_local_tasks WHERE org_user_id = $1 ORDER BY task_id')
+          local_tasks: await rows('SELECT task_id, ticket_id, launch, state, workspace_id, cloud_task_id, answered_at FROM bot_local_tasks WHERE org_user_id = $1 ORDER BY task_id')
         },
         bot_workspace_changes: changes, bot_conversation: conversation
       }

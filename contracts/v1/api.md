@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.6.0 · 2026-11-15（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.7.0 · 2026-11-16（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -97,12 +97,14 @@ Cloister 内部：orchestrator 的 `/internal/v1/tasks…` 与 `/internal/v1/dai
 | POST | `/v1/bot/actions/{action_id}` | org | `api#/$defs/action_response` | 204；确定性落账，不唤醒引擎。例外：消息带 `settlement: "report"` 时，落账后经 daily-tools 宿主接口的 `action.settled` 告诉引擎（引擎不在就拉起），这是引擎提议的设置修改唯一的生效途径 |
 | POST | `/v1/bot/outbox` | org | `api#/$defs/outbox_post` | `api#/$defs/accepted`；仅本机激活实例可调用 |
 | POST | `/v1/deliveries` | biz:`inbox.post:<user>` | `api#/$defs/delivery_request` | 202 `trigger.schema.json`（对方的 source `delivery`） |
-| POST | `/v1/bot/local-tasks/{task_id}/answer` | org | `api#/$defs/local_task_answer` | `api#/$defs/accepted`；先到先得，已答过 409 `conflict`，过期 409 |
+| POST | `/v1/bot/local-tasks/{task_id}/answer` | org | `api#/$defs/local_task_answer` | `api#/$defs/accepted`；先到先得，已答过 409 `conflict`，过期 409；带 `cloud_task_id`（1.7.0）时任务不是本人的 404，不在 `workspace_id` 上或不是为这张卡的 Ticket 派的 400，已替别的卡顶过 409 `conflict` |
 | POST | `/v1/bot/local-tasks/{task_id}/updates` | org | `api#/$defs/local_task_update` | `api#/$defs/accepted`；只有接下任务的设备可调用，按 `event.id` 幂等 |
 
 在别处切走（1.6.0）：切换的发起方（另一台设备、企微里的「切回云端」）不是当前运行 bot 的那台设备、且那台设备在线时，bothost 先给它推 `bot.handover`，等它的引擎把改动推完、退出，设备再调 `handed_over`，然后才移动租约；最多等 `CLOISTER_BOT_HANDOVER_S`（默认 30 秒），等不到照样切，那台设备之后推上来的改动按"不持有租约"处理（变更流不收，作为冲突带 `current` 退回）。设备离线时不等。从运行 bot 的设备自己发起的切换不发这个事件，设备在调 `activate` 之前已经交出。
 
 本机任务（1.3.0，架构文档"云端 bot 发起的本地任务"）：云端 daily 引擎的 `task.launch`（daily-tools 宿主接口 `task.local`）只在引擎握手时本人有设备在线（且 `CLOISTER_LOCAL_TASKS` 不是 `off`）才声明，此后这次运行里新开的 Ticket 都交给设备；握手时没有设备在线则照旧在云端 runner 里跑。`task.launch`在 bothost 变成推给本人所有已批准设备的 `local_task` 事件（`op: launch`）。没有在线设备时直接回 `{accepted: false, reason}`，引擎让主会话告诉用户可改派云端或等设备上线，不替用户决定。设备弹确认卡，用户选工作区并同意或拒绝（`answer`）；第一个回答生效，其余设备收到 `op: settled` 关卡片；超过 `expires_at`（`CLOISTER_LOCAL_TASK_ANSWER_S`，默认 300 秒）没人回答按拒绝处理。之后的 `task.input`/`task.stop` 以 `op: input`/`stop` 只推给接下任务的设备；该设备把 worker 事件逐条 `updates` 回来，bothost 存下并转成 `task.update` 给引擎，引擎不在时拉起 runner 后重放，直到引擎确认。
+
+改派云端（1.7.0）：设备也可以把这件事派成云端任务——在自己持有租约的组织工作区上 `POST /v1/tasks`，`ticket_id` 取 launch 事件里的 `ticket_id`——再以 `{accepted: true, workspace_id: <组织工作区>, cloud_task_id}` 回答。此后这个云端任务的事件代替 worker 的 `updates`，由 bothost 转成 `task.update` 给引擎（关联之前已有的事件在回答时补上），引擎经主会话把进展、审批与提问转告本人；设备不能再为它 `updates`（403），引擎的 `task.input` 不送达，`task.stop` 取消云端任务。暂停、继续、审批仍在设备的任务卡片上做（见"云端任务"一节）。
 
 ## 企微消息回调（services/bothost）
 
