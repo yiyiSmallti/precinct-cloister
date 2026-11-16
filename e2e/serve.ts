@@ -13,7 +13,8 @@
 // CLOISTER_E2E_GATEWAY_SECRET from <env-file>. Unset, devices are told an address nothing answers at.
 // CLOISTER_E2E_DAILY_IDLE_S, when set, is how long the member's cloud engine stays without traffic (CLOISTER_DAILY_IDLE_S).
 // CLOISTER_E2E_ENGINE=1 makes the member's cloud bot real: when the bot host asks the orchestrator for the member's
-// daily runner, the daily-tools engine (built from DOVETAIL_DIR, in the dsh under DSH_NODE_MODULES; real-engine.ts)
+// daily runner, the daily-tools engine (built from DOVETAIL_DIR, or the package CLOISTER_E2E_DAILY_TGZ packed from it,
+// in the dsh under DSH_NODE_MODULES; real-engine.ts)
 // starts where the runner would, on a fake model that sets a reminder for "N 秒后提醒我…", takes "派到云端：…" as work
 // (a Ticket, which goes to the member's device as a local task card while one is online, where the member may send it
 // to the cloud), tells the member a worker's result and what it asks of them, and otherwise answers "收到：…". Building it takes a minute or two before anything else starts. Unset, no runner ever starts. The fake
