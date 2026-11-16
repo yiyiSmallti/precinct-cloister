@@ -91,7 +91,10 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
     if (a.report) {
       // A worker's report relayed to the bot: a result and a question for the member go out, progress does not.
       const r = a.report, ticket = r.ticket?.ticket_id
-      if (r.kind === 'worker_report' && r.state === 'ready') return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'result', text: `任务「${r.ticket?.title}」做完了：${r.summary}` } }]
+      // Told the result, the bot is done with the work: the ticket came from the member's main thread, where it would take
+      // every later message as its own (a person's message resumes an ended ticket that follows the thread), so it lets go.
+      if (r.kind === 'worker_report' && r.state === 'ready') return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'result', text: `任务「${r.ticket?.title}」做完了：${r.summary}` } },
+        { name: 'orchestrator_thread_unsubscribe', input: { thread: 'org:main' } }]
       if (r.kind === 'worker_attention' && r.ticket?.attention?.question)
         return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'attention', human_action: r.ticket.attention.question, text: r.ticket.attention.question } }]
       return []
