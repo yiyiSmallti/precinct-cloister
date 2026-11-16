@@ -24,16 +24,21 @@ export const DSH_VERSION = '0.2.1-rc.5'
  *  daily-tools 0.1.0-alpha.8 on); older checkouts, such as a main that has not taken that change yet, do not. */
 export interface EngineKit { dsh: string; home: string; dovetail: string; version: string; conversationLog: boolean }
 
-/** Builds the daily package and a dsh home holding the daily profile with it installed. Slow (a minute or two). */
+/** Builds the daily package and a dsh home holding the daily profile with it installed. Slow (a minute or two).
+ *  CLOISTER_E2E_DAILY_TGZ names a daily package packed already (from the same checkout): then nothing is built, which
+ *  is what a cloud started as root (CLOISTER_E2E_SANDBOX) needs, since the checkout belongs to the calling user. */
 export function prepareEngine(work: string): EngineKit {
   const dovetail = resolve(process.env.DOVETAIL_DIR ?? join(here, '../../precinct-dovetail'))
   if (!existsSync(join(dovetail, 'plugins/alcove/daily/build.sh'))) throw new Error(`no precinct-dovetail checkout at ${dovetail} (set DOVETAIL_DIR)`)
   const sh = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
     execFileSync(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 << 20 })
-  sh(join(dovetail, 'plugins/alcove/daily/build.sh'), [])
-  sh('go', ['build', '-o', join(work, 'dovetail'), './registry/cli'], { cwd: dovetail })
-  sh(join(work, 'dovetail'), ['pack', join(dovetail, 'plugins/alcove/daily'), '-o', join(work, 'out')])
-  const tgz = join(work, 'out', readdirSync(join(work, 'out')).find(f => /^precinct-daily-.*\.tgz$/.test(f))!)
+  let tgz = process.env.CLOISTER_E2E_DAILY_TGZ
+  if (!tgz) {
+    sh(join(dovetail, 'plugins/alcove/daily/build.sh'), [])
+    sh('go', ['build', '-o', join(work, 'dovetail'), './registry/cli'], { cwd: dovetail })
+    sh(join(work, 'dovetail'), ['pack', join(dovetail, 'plugins/alcove/daily'), '-o', join(work, 'out')])
+    tgz = join(work, 'out', readdirSync(join(work, 'out')).find(f => /^precinct-daily-.*\.tgz$/.test(f))!)
+  }
   let modules = process.env.DSH_NODE_MODULES
   if (!modules) {
     mkdirSync(join(work, 'dsh'), { recursive: true })
@@ -48,14 +53,16 @@ export function prepareEngine(work: string): EngineKit {
   sh(process.execPath, [dsh, '--profile', 'daily', '--from-default-profile', 'sdk', '--dump-config'], { env })
   sh(process.execPath, [dsh, 'plugin', '--profile', 'daily', 'add', tgz], { env })
   const conversationLog = readFileSync(join(dovetail, 'bundles/daily-tools/protocol/types.ts'), 'utf8').includes("'replica.log.push'")
-  return { dsh, home, dovetail: sh('git', ['rev-parse', '--short', 'HEAD'], { cwd: dovetail }).trim(), version: pkg.version, conversationLog }
+  return { dsh, home, dovetail: sh('git', ['-c', 'safe.directory=*', 'rev-parse', '--short', 'HEAD'], { cwd: dovetail }).trim(), version: pkg.version, conversationLog }
 }
 
 // ---------- fake model ----------
 export interface ToolCall { name: string; input: Record<string, unknown> }
 /** What the model was asked about, as the fake reads it from the request: the newest candidate card, how many tool
- *  calls it has made for it, and the latest tool result. */
-export interface Asked { triggerId: string; text: string; calls: number; lastResult: string }
+ *  calls it has made for it, and the latest tool result. When the newest thing the engine showed it is a worker's
+ *  report (worker_report or worker_attention, relayed into the main Session), `report` is that relay and `triggerId`
+ *  names it instead (report:<ticket>:<kind>:<state>:<n>, n counting the relays, so each relay is a new thing to act on). */
+export interface Asked { triggerId: string; text: string; calls: number; lastResult: string; report?: Record<string, any> }
 
 /** A stand-in model endpoint speaking the Anthropic Messages API that dsh's DeepSeek adapter uses (SSE). For the
  *  newest candidate card in the conversation, `plan` returns the tool calls to make, one per request, then it ends
@@ -81,12 +88,21 @@ export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
       let body: any = {}
       try { body = JSON.parse(bodies.at(-1)!) } catch {}
       const asked: Asked = { triggerId: '', text: '', calls: 0, lastResult: '' }
+      let reports = 0
       for (const m of body.messages ?? []) {
         for (const b of Array.isArray(m.content) ? m.content : []) {
           if (b.type === 'text' && typeof b.text === 'string' && b.text.includes('"kind":"candidate"')) {
             try {
               const card = JSON.parse(b.text)
-              if (card.trigger_id && card.trigger_id !== asked.triggerId) { asked.triggerId = card.trigger_id; asked.text = String(card.text ?? ''); asked.calls = 0 }
+              if (card.trigger_id && card.trigger_id !== asked.triggerId) { asked.triggerId = card.trigger_id; asked.text = String(card.text ?? ''); asked.calls = 0; delete asked.report }
+            } catch {}
+          } else if (b.type === 'text' && typeof b.text === 'string' && /"kind":"worker_(report|attention)"/.test(b.text)) {
+            try {
+              const r = JSON.parse(b.text.slice(b.text.indexOf('{'), b.text.lastIndexOf('}') + 1))
+              // Each relay is its own thing to act on, even with the same state as the one before (two approvals in a
+              // row); the conversation only grows, so its place among the relays names it on every later request.
+              const cue = `report:${r.ticket?.ticket_id}:${r.kind}:${r.state}:${reports++}`
+              if (cue !== asked.triggerId) { asked.triggerId = cue; asked.text = String(r.summary ?? ''); asked.calls = 0; asked.report = r }
             } catch {}
           } else if (b.type === 'tool_use' && asked.triggerId) asked.calls++
           // A tool result is text, or blocks of it.

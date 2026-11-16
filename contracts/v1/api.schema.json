@@ -1088,6 +1088,10 @@
           "type": "string",
           "maxLength": 500
         },
+        "ticket_id": {
+          "description": "launch (1.7.0): the engine's Ticket. A device that runs the work in the cloud dispatches with it as the task's ticket_id.",
+          "$ref": "common.schema.json#/$defs/id"
+        },
         "prompt": {
           "description": "launch: the worker's first input (JSON text from the engine, includes the mandate limits).",
           "type": "string",
@@ -1133,9 +1137,13 @@
           "type": "boolean"
         },
         "workspace_id": {
-          "description": "The local workspace the worker runs in (Alcove workspace id, device-local).",
+          "description": "The local workspace the worker runs in (Alcove workspace id, device-local). With cloud_task_id: the org workspace the cloud task runs on.",
           "type": "string",
           "maxLength": 200
+        },
+        "cloud_task_id": {
+          "description": "1.7.0: the user chose to run the work in the cloud. The cloud task this device dispatched for it (POST /v1/tasks with ticket_id set to the launch's ticketId, on the org workspace workspace_id); its events reach the engine as task.update in place of a local worker's.",
+          "$ref": "common.schema.json#/$defs/id"
         },
         "reason": {
           "type": "string",

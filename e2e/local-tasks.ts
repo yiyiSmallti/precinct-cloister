@@ -4,6 +4,9 @@
 // answer wins and the other devices close the card; task.input and task.stop reach only the accepting device; the
 // worker's events come back as task.update, replayed after the engine reconnects; requests nobody answers expire;
 // with no device online the host does not offer local tasks and a launch is refused at once.
+// In the cloud (API 1.7.0): the device dispatches the work as a cloud task for the launch's ticket_id and answers with
+// its id; what the task reported before and after the answer reaches the engine as task.update, a final report ends
+// it, a stop cancels it, and a task cannot stand for another ticket or for two cards. The orchestrator is the stand-in.
 //
 // Needs DATABASE_URL only (no containers). Report: e2e/report/local-tasks.md (+ local-tasks-frames.json).
 import { createHmac } from 'node:crypto'
@@ -13,7 +16,7 @@ import { join } from 'node:path'
 import { call, conforms, openStream, reportDir, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
 
 const ANSWER_S = 3
-const env = await startCloud('local-tasks', { bothost: true, sandbox: false, fastPresence: true, bothostEnv: { CLOISTER_LOCAL_TASK_ANSWER_S: String(ANSWER_S) } })
+const env = await startCloud('local-tasks', { bothost: true, sandbox: false, fakeOrch: true, fastPresence: true, bothostEnv: { CLOISTER_LOCAL_TASK_ANSWER_S: String(ANSWER_S) } })
 const api = env.bothost!
 const streams: ReturnType<typeof openStream>[] = []
 let framesOut: Record<string, any[]> = {}
@@ -178,6 +181,51 @@ try {
   const recs = audit.json?.records ?? audit.json ?? []
   step('answers are audited (bot.local_task_accept / decline)', Array.isArray(recs) && recs.some((r: any) => r.resource === 'local_task:asg_1'), recs)
 
+  // ---------- in the cloud (1.7.0) ----------
+  const orch = env.fakeOrch!
+  const l7 = eng.request('task.launch', launchParams(7), 20000)
+  const card7 = await lt(sL, e => e.task_id === 'asg_7' && e.op === 'launch')
+  step('the launch card carries the engine\'s ticket_id (1.7.0)', card7?.local_task.ticket_id === 'tkt_7' && conforms('api#/$defs/server_event', card7), card7)
+  // The laptop dispatches for the ticket on its org workspace; the task reports before the answer links it.
+  const cloud7 = await orch.addTask('zhangsan', 'ws_org_7', 'tkt_7')
+  await orch.emit(cloud7, { type: 'progress', summary: '读了季度数据' })
+  const other = await orch.addTask('zhangsan', 'ws_org_7', 'tkt_other')
+  const wrongTicket = await answer('asg_7', L.token, { accepted: true, workspace_id: 'ws_org_7', cloud_task_id: other })
+  const wrongWs = await answer('asg_7', L.token, { accepted: true, workspace_id: 'ws_org_x', cloud_task_id: cloud7 })
+  const declineCloud = await answer('asg_7', L.token, { accepted: false, cloud_task_id: cloud7 })
+  const acc7 = await answer('asg_7', L.token, { accepted: true, workspace_id: 'ws_org_7', cloud_task_id: cloud7 })
+  const r7 = await l7
+  step('a cloud task dispatched for another ticket or on another workspace is refused (400), as is a decline that names one; the matching task is accepted and the engine gets {accepted: true}',
+    wrongTicket.status === 400 && wrongWs.status === 400 && declineCloud.status === 400 && acc7.status === 200 && r7.result?.accepted === true, [wrongTicket.json, wrongWs.json, declineCloud.json, acc7.json, r7])
+  const back7 = await until(() => eng.updates('asg_7').length >= 2 ? eng.updates('asg_7') : undefined)
+  step('what the cloud task reported before the answer reaches the engine: started, then a progress report (ids <task>:<seq>)',
+    back7?.map(u => `${u.event.kind}:${u.event.state ?? ''}`).join(',') === 'started:,report:progress' && back7[0].ticketId === 'tkt_7' && back7[0].event.id === `${cloud7}:1` && back7[1].event.text === '读了季度数据', back7)
+  await orch.emit(cloud7, { type: 'waiting', summary: '等你看一眼草稿' })
+  await orch.emit(cloud7, { type: 'approval_request', summary: 'needs approval', approval: { approval_id: 'apr_7', action: '发给财务组' } })
+  await orch.emit(cloud7, { type: 'paused', summary: 'snapshot taken' })
+  const later7 = await until(() => eng.updates('asg_7').length >= 5 ? eng.updates('asg_7').slice(2) : undefined)
+  step('later events follow as they come: waiting → a waiting report, an approval request → a blocker whose question names the card, paused → waiting',
+    later7?.map(u => u.event.state).join(',') === 'waiting,blocked,waiting' && /发给财务组/.test(later7[1].event.question ?? '') && /任务卡片/.test(later7[1].event.question) && /已暂停/.test(later7[2].event.text), later7)
+  const devUpd = await update('asg_7', L.token, { id: 'ev_7_x', kind: 'report', text: 'x', final: false })
+  const in7 = await eng.request('task.input', { taskId: 'asg_7', inputId: 'i7', text: '批准' })
+  step('the device does not report for a task that runs in the cloud (403); free-text input is not delivered to it', devUpd.status === 403 && in7.result?.delivered === false, [devUpd.json, in7])
+  await orch.finish(cloud7)
+  const fin7 = await until(() => eng.updates('asg_7').find(u => u.event.final))
+  const in7b = await eng.request('task.input', { taskId: 'asg_7', inputId: 'i7b', text: '还在吗' })
+  step('finished → a final ready report; the local task has ended', fin7?.event.state === 'ready' && in7b.result?.delivered === false, fin7)
+  // A new Assignment of the same ticket: the old task cannot stand for it; a new one can, and a stop cancels it.
+  const l8 = eng.request('task.launch', { ...launchParams(8), ticketId: 'tkt_7' }, 20000)
+  await lt(sL, e => e.task_id === 'asg_8' && e.op === 'launch')
+  const reuse = await answer('asg_8', L.token, { accepted: true, workspace_id: 'ws_org_7', cloud_task_id: cloud7 })
+  const cloud8 = await orch.addTask('zhangsan', 'ws_org_7', 'tkt_7')
+  const acc8 = await answer('asg_8', L.token, { accepted: true, workspace_id: 'ws_org_7', cloud_task_id: cloud8 })
+  await l8
+  const stop8 = await eng.request('task.stop', { taskId: 'asg_8', reason: '不需要了' })
+  const gone8 = await until(() => orch.cancelled.includes(cloud8))
+  await sleep(300)
+  step('a cloud task already standing for a card cannot stand for another (409); task.stop of a card in the cloud cancels its task and sends no stop to the device',
+    reuse.status === 409 && acc8.status === 200 && stop8.result?.ok === true && !!gone8 && !sL.frames.some(f => f.type === 'local_task' && f.local_task.task_id === 'asg_8' && f.local_task.op === 'stop'), [reuse.json, orch.cancelled])
+
   // ---------- no device online ----------
   eng.close()
   framesOut = { laptop: [...sL.frames], desktop: [...sD.frames] }
@@ -197,7 +245,7 @@ try {
 }
 
 writeFileSync(join(reportDir, 'local-tasks-frames.json'), JSON.stringify(framesOut, null, 2))
-const failed = writeReport('local-tasks.md', '本机任务（API 1.3.0）：确认卡、先到先得、追问与停止、进展回放、过期、离线',
+const failed = writeReport('local-tasks.md', '本机任务（API 1.3.0、1.7.0）：确认卡、先到先得、追问与停止、进展回放、过期、离线、改派云端',
   '工件：`local-tasks-frames.json`（两台设备事件流上收到的帧）。引擎是本场景里的替身，直连 bothost 的 daily 宿主端口。')
 if (failed) for (const r of env.procs) console.error(`\n${r.name} log:\n${r.log.slice(-4000)}`)
 console.log(`\n${failed ? 'LOCAL TASKS FAILED' : 'LOCAL TASKS passed'} — report: e2e/report/local-tasks.md (${steps.length} steps)`)

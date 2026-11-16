@@ -80,6 +80,7 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 - `task.input`、`task.stop`：只推给接下任务的设备（`op: input` / `stop`）；还没人回答时 stop 推给所有设备关卡片，等着的 launch 回 `{accepted: false}`。
 - worker 事件：接下任务的设备逐条 `POST .../updates`，存 `bot_local_task_updates`（按 `event.id` 幂等），由持有引擎的副本转成 `task.update`，引擎应答后才算送达；引擎不在时拉起 runner 并在握手后重放。`failed`、`ended` 或最终报告让任务进入 `ended`。
 - 回答记审计 `bot.local_task_accept` / `bot.local_task_decline`。
+- 改派云端（API 1.7.0）：launch 事件带 `ticket_id`。设备可以不在本机跑，而是把这件事作为云端任务派到自己持有的组织工作区（`POST /v1/tasks`，`ticket_id` 取卡上的），再回答 `{accepted: true, workspace_id, cloud_task_id}`。宿主核对任务是本人的、在这个工作区上、为这个 Ticket 派的，且没有替别的卡顶过，然后记在 `bot_local_tasks.cloud_task_id`（迁移 309）。从此云端任务代替本机 worker：它的事件由任务事件推送器（`src/push.ts`）在推给设备的同一个事务里转成 `task.update`（`src/cloudtask.ts`，事件 id 为 `<任务>:<seq>`），回答时先补上关联之前已有的事件；两边都先锁这个任务的推送游标，事件不会落在两者之间。映射：`started` → started；`progress`、`resumed` → progress 报告（引擎不转告人）；`waiting`、`paused` → waiting 报告；`blocked`、`approval_request`、`question` → blocked 报告，后两者带 `question`，提示到客户端的任务卡片上处理；`finished` → 最终 ready 报告；`dropped` → 最终 dropped 报告；`failed` → failed。引擎由此经主会话把进展告诉人（企微或客户端），符合"云端任务的进展、审批与提问经 Router 转达"。设备不能再为它报事件（403）；引擎的 `task.input` 不送达（审批与回答在任务卡片上做）；`task.stop` 直接取消云端任务，租约随之回到设备。
 
 ## 日程
 
@@ -109,4 +110,4 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 ## 测试
 
-`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。
+`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务与改派云端：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口，编排器是替身），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。

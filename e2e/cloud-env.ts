@@ -123,7 +123,8 @@ export interface CloudEnv {
 /** sandbox: false runs without containerd, Go and root (no orchestrator); fast presence makes device online/offline quick to observe. */
 export async function startCloud(name: string, opts: {
   bothost?: boolean; sandbox?: boolean; fastPresence?: boolean; bothostEnv?: Record<string, string>; members?: FakeMember[]
-  /** Without sandbox: serve the orchestrator's internal API from a stand-in (fake-orch.ts). */
+  /** Without sandbox: serve the orchestrator's internal API from a stand-in (fake-orch.ts). With sandbox: the stand-in
+   *  takes only the daily runners (the scenario runs its own daily engine) and forwards the rest to the real one. */
   fakeOrch?: boolean
   /** Start the watchdog (needs bothost and an orchestrator, real or stand-in), with these extra variables. */
   watchdog?: Record<string, string>
@@ -147,7 +148,7 @@ export async function startCloud(name: string, opts: {
   const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
   const orgKey = generateKeyPairSync('ed25519')
   const bizKey = generateKeyPairSync('ed25519')
-  const port = await freePorts(5)
+  const port = await freePorts(6)
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
   const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
@@ -228,8 +229,10 @@ export async function startCloud(name: string, opts: {
       const orchDir = join(here, '../services/orchestrator')
       const bin = join(work, 'orchestrator')
       execFileSync('go', ['build', '-o', bin, './cmd/orchestrator'], { cwd: orchDir, stdio: 'inherit' })
+      // Behind the stand-in when it takes the daily runners: the services talk to orch, the stand-in's port.
+      const real = opts.fakeOrch ? `http://127.0.0.1:${port + 5}` : orch
       const orc = start('orchestrator', bin, [], {
-        ...common, PORT: String(port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
+        ...common, PORT: String(opts.fakeOrch ? port + 5 : port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
         CLOISTER_API_URL: upstreamUrl, GATEHOUSE_URL: upstreamUrl,
         CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
         CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
@@ -237,7 +240,8 @@ export async function startCloud(name: string, opts: {
         ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations'),
         SANDBOX_DAILY_CMD: '/usr/local/bin/node /opt/cloister/daily-engine.js', CLOISTER_BOT_DIR: botDir, CLOISTER_DAILY_RUN_DIR: join(work, 'run'), BOTHOST_DAILY_ADDR: dailyHost
       }, orchDir)
-      await ready(orch, orc, '/internal/v1/health')
+      await ready(real, orc, '/internal/v1/health')
+      if (opts.fakeOrch) fakeOrch = await startFakeOrch(dbUrl.toString(), port + 2, serviceToken, real)
     }
     if (!sandbox && opts.fakeOrch) fakeOrch = await startFakeOrch(dbUrl.toString(), port + 2, serviceToken)
     if (opts.bothost) {

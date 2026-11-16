@@ -476,6 +476,10 @@ export interface LocalTaskEvent {
   op: 'launch' | 'settled' | 'input' | 'stop'
   title?: string
   /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  ticket_id?: string
+  /**
    * launch: the worker's first input (JSON text from the engine, includes the mandate limits).
    */
   prompt?: string
@@ -1184,9 +1188,13 @@ export interface BotGatewayTokenGrant {
 export interface LocalTaskAnswer {
   accepted: boolean
   /**
-   * The local workspace the worker runs in (Alcove workspace id, device-local).
+   * The local workspace the worker runs in (Alcove workspace id, device-local). With cloud_task_id: the org workspace the cloud task runs on.
    */
   workspace_id?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  cloud_task_id?: string
   reason?: string
 }
 /**
