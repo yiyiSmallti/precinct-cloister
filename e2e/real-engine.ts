@@ -62,9 +62,7 @@ export interface ToolCall { name: string; input: Record<string, unknown> }
  *  calls it has made for it, and the latest tool result. When the newest thing the engine showed it is a worker's
  *  report (worker_report or worker_attention, relayed into the main Session), `report` is that relay and `triggerId`
  *  names it instead (report:<ticket>:<kind>:<state>:<n>, n counting the relays, so each relay is a new thing to act on). */
-export interface Asked { triggerId: string; text: string; calls: number; lastResult: string; report?: Record<string, any>
-  /** The thread of every message the conversation showed as a candidate card, by trigger id. */
-  threads: Record<string, string> }
+export interface Asked { triggerId: string; text: string; calls: number; lastResult: string; report?: Record<string, any> }
 
 /** A stand-in model endpoint speaking the Anthropic Messages API that dsh's DeepSeek adapter uses (SSE). For the
  *  newest candidate card in the conversation, `plan` returns the tool calls to make, one per request, then it ends
@@ -89,14 +87,13 @@ export async function startFakeModel(plan: (a: Asked) => ToolCall[]) {
       bodies.push(Buffer.concat(chunks).toString())
       let body: any = {}
       try { body = JSON.parse(bodies.at(-1)!) } catch {}
-      const asked: Asked = { triggerId: '', text: '', calls: 0, lastResult: '', threads: {} }
+      const asked: Asked = { triggerId: '', text: '', calls: 0, lastResult: '' }
       let reports = 0
       for (const m of body.messages ?? []) {
         for (const b of Array.isArray(m.content) ? m.content : []) {
           if (b.type === 'text' && typeof b.text === 'string' && b.text.includes('"kind":"candidate"')) {
             try {
               const card = JSON.parse(b.text)
-              if (card.trigger_id && typeof card.thread === 'string') asked.threads[card.trigger_id] = card.thread
               if (card.trigger_id && card.trigger_id !== asked.triggerId) { asked.triggerId = card.trigger_id; asked.text = String(card.text ?? ''); asked.calls = 0; delete asked.report }
             } catch {}
           } else if (b.type === 'text' && typeof b.text === 'string' && /"kind":"worker_(report|attention)"/.test(b.text)) {
