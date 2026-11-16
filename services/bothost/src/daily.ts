@@ -719,20 +719,31 @@ export class DailyHost {
   private async taskStop(user: string, p: any) {
     if (typeof p.taskId !== 'string') throw new RpcError(E.params, 'taskId is required')
     const reason = typeof p.reason === 'string' ? p.reason : ''
+    const end = (q: Queryable) => q.query("UPDATE bot_local_tasks SET state = 'ended', reason = $3 WHERE org_user_id = $1 AND task_id = $2 AND state IN ('requested', 'accepted')",
+      [user, p.taskId, reason || 'stopped'])
     const cloud = await tx(this.d.db, async q => {
       await this.d.bot.lockUser(q, user)
       const row = (await q.query('SELECT state, device_id, cloud_task_id FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2', [user, p.taskId])).rows[0]
       if (!row || (row.state !== 'requested' && row.state !== 'accepted')) return undefined
-      await q.query("UPDATE bot_local_tasks SET state = 'ended', reason = $3 WHERE org_user_id = $1 AND task_id = $2", [user, p.taskId, reason || 'stopped'])
+      // In the cloud the task stays open until the orchestrator has cancelled it, so a failed cancel can be retried.
       if (row.cloud_task_id) return row.cloud_task_id as string
+      await end(q)
       const ev = { type: 'local_task', local_task: { task_id: p.taskId, op: 'stop', reason } }
       // Not answered yet: every device drops the card. Running: the device stops the worker.
       if (row.state === 'requested') await this.d.bot.toUser(q, user, ev)
       else await this.d.bot.toDevice(q, user, row.device_id, ev)
       return undefined
     })
-    // In the cloud: cancelling gives the workspace lease back to the device, as the card's own cancel does.
-    if (cloud) await this.d.orch('POST', `/internal/v1/tasks/${encodeURIComponent(cloud)}/cancel`)
+    if (cloud) {
+      // Cancelling gives the workspace lease back to the device, as the card's own cancel does. A 409 is a task that
+      // already ended (it is neither running nor paused): nothing is left to stop.
+      try {
+        await this.d.orch('POST', `/internal/v1/tasks/${encodeURIComponent(cloud)}/cancel`)
+      } catch (e) {
+        if ((e as any)?.status !== 409) throw new RpcError(E.retry, `could not cancel cloud task ${cloud}: ${(e as Error).message}`)
+      }
+      await tx(this.d.db, async q => { await this.d.bot.lockUser(q, user); await end(q) })
+    }
     return { ok: true }
   }
 
