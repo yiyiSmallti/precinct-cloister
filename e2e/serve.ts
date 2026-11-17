@@ -85,13 +85,31 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
     process.exit(2)
   }
   if (asked) { rmSync(work, { recursive: true, force: true }); process.exit(0) }
+  /** The threads a finished ticket followed, read once its result went out, by report cue. */
+  const following = new Map<string, string[]>()
   const model = await startFakeModel(a => {
     const reply = (text: string): ToolCall => ({ name: 'orchestrator_reply', input: { trigger_id: a.triggerId, purpose: 'answer', text } })
     const done: ToolCall = { name: 'orchestrator_route', input: { decisions: [{ kind: 'ignore', trigger_id: a.triggerId, reason: '已答复' }] } }
     if (a.report) {
       // A worker's report relayed to the bot: a result and a question for the member go out, progress does not.
       const r = a.report, ticket = r.ticket?.ticket_id
-      if (r.kind === 'worker_report' && r.state === 'ready') return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'result', text: `任务「${r.ticket?.title}」做完了：${r.summary}` } }]
+      // Told the result, the bot is done with the work. The ticket follows the threads of the message it came from, the
+      // member's own conversations (a WeCom message is on the member's main thread and their WeCom one), where it would
+      // take every later message as its own (a person's message resumes an ended ticket that follows the thread, and only
+      // its worker may answer it). So the bot reads which threads the ticket follows and lets go of each before it tells
+      // the member: once the result is in WeCom, the member's next message is nobody's (it may come at once, and a new
+      // candidate ends this plan).
+      if (r.kind === 'worker_report' && r.state === 'ready') {
+        if (a.calls === 1 && !following.has(a.triggerId)) {
+          let threads: string[] = []
+          try { threads = (JSON.parse(a.lastResult).threads ?? []).map((t: { thread: string }) => t.thread) } catch {}
+          following.set(a.triggerId, threads)
+        }
+        const left = following.get(a.triggerId)
+        return [{ name: 'orchestrator_read', input: { resource: `ticket/${ticket}` } },
+          ...(left ?? []).map(thread => ({ name: 'orchestrator_thread_unsubscribe', input: { thread } })),
+          ...(left ? [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'result', text: `任务「${r.ticket?.title}」做完了：${r.summary}` } }] : [])]
+      }
       if (r.kind === 'worker_attention' && r.ticket?.attention?.question)
         return [{ name: 'orchestrator_reply', input: { ticket_id: ticket, purpose: 'attention', human_action: r.ticket.attention.question, text: r.ticket.attention.question } }]
       return []
