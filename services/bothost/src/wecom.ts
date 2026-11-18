@@ -397,10 +397,13 @@ export class WecomChannel {
           if (e instanceof WecomApiError && e.errcode === CARD_ALREADY_SENT) { res = {} }
           // Cards are not available to every app and client; anything but a transport or rate problem degrades to text.
           else if (!(e instanceof WecomApiError) || e.errcode === -1 || e.errcode === 45009 || PERMANENT.has(e.errcode)) throw e
-          else mode = 'text'
-          // Before the numbered text goes out, its prompt must already say `text`: a number answered while that send
-          // is still in flight is only understood when the prompt is the open numbered one.
-          if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
+          else {
+            mode = 'text'
+            // Before the numbered text goes out, its prompt must already say `text`: a number answered while that send
+            // is still in flight is only understood when the prompt is the open numbered one. A card already in the
+            // chat never passes through here, so it is never offered as a numbered question.
+            if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
+          }
         }
       }
       if (mode === 'text') res = await this.transport.sendText(row.touser, renderText(m, opts, opts.length > 0))
