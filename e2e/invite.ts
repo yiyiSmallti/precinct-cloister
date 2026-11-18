@@ -115,6 +115,19 @@ try {
   await sleep(200)
   const later = await join({ invite_code: z2.json.code, device: device('张三的第二台') })
   step('限制放开后，同一个码照常能用', later.status === 200 && later.json.org_user_id === 'zhangsan', [later.status, later.json])
+
+  // ---------- listing: filter first, then the limit; pages ----------
+  const old = await invite('sunqi', '孙七')
+  for (const u of ['zhou1', 'zhou2', 'zhou3']) { const x = await invite(u, u); await admin('DELETE', `/v1/admin/invites/${x.json.invite_id}`) }
+  const openPage = (await admin('GET', '/v1/admin/invites?state=open&limit=2')).json as any[]
+  const p1 = (await admin('GET', '/v1/admin/invites?state=all&limit=2')).json as any[]
+  const p2 = (await admin('GET', `/v1/admin/invites?state=all&limit=2&before=${p1[1]?.invite_id}`)).json as any[]
+  const everything = (await admin('GET', '/v1/admin/invites?state=all')).json as any[]
+  const bogus = await admin('GET', '/v1/admin/invites?state=bogus')
+  step('列表先筛再取条数：最新的几张都撤销了，state=open&limit=2 仍列出更早的孙七；按 before 翻页不重不漏；state 写错 400',
+    openPage.length === 1 && openPage[0].invite_id === old.json.invite_id &&
+    p1.length === 2 && p2.length === 2 && [...p1, ...p2].map(i => i.invite_id).join() === everything.slice(0, 4).map(i => i.invite_id).join() &&
+    bogus.status === 400, { open: openPage.map(i => i.org_user_id), p1: p1.map(i => i.org_user_id), p2: p2.map(i => i.org_user_id), bogus: bogus.status })
 } catch (err) {
   step('scenario ran to completion', false, String((err as Error).stack ?? err))
 } finally {

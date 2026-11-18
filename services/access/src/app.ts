@@ -36,6 +36,13 @@ const inviteView = (r: any) => ({
   ...(r.used_at ? { used_at: new Date(r.used_at).toISOString(), used_by_device: r.used_by_device } : {}),
   ...(r.revoked_at ? { revoked_at: new Date(r.revoked_at).toISOString() } : {})
 })
+/** The states of inviteView as SQL, so a listing filters before its limit (the newest rows may all be used). */
+const INVITE_STATE_SQL: Record<string, string> = {
+  open: 'used_at IS NULL AND revoked_at IS NULL AND expires_at > now()',
+  used: 'used_at IS NOT NULL',
+  revoked: 'used_at IS NULL AND revoked_at IS NOT NULL',
+  expired: 'used_at IS NULL AND revoked_at IS NULL AND expires_at <= now()'
+}
 /** Thrown inside the join transaction so that a refused join leaves nothing behind (an invite stays unused). */
 class DeviceLimit extends Error { max: number; constructor(max: number) { super('device limit'); this.max = max } }
 const NO_WECOM = 'WeCom sign-in is not set up for this organization; join with an invite code from your administrator'
@@ -541,9 +548,18 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.get('/v1/admin/invites', async req => {
     adminAuth(req)
     const q = req.query as Record<string, string>
-    const rows = (await db.query(`SELECT * FROM org_invites WHERE ($1 = '' OR org_user_id = $1) ORDER BY created_at DESC LIMIT 500`, [q.org_user_id ?? ''])).rows
-    const all = rows.map(inviteView)
-    return q.state && q.state !== 'all' ? all.filter(i => i.state === q.state) : all
+    const where: string[] = []; const args: unknown[] = []
+    if (q.state && q.state !== 'all') {
+      const cond = INVITE_STATE_SQL[q.state]
+      if (!cond) throw new HttpError(400, 'invalid_request', 'state is one of open, used, revoked, expired, all')
+      where.push(cond)
+    }
+    if (q.org_user_id) { args.push(q.org_user_id); where.push(`org_user_id = $${args.length}`) }
+    // The next page: the invites listed after this one.
+    if (q.before) { args.push(q.before); where.push(`(created_at, invite_id) < (SELECT created_at, invite_id FROM org_invites WHERE invite_id = $${args.length})`) }
+    args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
+    const r = await db.query(`SELECT * FROM org_invites ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, invite_id DESC LIMIT $${args.length}`, args)
+    return r.rows.map(inviteView)
   })
   app.delete('/v1/admin/invites/:id', async (req, reply) => {
     const actor = adminAuth(req)

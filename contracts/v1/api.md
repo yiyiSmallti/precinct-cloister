@@ -141,7 +141,7 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 | GET | `/v1/admin/users/{org_user_id}/export/workspace` | admin | — | bot 工作区的 gzip tar，权限同上；导出里没有则 404 |
 | DELETE | `/v1/admin/users/{org_user_id}/export` | admin | — | 204；不再需要时删除导出，审计 `memory.destroy` |
 | POST | `/v1/admin/invites` | admin | `api#/$defs/invite_request` | 201 `api#/$defs/invite`，带 `code`（1.8.0）：给一位成员发单次有效的邀请码，`org_user_id` 写他在企微通讯录里的帐号（企微通道靠它认人），默认 7 天有效（`expires_in_s` 60 秒到 30 天）。码只在这次应答里出现，库里只存哈希；丢了就撤销重发。审计 `invite.create` |
-| GET | `/v1/admin/invites?state=open\|used\|revoked\|expired\|all&org_user_id=` | admin | — | `api#/$defs/invite` 数组（不含码），按创建时间倒序 |
+| GET | `/v1/admin/invites?state=open\|used\|revoked\|expired\|all&org_user_id=&limit=&before=` | admin | — | `api#/$defs/invite` 数组（不含码），按创建时间倒序；先按条件筛再取 `limit` 条（默认 200，最多 1000），下一页把这页最后一张的 `invite_id` 作 `before` 传回。`state` 写错是 400 |
 | DELETE | `/v1/admin/invites/{invite_id}` | admin | — | 204；撤销没用过的邀请码（已撤销的再撤也是 204），审计 `invite.revoke`。已用过 409 `conflict`（要撤销的是它登记的设备），查无此码 404 |
 | GET | `/v1/admin/policy/layers` | admin | — | `policy#/$defs/layer` 数组 |
 | PUT | `/v1/admin/policy/layers/{level}/{target}` | admin | `{ "rules": policy#/$defs/rules }` | `{ "policy_version": n }`；推 `policy.updated`。三级合并上线前只接受 `edition` |
