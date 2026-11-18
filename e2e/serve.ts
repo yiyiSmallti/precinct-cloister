@@ -24,6 +24,9 @@
 // stops (<service>.log, engine-<n>.log), for telling what the cloud did in a run that failed.
 // The fake WeCom is at CLOISTER_E2E_WECOM: a driver says something as the member and reads what was sent there
 // (fake-wecom.ts, /_fake/say, /_fake/click and /_fake/sent).
+// CLOISTER_E2E_REAL_BOT=<file with WECOM_BOT_ID and WECOM_BOT_SECRET> puts a real smart bot in its place for trying the
+// chain by hand in real WeCom, with CLOISTER_E2E_MEMBER the userid of whoever talks to it (enrolled as usual, e.g. with
+// an invite code) and usually CLOISTER_E2E_ENGINE=1, so the member's cloud bot answers.
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
@@ -36,7 +39,9 @@ import { launchEngine, prepareEngine, startFakeModel, type EngineKit, type Runni
 
 const file = process.argv[2]
 if (!file) { console.error('usage: node serve.ts <env-file>'); process.exit(2) }
-const USER = 'zhangsan'
+// CLOISTER_E2E_MEMBER is the member's WeCom userid, for a real smart bot (CLOISTER_E2E_REAL_BOT, cloud-env.ts): the
+// one who talks to it in WeCom. The driver enrolls them as usual.
+const USER = process.env.CLOISTER_E2E_MEMBER || 'zhangsan'
 // A driver that gives up (its own timeout, an interrupt) may stop this while the services are still coming up. By
 // then startCloud has created the database and started some of them, so the signal is only noted until it returns;
 // then everything it started is stopped as usual. Without a handler Node would exit at once and leave them behind.
