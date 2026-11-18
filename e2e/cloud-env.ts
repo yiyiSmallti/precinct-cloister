@@ -205,10 +205,21 @@ export async function startCloud(name: string, opts: {
 
   const procs: CloudEnv['procs'] = []
   let fakeOrch: CloudEnv['fakeOrch']
+  // A real bot's id and secret are masked as the logs come in, so no path that shows or keeps a log (a failed start,
+  // CLOISTER_E2E_LOG_DIR) has them. The last few characters stay open to the next chunk: a value split across two
+  // chunks is masked once it is whole.
+  const hidden = realBot ? [realBot.WECOM_BOT_ID, realBot.WECOM_BOT_SECRET] : []
+  const mask = (t: string) => hidden.reduce((x, v) => x.split(v).join('<redacted>'), t)
+  const carry = Math.max(0, ...hidden.map(v => v.length - 1))
   const start = (pname: string, cmd: string, args: string[], env: Record<string, string | undefined>, cwd?: string) => {
     const p = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
     const rec = { name: pname, p, exited: new Promise(r => p.once('exit', r)), log: '' }
-    p.stdout!.on('data', d => { rec.log += d }); p.stderr!.on('data', d => { rec.log += d })
+    const add = (d: Buffer) => {
+      if (!hidden.length) { rec.log += d; return }
+      const done = rec.log.slice(0, Math.max(0, rec.log.length - carry))
+      rec.log = done + mask(rec.log.slice(done.length) + d)
+    }
+    p.stdout!.on('data', add); p.stderr!.on('data', add)
     procs.push(rec)
     return rec
   }
@@ -288,7 +299,7 @@ export async function startCloud(name: string, opts: {
         // Real WeCom: only the bot host's log tells whether the subscription was taken.
         const t0 = Date.now()
         while (!/wecom bot: subscribed|subscribe refused/.test(bh.log) && Date.now() - t0 < 20000) await sleep(100)
-        if (!bh.log.includes('wecom bot: subscribed')) throw new Error(`the bot host did not subscribe to the real smart bot: ${bh.log.split(realBot.WECOM_BOT_ID).join('<bot>').slice(-1500)}`)
+        if (!bh.log.includes('wecom bot: subscribed')) throw new Error(`the bot host did not subscribe to the real smart bot: ${bh.log.slice(-1500)}`)
       } else if (wecomTransport === 'aibot') {
         // The bot host is up before its long connection is: wait until it has subscribed.
         const t0 = Date.now()
