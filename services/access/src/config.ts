@@ -14,7 +14,8 @@ export interface Config {
   kek: Buffer
   /** Bearer token for /v1/admin/* until console login lands. */
   adminToken: string
-  wecom: {
+  /** The self-built app for WeCom sign-in; unset when the organization has none (members join with invite codes). */
+  wecom?: {
     corpId: string
     agentId: string
     secret: string
@@ -52,14 +53,15 @@ export function loadConfig(env = process.env): Config {
     signingKeyPem: keyPem,
     kek,
     adminToken: need('CLOISTER_ADMIN_TOKEN'),
-    wecom: {
+    // WeCom sign-in needs a self-built app whose callback domain WeCom trusts; without one, invite codes only.
+    wecom: env.WECOM_CORP_ID ? {
       corpId: need('WECOM_CORP_ID'),
       agentId: need('WECOM_AGENT_ID'),
       secret: need('WECOM_SECRET'),
       apiBase: env.WECOM_API_BASE ?? 'https://qyapi.weixin.qq.com',
       openBase: env.WECOM_OPEN_BASE ?? 'https://open.weixin.qq.com',
       loginBase: env.WECOM_LOGIN_BASE ?? 'https://login.work.weixin.qq.com'
-    },
+    } : undefined,
     // Alcove listens on loopback or registers a custom scheme; nothing else may receive a WeCom code.
     clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
     editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE,

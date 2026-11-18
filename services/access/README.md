@@ -1,6 +1,6 @@
 # services/access
 
-Cloister 接入层（PRD 3.1，验收 C1）：企微登录与加入组织、设备注册与审批、org_token 签发/刷新/撤销、工作区密钥下发、策略下发与推送、设备事件流，以及控制台最小管理端点。接口见 [`contracts/v1/api.md`](../../contracts/v1/api.md) 的"接入"和"控制台"两节，请求与响应都按 contracts v1 校验。
+Cloister 接入层（PRD 3.1，验收 C1）：企微登录或邀请码加入组织、设备注册与审批、org_token 签发/刷新/撤销、工作区密钥下发、策略下发与推送、设备事件流，以及控制台最小管理端点。接口见 [`contracts/v1/api.md`](../../contracts/v1/api.md) 的"接入"和"控制台"两节，请求与响应都按 contracts v1 校验。
 
 ## 运行
 
@@ -8,6 +8,7 @@ Cloister 接入层（PRD 3.1，验收 C1）：企微登录与加入组织、设�
 npm install                      # 仓库根目录，Node ≥ 22.18
 DATABASE_URL=postgres://... CLOISTER_KEK=... CLOISTER_SIGNING_KEY="$(cat key.pem)" \
 CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... npm run access
+# 没有企微自建应用（只用智能机器人）时不设 WECOM_*，成员用邀请码加入
 ```
 
 单机部署见 [`deploy/compose`](../../deploy/compose/docker-compose.yml)。启动时自动执行 `migrations/`，并在没有 edition 策略时写入默认策略（`CLOISTER_EDITION_POLICY_FILE`，缺省用 contracts 里的示例策略）。
@@ -20,7 +21,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_SIGNING_KEY` / `CLOISTER_SIGNING_KEY_FILE` | Ed25519 私钥（PKCS#8 PEM），签 org_token |
 | `CLOISTER_KEK` | 32 字节 base64，工作区密钥落库前用它 AES-256-GCM 加密 |
 | `CLOISTER_ADMIN_TOKEN` | 控制台登录上线前的管理员令牌 |
-| `WECOM_CORP_ID` / `WECOM_AGENT_ID` / `WECOM_SECRET` | 企微自建应用 |
+| `WECOM_CORP_ID` / `WECOM_AGENT_ID` / `WECOM_SECRET` | 企微自建应用，扫码加入用；不设则没有扫码加入，成员用邀请码加入 |
 | `WECOM_API_BASE` / `WECOM_OPEN_BASE` / `WECOM_LOGIN_BASE` | 企微接口地址，e2e 指向假企微 |
 | `CLOISTER_GATEWAY_SECRET` | gatehouse-cloister 调 `/v1/gateway/*` 时带的服务密钥；不设则这两个接口返回 503 |
 | `CLOISTER_GATEWAY_URL` | 下发给设备的 Gatehouse 地址（`gateway_token` 响应的 `gateway_url`） |
@@ -29,6 +30,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 ## 设计要点
 
 - 企微流程：客户端打开 `/v1/access/wecom/authorize`，跳转企微扫码（或企微内网页授权），企微回跳本服务的 callback，本服务再把 code 转给客户端的本机回环地址，客户端用 code 调 `/v1/access/join`。code 单次有效；非组织成员（只有 openid）不能加入。
+- 邀请码（没有企微扫码登录的组织，例如只接了智能机器人、拿不到可信域名）：管理员 `POST /v1/admin/invites` 给一位成员发码，写明他在企微通讯录里的 userid、名字和部门；成员在客户端填码，`/v1/access/join` 带 `invite_code`。持码的人就以这个身份加入，所以码要私下给本人，设备审批照常。码是 20 位 Crockford base32（100 位随机），只存 SHA-256，只在创建的应答里出现；加入时在登记设备的同一个事务里用掉，所以只能用一次、两台设备同时用也只成一台，加入被拒时不算用过。默认 7 天过期，可撤销。userid 写错时这个人在企微里发的消息对不上他，服务端没有企微接口可以核对。
 - 设备审批由策略 `devices.require_admin_approval` 决定；`devices.max_devices_per_user` 限制每人设备数。待审批期间 refresh 返回 403 `device_pending`。
 - org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
 - refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。

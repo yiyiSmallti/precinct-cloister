@@ -11,9 +11,9 @@ export class WecomError extends Error {
 }
 
 export class Wecom {
-  private cfg: Config['wecom']
+  private cfg: NonNullable<Config['wecom']>
   private token?: { value: string; exp: number }
-  constructor(cfg: Config['wecom']) { this.cfg = cfg }
+  constructor(cfg: NonNullable<Config['wecom']>) { this.cfg = cfg }
 
   /** In-WeCom web OAuth (mode web) or external-browser QR login (mode qr). */
   authorizeUrl(mode: 'web' | 'qr', redirectUri: string, state: string): string {

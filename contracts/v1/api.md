@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.7.0 · 2026-11-16（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.8.0 · 2026-11-18（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`；1.8.0 增加邀请码：没有企微扫码登录的组织由管理员发单次有效的邀请码，`join_request` 可以带 `invite_code` 代替 `code`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -14,9 +14,9 @@
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页（`qr` 为外部浏览器扫码，默认；`web` 为企微内网页授权）。`redirect_uri` 只能是本机回环地址或 `alcove://` |
+| GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页（`qr` 为外部浏览器扫码，默认；`web` 为企微内网页授权）。`redirect_uri` 只能是本机回环地址或 `alcove://`。组织没配企微自建应用时 404（改用邀请码，1.8.0） |
 | GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
-| POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant` |
+| POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant`。凭据二选一：企微回跳给的 `code`，或管理员发的 `invite_code`（1.8.0，单次有效，大小写、空格、连字符不计）。邀请码不对、已用、已撤销或已过期一律 401 `unauthorized`，提示相同；加入被拒（设备数上限 403、上一次退出还没清完 409）时邀请码不算用过。设备审批照常按策略 |
 | POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
 | POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁 |
 | POST | `/v1/access/export` | none | `api#/$defs/refresh_request` | 已退出的成员取回自己的导出：`{ org_user_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）。凭据是**随这次退出被撤销的设备**手里最后一个（未用过的）refresh_token；别的设备、还在组织里的成员、没有导出，一律 404；令牌不认识或已用过 401 |
@@ -140,6 +140,9 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 | GET | `/v1/admin/users/{org_user_id}/export/records` | admin | — | 导出的内容（同成员取回的 `export`）。只有策略 `memory.admin_access` 为 `read` 时可读，否则 403 `forbidden`；读取与被拒都记审计 `memory.read` |
 | GET | `/v1/admin/users/{org_user_id}/export/workspace` | admin | — | bot 工作区的 gzip tar，权限同上；导出里没有则 404 |
 | DELETE | `/v1/admin/users/{org_user_id}/export` | admin | — | 204；不再需要时删除导出，审计 `memory.destroy` |
+| POST | `/v1/admin/invites` | admin | `api#/$defs/invite_request` | 201 `api#/$defs/invite`，带 `code`（1.8.0）：给一位成员发单次有效的邀请码，`org_user_id` 写他在企微通讯录里的帐号（企微通道靠它认人），默认 7 天有效（`expires_in_s` 60 秒到 30 天）。码只在这次应答里出现，库里只存哈希；丢了就撤销重发。审计 `invite.create` |
+| GET | `/v1/admin/invites?state=open\|used\|revoked\|expired\|all&org_user_id=` | admin | — | `api#/$defs/invite` 数组（不含码），按创建时间倒序 |
+| DELETE | `/v1/admin/invites/{invite_id}` | admin | — | 204；撤销没用过的邀请码（已撤销的再撤也是 204），审计 `invite.revoke`。已用过 409 `conflict`（要撤销的是它登记的设备），查无此码 404 |
 | GET | `/v1/admin/policy/layers` | admin | — | `policy#/$defs/layer` 数组 |
 | PUT | `/v1/admin/policy/layers/{level}/{target}` | admin | `{ "rules": policy#/$defs/rules }` | `{ "policy_version": n }`；推 `policy.updated`。三级合并上线前只接受 `edition` |
 
