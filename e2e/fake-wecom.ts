@@ -14,12 +14,61 @@
 // "response_code"?} clicks a card button (from a sent card: card.task_id, button_list[].key, response_code);
 // GET /_fake/sent[?touser=] lists what the app sent.
 // A userid not in the directory logs in as a non-member (openid only), like an outsider scanning.
-import { createCipheriv, createHash, randomBytes } from 'node:crypto'
+//
+// With transport 'aibot' it plays a smart bot (智能机器人) on its long connection instead of the app callback: the same
+// server takes a WebSocket (wss://openws.work.weixin.qq.com in production), checks aibot_subscribe against botId and
+// botSecret, answers ping, records aibot_send_msg (markdown is recorded as msgtype text, its content as text) and
+// aibot_respond_update_msg (only as the answer to a click, within 5 s). say() and click() then arrive as
+// aibot_msg_callback and aibot_event_callback frames. failSends(n) drops the connection on the next n sends without
+// answering them, the way a connection dies under a send.
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 
 export interface FakeMember { userid: string; name: string; department: number[] }
-export interface FakeWecomOptions { port?: number; host?: string; corpId?: string; secret?: string; members?: FakeMember[] }
+export interface FakeWecomOptions { port?: number; host?: string; corpId?: string; secret?: string; members?: FakeMember[]; transport?: 'app' | 'aibot' }
+
+/** The server side of RFC 6455, as much as the fake needs: text frames (client frames are masked), ping, close. */
+function acceptWebSocket(key: string, socket: Duplex, onText: (text: string) => void, onClose: () => void) {
+  const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+  const frame = (op: number, p: Buffer) => {
+    const h = p.length < 126 ? Buffer.from([0x80 | op, p.length]) : Buffer.alloc(4)
+    if (p.length >= 126) { h[0] = 0x80 | op; h[1] = 126; h.writeUInt16BE(p.length, 2) }
+    if (p.length >= 65536) throw new Error('frame too large for the fake')
+    if (!socket.destroyed) socket.write(Buffer.concat([h, p]))
+  }
+  let buf = Buffer.alloc(0)
+  let parts: Buffer[] = []
+  socket.on('data', (d: Buffer) => {
+    buf = Buffer.concat([buf, d])
+    for (;;) {
+      if (buf.length < 2) return
+      let len = buf[1] & 127, off = 2
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4 }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10 }
+      const masked = (buf[1] & 128) !== 0
+      if (buf.length < off + (masked ? 4 : 0) + len) return
+      const mask = masked ? buf.subarray(off, off + 4) : undefined
+      off += masked ? 4 : 0
+      const payload = Buffer.from(buf.subarray(off, off + len))
+      if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]
+      const fin = (buf[0] & 128) !== 0, op = buf[0] & 15
+      buf = buf.subarray(off + len)
+      if (op === 8) { frame(8, Buffer.alloc(0)); socket.end(); return }
+      if (op === 9) { frame(10, payload); continue }
+      if (op === 1 || op === 0) { parts.push(payload); if (fin) { const t = Buffer.concat(parts).toString(); parts = []; onText(t) } }
+    }
+  })
+  socket.on('close', onClose)
+  socket.on('error', () => {})
+  return {
+    send: (text: string) => frame(1, Buffer.from(text)),
+    /** Drops the connection without a close frame. */
+    kill: () => socket.destroy()
+  }
+}
 
 export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   const corpId = opts.corpId ?? 'wwfakecorp'
@@ -39,6 +88,59 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   let cards = true
   let cb: { url: string; token: string; aesKey: string; agentId: string } | undefined
   let msgSeq = 7300000000000000000n
+  const transport = opts.transport ?? 'app'
+  const botId = 'aibfakebot0001', botSecret = 'fake-bot-secret'
+  let bot: { send: (t: string) => void; kill: () => void } | undefined
+  const subscriptions: { ok: boolean; at: number }[] = []
+  /** Clicks waiting for their card update: the event's req_id → who clicked, the card's response_code, when. */
+  const clicks = new Map<string, { userid: string; response_code?: string; at: number }>()
+
+  /** One frame of the smart bot's long connection. */
+  const botFrame = async (conn: { send: (t: string) => void; kill: () => void }, raw: string) => {
+    let f: any
+    try { f = JSON.parse(raw) } catch { return }
+    const answer = (errcode = 0, errmsg = 'ok') => conn.send(JSON.stringify({ headers: { req_id: f.headers?.req_id }, errcode, errmsg }))
+    if (f.cmd === 'aibot_subscribe') {
+      const ok = f.body?.bot_id === botId && f.body?.secret === botSecret
+      subscriptions.push({ ok, at: Date.now() })
+      if (!ok) return answer(40001, 'invalid bot_id or secret')
+      // One connection per bot: the one before is told and closed.
+      if (bot && bot !== conn) {
+        bot.send(JSON.stringify({ cmd: 'aibot_event_callback', headers: { req_id: randomUUID() }, body: { msgid: randomUUID(), aibotid: botId, msgtype: 'event', event: { eventtype: 'disconnected_event' } } }))
+        bot.kill()
+      }
+      bot = conn
+      return answer()
+    }
+    if (bot !== conn) return answer(40001, 'not subscribed')
+    if (f.cmd === 'ping') return answer()
+    calls.push(f.cmd)
+    if (f.cmd === 'aibot_send_msg') {
+      const b = f.body ?? {}
+      if (failSends > 0) { failSends--; conn.kill(); return }
+      if (!members.has(b.chatid)) return answer(81013, 'user invalid')
+      if (b.msgtype === 'template_card' && !cards) return answer(40008, 'invalid message type')
+      const card = b.msgtype === 'template_card'
+      sent.push({ touser: b.chatid, msgtype: card ? 'template_card' : 'text', text: b.markdown?.content, card: b.template_card,
+        response_code: card ? randomBytes(8).toString('hex') : undefined, at: Date.now() })
+      if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs))
+      return answer()
+    }
+    if (f.cmd === 'aibot_respond_update_msg') {
+      const c = clicks.get(f.headers?.req_id)
+      if (!c || Date.now() - c.at > 5000) return answer(40001, 'no card click to answer (or more than 5 s ago)')
+      clicks.delete(f.headers.req_id)
+      cardUpdates.push({ userids: [c.userid], response_code: c.response_code ?? '', label: (f.body?.template_card?.button_list ?? []).map((x: any) => x.text).join('/') })
+      return answer()
+    }
+    answer(40001, `unknown cmd ${f.cmd}`)
+  }
+  const botPush = (body: unknown, cmd: string) => {
+    if (!bot) return { status: 503, text: 'the bot host has no long connection' }
+    const reqId = randomUUID()
+    bot.send(JSON.stringify({ cmd, headers: { req_id: reqId }, body }))
+    return { status: 200, text: 'delivered', reqId }
+  }
 
   /** The callback envelope WeCom sends: AES-256-CBC of random(16) + length + message + corp id, and its SHA-1 signature. */
   const envelope = (plain: string) => {
@@ -63,18 +165,30 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   }
 
   /** A member sends a text message to the app (direct), or in a group chat when chatId is given. */
-  const say = (userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) => {
+  const say = async (userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) => {
     const msgId = o.msgId ?? String(++msgSeq)
+    if (transport === 'aibot') {
+      const type = o.type ?? 'text'
+      return botPush({ msgid: msgId, aibotid: botId, chattype: o.chatId ? 'group' : 'single', ...(o.chatId ? { chatid: o.chatId } : {}),
+        from: { userid }, msgtype: type, ...(type === 'text' ? { text: { content: text } } : {}) }, 'aibot_msg_callback')
+    }
     return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
       `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
       `${o.chatId ? `<ChatId><![CDATA[${o.chatId}]]></ChatId>` : ''}</xml>`, o.tamper)
   }
 
   /** A member clicks a button of a card the app sent. */
-  const click = (userid: string, taskId: string, key: string, responseCode?: string) =>
-    post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
+  const click = async (userid: string, taskId: string, key: string, responseCode?: string) => {
+    if (transport === 'aibot') {
+      const r = botPush({ msgid: randomUUID(), aibotid: botId, chattype: 'single', from: { userid }, msgtype: 'event',
+        event: { eventtype: 'template_card_event', template_card_event: { card_type: 'button_interaction', event_key: key, task_id: taskId } } }, 'aibot_event_callback')
+      if ('reqId' in r) clicks.set(r.reqId!, { userid, response_code: responseCode ?? sent.find(s => s.card?.task_id === taskId)?.response_code, at: Date.now() })
+      return { status: r.status, text: r.text }
+    }
+    return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
       `<MsgType><![CDATA[event]]></MsgType><Event><![CDATA[template_card_event]]></Event><EventKey><![CDATA[${key}]]></EventKey><TaskId><![CDATA[${taskId}]]></TaskId>` +
       `<CardType><![CDATA[button_interaction]]></CardType>${responseCode ? `<ResponseCode><![CDATA[${responseCode}]]></ResponseCode>` : ''}<AgentID>${cb?.agentId}</AgentID></xml>`)
+  }
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://fake')
@@ -152,10 +266,17 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     }
     json({ errcode: 404, errmsg: 'not found' }, 404)
   })
+  server.on('upgrade', (req, socket) => {
+    const key = req.headers['sec-websocket-key']
+    if (transport !== 'aibot' || typeof key !== 'string') { socket.destroy(); return }
+    const conn = acceptWebSocket(key, socket, t => { void botFrame(conn, t) }, () => { if (bot === conn) bot = undefined })
+  })
   await new Promise<void>(r => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', r))
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   return {
-    url, corpId, secret, calls, sent, cardUpdates,
+    url, corpId, secret, calls, sent, cardUpdates, transport,
+    /** The smart bot: its BotID and Secret, the WebSocket URL, and every subscribe attempt. */
+    aibot: { botId, secret: botSecret, wsUrl: url.replace('http', 'ws'), subscriptions, connected: () => !!bot },
     setLogin(userid: string) { nextLogin = userid },
     /** Where the app's callback lives and its Token / EncodingAESKey. */
     setCallback(c: { url: string; token: string; aesKey: string; agentId: string }) { cb = c },
@@ -176,7 +297,7 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       const r = await fetch(`${cb.url}?${q}`)
       return { status: r.status, ok: (await r.text()) === echo }
     },
-    close: () => new Promise<void>(r => { server.closeAllConnections(); server.close(() => r()) })
+    close: () => new Promise<void>(r => { bot?.kill(); server.closeAllConnections(); server.close(() => r()) })
   }
 }
 

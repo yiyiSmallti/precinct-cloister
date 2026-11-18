@@ -56,6 +56,12 @@ jobs:
         run: npm run e2e:wecom
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: WeCom channel as a smart bot on its long connection (same scenario, plus reconnect)
+        if: always()
+        run: npm run e2e:wecom
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CLOISTER_E2E_WECOM: aibot
       - name: C4 daily bot chain (bot host side; stand-in engine and orchestrator)
         if: always()
         run: npm run e2e:c4

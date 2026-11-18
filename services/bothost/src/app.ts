@@ -292,12 +292,16 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     return reply.code(202).send({ accepted: fresh ? 1 : 0 })
   })
 
-  // ---------- WeCom callback (the app's "接收消息" URL; signed and encrypted by WeCom, no token) ----------
+  // ---------- WeCom: the channel; for a self-built app also its callback (the app's "接收消息" URL; signed and
+  // encrypted by WeCom, no token). A smart bot needs no route: its messages come over the long connection.
   let wecom: WecomChannel | undefined
   if (cfg.wecom) {
     const ch = wecom = new WecomChannel({ cfg, db, log: m => app.log.info(m), onText: bot.wecomText, onAction: bot.wecomAction,
       onGroupText: async m => { await bot.wecomGroupText(m, { perMin: cfg.wecom!.groupPerMin, botName: cfg.wecom!.botName }) } })
     bot.attachWecom(ch)
+  }
+  if (wecom?.mode === 'app') {
+    const ch = wecom
     for (const type of ['text/xml', 'application/xml']) app.addContentTypeParser(type, { parseAs: 'string', bodyLimit: 1 << 20 }, (_req, payload, done) => done(null, payload))
     app.get('/v1/wecom/callback', async (req, reply) => {
       const echo = ch.verifyUrl(req.query as Record<string, string>)
