@@ -7,6 +7,10 @@
 //
 // Needs DATABASE_URL only (no containers): the engine is a stand-in attached to the bot host's daily-host port.
 // Report: e2e/report/wecom.md (+ wecom-sent.json: everything the app sent to WeCom).
+//
+// CLOISTER_E2E_WECOM=aibot runs the same scenario with the channel as a smart bot on its long connection (no callback
+// URL): the steps about the callback envelope become steps about the connection; a dropped connection is dialed again.
+// Report: e2e/report/wecom-aibot.md (+ wecom-aibot-sent.json).
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import pg from 'pg'
@@ -26,6 +30,10 @@ await db.connect()
 
 const pub = (method: string, path: string, token: string, body?: unknown) => call(method, api + path, { token, body })
 const admin = (method: string, path: string, body?: unknown) => call(method, env.access + path, { token: env.adminToken, body })
+const aibot = wecom.transport === 'aibot'
+const reportName = aibot ? 'wecom-aibot' : 'wecom'
+/** WeCom has the member's message: the app answered the callback "success", or the frame went out on the long connection. */
+const delivered = (r: { status: number; text: string }) => r.status === 200 && r.text === (aibot ? 'delivered' : 'success')
 const sentTo = (u: string) => wecom.sent.filter(s => s.touser === u)
 const waitSent = (u: string, pred: (s: (typeof wecom.sent)[number]) => boolean, ms = 15000) => until(() => sentTo(u).find(pred), ms)
 const audit = async (action: string) => ((await admin('GET', `/v1/admin/audit?action=${action}`)).json ?? []) as any[]
@@ -53,18 +61,26 @@ try {
   const h = await eng.hello('zhangsan', 'dr_1')
   step('a stand-in engine attaches for zhangsan (cloud instance active)', !!h.result?.trustedSources?.includes('wecom'), h)
 
-  // ---------- callback envelope ----------
-  const v = await wecom.verifyUrl()
-  step('URL verification: the app answers the decrypted echostr', v.status === 200 && v.ok, v)
-  const bad = await wecom.say('zhangsan', '伪造的消息', { tamper: 'signature' })
-  await sleep(500)
-  step('a callback with a wrong signature → 401, nothing reaches the engine', bad.status === 401 && eng.triggers.length === 0, [bad, eng.triggers])
+  if (!aibot) {
+    // ---------- callback envelope ----------
+    const v = await wecom.verifyUrl()
+    step('URL verification: the app answers the decrypted echostr', v.status === 200 && v.ok, v)
+    const bad = await wecom.say('zhangsan', '伪造的消息', { tamper: 'signature' })
+    await sleep(500)
+    step('a callback with a wrong signature → 401, nothing reaches the engine', bad.status === 401 && eng.triggers.length === 0, [bad, eng.triggers])
+  } else {
+    // ---------- long connection ----------
+    const subs = wecom.aibot.subscriptions
+    const route = await call('GET', `${api}/v1/wecom/callback`)
+    step('智能机器人：bot 宿主主动连上长连接，用 BotID 和 Secret 订阅成功；它不开回调地址（/v1/wecom/callback 是 404）',
+      subs.length >= 1 && subs.every(x => x.ok) && wecom.aibot.connected() && route.status === 404, { subs, route: route.status })
+  }
 
   // ---------- direct message ----------
   const said = await wecom.say('zhangsan', '明天上午十点提醒我交周报', { msgId: '7300000000000000101' })
   const t1 = await eng.waitTrigger(t => t.text === '明天上午十点提醒我交周报')
   step('a member\'s direct message → 200 "success"; the engine gets a wecom Trigger (direct, human) that conforms to the contract',
-    said.status === 200 && said.text === 'success' && !!t1 && t1.source === 'wecom' && t1.human === true && t1.addressed === 'direct' && t1.actor.id === 'zhangsan' && t1.actor.name === '张三' &&
+    delivered(said) && !!t1 && t1.source === 'wecom' && t1.human === true && t1.addressed === 'direct' && t1.actor.id === 'zhangsan' && t1.actor.name === '张三' &&
     t1.meta.msg_id === '7300000000000000101' && conforms('trigger', t1), t1)
   step('it sits in the same Thread as the member\'s client messages (primary thread main) and is answered on WeCom (channel wecom, touser)',
     t1?.threads[0].id === 'main' && t1.threads[0].source === 'org' && t1.threads[1].source === 'wecom' && t1.threads[1].id === 'zhangsan' &&
@@ -143,7 +159,9 @@ try {
   const cl = await waitSent('zhangsan', s => s.msgtype === 'template_card' && s.card.main_title.title.includes('报价单'))
   step('a card keeps the message\'s deeplink: the link line is in the card text next to the buttons', !!cl && cl.card.sub_title_text.includes('先看报价单：alcove://task/tsk_quote') && cl.card.button_list.length === 1, cl?.card)
   await wecom.click('zhangsan', cl!.card.task_id, cl!.card.button_list[0].key, cl!.response_code)
-  const early = (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_card_link/send_it')
+  // Over the long connection the click is a frame the host handles after it arrives (the callback answered after
+  // handling): it must be settled within a second, while the send (answered after 1.5 s) is still on its way.
+  const early = !!(await until(async () => (await audit('bot.action_confirm')).some(r => r.resource === 'message:out_card_link/send_it') || undefined, 1000))
   step('a click that arrives before WeCom has answered the send (the card is already on the member\'s screen) is settled, not lost', early, await audit('bot.action_confirm'))
   // While that send is still in flight, the next message of the same member must wait for it.
   await eng.send({ id: 'out_behind', channel: wecomCh('zhangsan'), kind: 'reply', text: '排在它后面的消息' })
@@ -249,9 +267,12 @@ try {
   wecom.failSends(2)
   await eng.send({ id: 'out_o1', channel: wecomCh('zhangsan'), kind: 'reply', text: '顺序一' })
   await eng.send({ id: 'out_o2', channel: wecomCh('zhangsan'), kind: 'reply', text: '顺序二' })
+  const subsBefore = wecom.aibot.subscriptions.length
   const o2 = await waitSent('zhangsan', s => s.text === '顺序二', 20000)
   const order = sentTo('zhangsan').map(s => s.text).filter(t => t?.startsWith('顺序'))
   step('sends that fail are retried; each message arrives once and in order', !!o2 && order.join(',') === '顺序一,顺序二', order)
+  if (aibot) step('智能机器人：发送时连接断了（没有应答），bot 宿主重新连上并订阅，失败的消息重发',
+    wecom.aibot.subscriptions.length > subsBefore && wecom.aibot.subscriptions.every(x => x.ok) && wecom.aibot.connected(), wecom.aibot.subscriptions.length - subsBefore)
   await eng.send({ id: 'out_o1', channel: wecomCh('zhangsan'), kind: 'reply', text: '顺序一' })
   await sleep(800)
   step('the engine resending a message id does not send it to WeCom twice', sentTo('zhangsan').filter(s => s.text === '顺序一').length === 1)
@@ -269,9 +290,12 @@ try {
   step('a member\'s bot cannot make the app write to a colleague: a message whose WeCom address names someone else is not sent on WeCom (it only reaches the member\'s own devices)',
     toOther.result?.status === 'sent' && !!ag && !!viaDevice && !wecom.sent.some(s => s.text === '冒用应用发给李四') &&
     Number((await db.query("SELECT count(*) AS n FROM bot_wecom_out WHERE message_id = 'out_to_lisi'")).rows[0].n) === 0, wecom.sent.filter(s => s.touser === 'lisi'))
-  await wecom.say('ghost', '我不在通讯录里')
-  const ghost = await until(async () => (await db.query("SELECT state, attempts, last_error FROM bot_wecom_out WHERE org_user_id = 'ghost' AND state <> 'pending'")).rows[0])
-  step('a recipient WeCom does not know (the notice to someone outside the directory) is dropped, not retried', ghost?.state === 'dropped' && ghost.attempts === 0 && /81013/.test(ghost.last_error), ghost)
+  // A smart bot is only reachable from inside the organization's directory: nobody outside it can write to it.
+  if (!aibot) {
+    await wecom.say('ghost', '我不在通讯录里')
+    const ghost = await until(async () => (await db.query("SELECT state, attempts, last_error FROM bot_wecom_out WHERE org_user_id = 'ghost' AND state <> 'pending'")).rows[0])
+    step('a recipient WeCom does not know (the notice to someone outside the directory) is dropped, not retried', ghost?.state === 'dropped' && ghost.attempts === 0 && /81013/.test(ghost.last_error), ghost)
+  }
 
   // ---------- who may talk to the bot ----------
   const t0 = eng.triggers.length
@@ -333,12 +357,15 @@ try {
 } finally {
   for (const s of streams) await s.close()
   await db.end().catch(() => {})
-  writeFileSync(join(reportDir, 'wecom-sent.json'), JSON.stringify({ sent: wecom.sent, cardUpdates: wecom.cardUpdates }, null, 2))
+  writeFileSync(join(reportDir, `${reportName}-sent.json`), JSON.stringify({ sent: wecom.sent, cardUpdates: wecom.cardUpdates, ...(aibot ? { subscriptions: wecom.aibot.subscriptions } : {}) }, null, 2))
   await env.stop()
 }
 
-const failed = writeReport('wecom.md', '企微通道：回调、单聊对话、推送、按钮落账、编号文本、推送时段、重试与熔断、离线切回',
-  '工件：`wecom-sent.json`（应用发到假企微的全部消息与卡片更新）。引擎是本场景里的替身，直连 bothost 的 daily 宿主端口。')
+const failed = writeReport(`${reportName}.md`, aibot
+  ? '企微通道（智能机器人长连接）：订阅与重连、单聊对话、推送、按钮落账、编号文本、推送时段、重试与熔断、离线切回'
+  : '企微通道：回调、单聊对话、推送、按钮落账、编号文本、推送时段、重试与熔断、离线切回',
+  `工件：\`${reportName}-sent.json\`（发到假企微的全部消息与卡片更新${aibot ? '，以及长连接的每次订阅' : ''}）。引擎是本场景里的替身，直连 bothost 的 daily 宿主端口。` +
+  (aibot ? '假企微按官方文档里的帧格式扮演长连接的服务端；真实企微的错误码、卡片在长连接下是否可用、主动推送的条件还没有实测。' : ''))
 if (failed) for (const r of env.procs) console.error(`\n${r.name} log:\n${r.log.slice(-4000)}`)
-console.log(`\n${failed ? 'WECOM FAILED' : 'WECOM passed'} — report: e2e/report/wecom.md (${steps.length} steps)`)
+console.log(`\n${failed ? 'WECOM FAILED' : 'WECOM passed'} — report: e2e/report/${reportName}.md (${steps.length} steps)`)
 process.exit(failed ? 1 : 0)

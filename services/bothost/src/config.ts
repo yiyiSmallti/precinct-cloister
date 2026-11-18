@@ -42,11 +42,21 @@ export interface Config {
   localTaskAnswerS: number
   /** Time zone of the policy's local-time windows (daily_bot.proactive_push_hours). */
   timezone: string
-  /** WeCom channel; unset (no callback token and key) leaves the channel off. */
-  wecom?: {
+  /**
+   * WeCom channel, over one of two transports; unset leaves the channel off. `app`: a self-built app, messages arrive
+   * at its "接收消息" callback URL (needs a domain WeCom trusts). `aibot`: a smart bot (智能机器人) on its long
+   * connection, which the bot host dials out (no inbound URL).
+   */
+  wecom?: ({
+    mode: 'app'
     corpId: string; agentId: string; secret: string; apiBase: string
     /** Token and EncodingAESKey of the app's "接收消息" callback. */
     callbackToken: string; callbackAesKey: string
+  } | {
+    mode: 'aibot'
+    /** BotID and the long connection's Secret, from the bot's API settings (连接方式：使用长连接). */
+    botId: string; botSecret: string; wsUrl: string
+  }) & {
     /** false sends confirm/reject/later as numbered text instead of a button card. */
     buttons: boolean
     /** A send that keeps failing is retried with exponential backoff (base, cap) and dropped after maxAttempts. */
@@ -73,6 +83,19 @@ function need(env: NodeJS.ProcessEnv, name: string): string {
 }
 const pem = (env: NodeJS.ProcessEnv, name: string) => env[`${name}_FILE`] ? readFileSync(env[`${name}_FILE`]!, 'utf8') : env[name]
 
+/** Which WeCom transport the environment configures, if any. Both at once is a mistake, not a choice. */
+function wecomTransport(env: NodeJS.ProcessEnv) {
+  const app = !!(env.WECOM_CALLBACK_TOKEN && env.WECOM_CALLBACK_AES_KEY)
+  const bot = !!(env.WECOM_BOT_ID || env.WECOM_BOT_SECRET)
+  if (app && bot) throw new Error('set either WECOM_CALLBACK_TOKEN/WECOM_CALLBACK_AES_KEY (self-built app) or WECOM_BOT_ID/WECOM_BOT_SECRET (smart bot), not both')
+  if (bot) return { mode: 'aibot' as const, botId: need(env, 'WECOM_BOT_ID'), botSecret: need(env, 'WECOM_BOT_SECRET'), wsUrl: env.WECOM_BOT_WS_URL ?? 'wss://openws.work.weixin.qq.com' }
+  if (app) return {
+    mode: 'app' as const, corpId: need(env, 'WECOM_CORP_ID'), agentId: need(env, 'WECOM_AGENT_ID'), secret: need(env, 'WECOM_SECRET'),
+    apiBase: env.WECOM_API_BASE ?? 'https://qyapi.weixin.qq.com', callbackToken: env.WECOM_CALLBACK_TOKEN!, callbackAesKey: env.WECOM_CALLBACK_AES_KEY!
+  }
+  return undefined
+}
+
 export function loadConfig(env = process.env): Config {
   const tokenKeyPem = pem(env, 'CLOISTER_SIGNING_PUBLIC_KEY') ?? pem(env, 'CLOISTER_SIGNING_KEY')
   if (!tokenKeyPem) throw new Error('missing CLOISTER_SIGNING_PUBLIC_KEY[_FILE] (or CLOISTER_SIGNING_KEY[_FILE])')
@@ -97,10 +120,8 @@ export function loadConfig(env = process.env): Config {
     localTasks: env.CLOISTER_LOCAL_TASKS === 'off' ? 'off' : 'online',
     localTaskAnswerS: Number(env.CLOISTER_LOCAL_TASK_ANSWER_S ?? 300),
     timezone: env.CLOISTER_TIMEZONE ?? 'Asia/Shanghai',
-    wecom: env.WECOM_CALLBACK_TOKEN && env.WECOM_CALLBACK_AES_KEY ? {
-      corpId: need(env, 'WECOM_CORP_ID'), agentId: need(env, 'WECOM_AGENT_ID'), secret: need(env, 'WECOM_SECRET'),
-      apiBase: env.WECOM_API_BASE ?? 'https://qyapi.weixin.qq.com',
-      callbackToken: env.WECOM_CALLBACK_TOKEN, callbackAesKey: env.WECOM_CALLBACK_AES_KEY,
+    wecom: wecomTransport(env) ? {
+      ...wecomTransport(env)!,
       buttons: env.WECOM_BUTTONS !== 'off',
       maxAttempts: Number(env.WECOM_SEND_MAX_ATTEMPTS ?? 8), retryBaseS: Number(env.WECOM_RETRY_BASE_S ?? 2), retryMaxS: Number(env.WECOM_RETRY_MAX_S ?? 300),
       breakerThreshold: Number(env.WECOM_BREAKER_THRESHOLD ?? 5), breakerOpenS: Number(env.WECOM_BREAKER_OPEN_S ?? 30),

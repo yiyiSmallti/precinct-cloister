@@ -1,7 +1,11 @@
 // WeCom (企业微信) channel of the bot host (SPEC 3.3 wecom Source; architecture 5.6; PRD F8).
 //
+// Two transports, one channel: a self-built app (messages arrive at its callback URL, sends go to its HTTP API), or a
+// smart bot on its long connection (aibot.ts: the bot host dials out, both directions on one WebSocket). Everything
+// below the transport — the queue, ordering, retries, the breaker, cards and numbered answers, who may talk — is shared.
+//
 // Inbound: the self-built app's callback (GET to verify the URL, POST for messages and events), signed and
-// AES-encrypted the way WeCom does it. A member's direct text message becomes a `wecom` Trigger in the same Thread
+// AES-encrypted the way WeCom does it; or the smart bot's message and card-click frames. A member's direct text message becomes a `wecom` Trigger in the same Thread
 // as their client messages; a click on a card button, or a number answering a numbered text, settles the action here
 // without waking the engine. A message that carries a ChatId is a group message and goes to the org bot (orgbot.ts).
 //
@@ -15,8 +19,10 @@ import { sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { snapshot } from '@precinct/cloister-access/policy'
 import type { Config } from './config.ts'
+import { AibotConnection } from './aibot.ts'
 
 export type WecomConfig = NonNullable<Config['wecom']>
+type AppConfig = Extract<WecomConfig, { mode: 'app' }>
 
 // ---------- callback crypto (WeCom "加解密方案") ----------
 export class WecomCrypto {
@@ -73,9 +79,9 @@ export class WecomApiError extends Error {
 const PERMANENT = new Set([40003, 40031, 60011, 60111, 81013, 82001])
 
 export class WecomApi {
-  private cfg: WecomConfig
+  private cfg: AppConfig
   private token?: { value: string; exp: number }
-  constructor(cfg: WecomConfig) { this.cfg = cfg }
+  constructor(cfg: AppConfig) { this.cfg = cfg }
   private async call(method: 'GET' | 'POST', path: string, params: Record<string, string>, body?: unknown): Promise<any> {
     const u = new URL(path, this.cfg.apiBase)
     u.search = new URLSearchParams(params).toString()
@@ -107,6 +113,39 @@ export class WecomApi {
   updateCard(userid: string, responseCode: string, label: string) {
     return this.withToken(t => this.call('POST', '/cgi-bin/message/update_template_card', { access_token: t },
       { userids: [userid], agentid: Number(this.cfg.agentId), response_code: responseCode, button: { replace_name: label } }))
+  }
+}
+
+// ---------- transports ----------
+/** How the channel reaches WeCom. A send either resolves or throws a WecomApiError (errcode -1: transport). */
+interface WecomTransport {
+  /** Whether a send can go out from this replica now. */
+  readonly ready: boolean
+  sendText(touser: string, content: string): Promise<{ response_code?: string }>
+  sendCard(touser: string, card: unknown): Promise<{ response_code?: string }>
+  /** Shows the choice on a clicked card: `code` is the app's response_code, or the smart bot's click req_id. */
+  settleCard(user: string, code: string, card: ReturnType<typeof renderCard>, label: string): Promise<void>
+}
+
+class AppTransport implements WecomTransport {
+  readonly ready = true
+  private api: WecomApi
+  constructor(api: WecomApi) { this.api = api }
+  sendText(touser: string, content: string) { return this.api.send({ touser, msgtype: 'text', text: { content } }) }
+  sendCard(touser: string, card: unknown) { return this.api.send({ touser, msgtype: 'template_card', template_card: card }) }
+  async settleCard(user: string, code: string, _card: unknown, label: string) { await this.api.updateCard(user, code, label) }
+}
+
+class AibotTransport implements WecomTransport {
+  private conn: AibotConnection
+  constructor(conn: AibotConnection) { this.conn = conn }
+  get ready() { return this.conn.ready }
+  // The smart bot has no plain-text send of its own; markdown shows ordinary text as it is.
+  async sendText(touser: string, content: string) { await this.conn.sendTo(touser, { msgtype: 'markdown', markdown: { content } }); return {} }
+  async sendCard(touser: string, card: unknown) { await this.conn.sendTo(touser, { msgtype: 'template_card', template_card: card }); return {} }
+  // The update replaces the whole card: same title and text, the buttons give way to one showing the choice.
+  async settleCard(_user: string, code: string, card: ReturnType<typeof renderCard>, label: string) {
+    await this.conn.updateCard(code, { ...card, button_list: [{ text: label.slice(0, 10), style: 2, key: 'settled' }] })
   }
 }
 
@@ -166,8 +205,10 @@ export interface WecomDeps {
 }
 
 export class WecomChannel {
-  readonly crypto: WecomCrypto
-  readonly api: WecomApi
+  /** The app's callback crypto; undefined for the smart bot, which has no callback. */
+  readonly crypto?: WecomCrypto
+  private transport: WecomTransport
+  private conn?: AibotConnection
   private w: WecomConfig
   private d: WecomDeps
   private log: (msg: string) => void
@@ -184,17 +225,36 @@ export class WecomChannel {
   constructor(d: WecomDeps) {
     this.d = d; this.w = d.cfg.wecom!
     this.log = d.log ?? (m => console.log(m))
-    this.crypto = new WecomCrypto(this.w.callbackToken, this.w.callbackAesKey, this.w.corpId)
-    this.api = new WecomApi(this.w)
+    const w = this.w
+    if (w.mode === 'app') {
+      this.crypto = new WecomCrypto(w.callbackToken, w.callbackAesKey, w.corpId)
+      this.transport = new AppTransport(new WecomApi(w))
+    } else {
+      this.conn = new AibotConnection({
+        url: w.wsUrl, botId: w.botId, secret: w.botSecret, databaseUrl: d.cfg.databaseUrl, log: this.log, onReady: () => this.pump(),
+        inbound: {
+          message: async m => {
+            if (m.chatId) { if (m.type === 'text') await this.d.onGroupText?.({ chatId: m.chatId, from: m.from, msgId: m.msgId, text: m.text }); return }
+            await this.direct(m.from, m.type, m.msgId, m.text, w.botId)
+          },
+          cardClick: m => this.cardEvent(m.from, m.taskId, m.key, m.reqId)
+        }
+      })
+      this.transport = new AibotTransport(this.conn)
+    }
   }
+
+  get mode() { return this.w.mode }
 
   async start() {
     await this.listen()
+    this.conn?.start()
     this.timer = setInterval(() => this.pump(), 1000); this.timer.unref()
     this.pump()
   }
   async stop() {
     this.stopped = true
+    await this.conn?.stop()
     if (this.timer) clearInterval(this.timer)
     const l = this.listener; this.listener = undefined
     if (l) { l.removeAllListeners('end'); await l.end().catch(() => {}) }
@@ -270,7 +330,7 @@ export class WecomChannel {
       do {
         this.again = false
         // eslint-disable-next-line no-await-in-loop
-        while (!this.stopped && Date.now() >= this.openUntil && await this.sendOne().catch(e => { this.log(`wecom: ${(e as Error).message}`); return false })) { /* next */ }
+        while (!this.stopped && Date.now() >= this.openUntil && this.transport.ready && await this.sendOne().catch(e => { this.log(`wecom: ${(e as Error).message}`); return false })) { /* next */ }
       } while (this.again && !this.stopped)
     })().finally(() => { this.pumping = undefined })
   }
@@ -326,7 +386,7 @@ export class WecomChannel {
     try {
       let res: any
       if (mode === 'card') {
-        try { res = await this.api.send({ touser: row.touser, msgtype: 'template_card', template_card: renderCard(row.org_user_id, m, opts) }) }
+        try { res = await this.transport.sendCard(row.touser, renderCard(row.org_user_id, m, opts)) }
         catch (e) {
           // Cards are not available to every app and client; anything but a transport or rate problem degrades to text.
           if (!(e instanceof WecomApiError) || e.errcode === -1 || e.errcode === 45009 || PERMANENT.has(e.errcode)) throw e
@@ -336,7 +396,7 @@ export class WecomChannel {
           if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
         }
       }
-      if (mode === 'text') res = await this.api.send({ touser: row.touser, msgtype: 'text', text: { content: renderText(m, opts, opts.length > 0) } })
+      if (mode === 'text') res = await this.transport.sendText(row.touser, renderText(m, opts, opts.length > 0))
       await tx(this.d.db, async c => {
         await this.finish(c, row, 'sent')
         // The card's response_code (needed to replace its buttons later), and the mode when the card degraded to text.
@@ -377,12 +437,13 @@ export class WecomChannel {
   // ---------- inbound ----------
   /** GET callback: WeCom verifies the URL; answer with the decrypted echostr. */
   verifyUrl(q: Record<string, string | undefined>): string | null {
+    if (!this.crypto) return null
     return this.crypto.open(q.msg_signature ?? '', q.timestamp ?? '', q.nonce ?? '', q.echostr ?? '')
   }
   /** POST callback: returns false when the envelope does not verify. Handling errors are logged; WeCom retries by MsgId. */
   async receive(q: Record<string, string | undefined>, body: string): Promise<boolean> {
     const enc = xmlField(body, 'Encrypt')
-    const plain = enc ? this.crypto.open(q.msg_signature ?? '', q.timestamp ?? '', q.nonce ?? '', enc) : null
+    const plain = enc && this.crypto ? this.crypto.open(q.msg_signature ?? '', q.timestamp ?? '', q.nonce ?? '', enc) : null
     if (plain === null) return false
     const f = (tag: string) => xmlField(plain, tag)
     const from = f('FromUserName') ?? ''
@@ -462,7 +523,9 @@ export class WecomChannel {
     const r = await this.d.onAction(user, prompt.message_id, opt.action_id, opt.kind)
     await this.d.db.query('UPDATE bot_wecom_prompts SET settled_at = COALESCE(settled_at, now()) WHERE org_user_id = $1 AND message_id = $2', [user, prompt.message_id])
     if (prompt.mode === 'card' && prompt.response_code) {
-      await this.api.updateCard(user, prompt.response_code, r.label).catch(e => this.log(`wecom: update card ${prompt.task_id}: ${(e as Error).message}`))
+      const sent = (await this.d.db.query('SELECT message FROM bot_wecom_out WHERE org_user_id = $1 AND message_id = $2', [user, prompt.message_id])).rows[0]?.message
+      const card = renderCard(user, sent ?? { id: prompt.message_id, text: r.label }, [])
+      await this.transport.settleCard(user, prompt.response_code, card, r.label).catch(e => this.log(`wecom: update card ${prompt.task_id}: ${(e as Error).message}`))
     } else {
       await this.notice(user, 'settled', `${prompt.message_id}|${opt.action_id}`, r.ok ? `已选择：${r.label}` : r.label)
     }

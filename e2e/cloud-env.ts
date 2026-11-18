@@ -145,7 +145,9 @@ export async function startCloud(name: string, opts: {
   await admin.query(`CREATE DATABASE ${dbName}`)
   const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
 
-  const wecom = await startFakeWecom(opts.members ? { members: opts.members } : {})
+  // CLOISTER_E2E_WECOM=aibot runs the WeCom channel as a smart bot on its long connection instead of the app callback.
+  const wecomTransport = process.env.CLOISTER_E2E_WECOM === 'aibot' ? 'aibot' as const : 'app' as const
+  const wecom = await startFakeWecom({ ...(opts.members ? { members: opts.members } : {}), transport: wecomTransport })
   // The app's callback Token and EncodingAESKey (43 characters of base64 for 32 bytes).
   const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
   const orgKey = generateKeyPairSync('ed25519')
@@ -253,11 +255,19 @@ export async function startCloud(name: string, opts: {
         ...common, PORT: String(port + 3), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
         CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e', CLOISTER_DAILY_HOST_PORT: String(port + 4),
-        WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret, WECOM_API_BASE: wecom.url,
-        WECOM_CALLBACK_TOKEN: cbToken, WECOM_CALLBACK_AES_KEY: cbAesKey,
+        ...(wecomTransport === 'aibot'
+          ? { WECOM_BOT_ID: wecom.aibot.botId, WECOM_BOT_SECRET: wecom.aibot.secret, WECOM_BOT_WS_URL: wecom.aibot.wsUrl }
+          : { WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret, WECOM_API_BASE: wecom.url,
+              WECOM_CALLBACK_TOKEN: cbToken, WECOM_CALLBACK_AES_KEY: cbAesKey }),
         ...opts.bothostEnv
       })
       await ready(bothost, bh)
+      if (wecomTransport === 'aibot') {
+        // The bot host is up before its long connection is: wait until it has subscribed.
+        const t0 = Date.now()
+        while (!wecom.aibot.connected() && Date.now() - t0 < 10000) await new Promise(r => setTimeout(r, 100))
+        if (!wecom.aibot.connected()) throw new Error(`the bot host never subscribed to the smart bot's long connection: ${JSON.stringify(wecom.aibot.subscriptions)}`)
+      }
       wecom.setCallback({ url: `${bothost}/v1/wecom/callback`, token: cbToken, aesKey: cbAesKey, agentId: '1000002' })
     }
     if (opts.watchdog) {

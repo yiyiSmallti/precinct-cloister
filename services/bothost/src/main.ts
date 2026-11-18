@@ -29,7 +29,7 @@ hooks.beforeCloudLeaves = user => daily.handOver(user)
 // Members who left: export and destroy their cloud data as policy says.
 const leave = new LeaveWorker({ cfg, db, bot, daily, orch, syncAs })
 await leave.start()
-console.log(`cloister bothost listening on ${cfg.host}:${cfg.port}, daily host on ${cfg.dailyHostPort} (org ${cfg.orgId}, orchestrator ${cfg.orchestratorUrl}, WeCom channel ${wecom ? 'on' : 'off'})`)
+console.log(`cloister bothost listening on ${cfg.host}:${cfg.port}, daily host on ${cfg.dailyHostPort} (org ${cfg.orgId}, orchestrator ${cfg.orchestratorUrl}, WeCom channel ${wecom ? (wecom.mode === 'app' ? 'on (self-built app callback)' : 'on (smart bot long connection)') : 'off'})`)
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, async () => {
   await app.close(); await leave.stop(); await daily.stop(); await wecom?.stop(); await pusher.stop(); await db.end(); process.exit(0)
