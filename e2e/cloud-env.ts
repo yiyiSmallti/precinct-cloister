@@ -6,7 +6,7 @@
 // the orchestrator) and DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -120,6 +120,18 @@ export interface CloudEnv {
   stop(): Promise<void>
 }
 
+/** A real smart bot's id and secret from a KEY=value file; the values never reach a log from here. */
+function readBotFile(file: string): { WECOM_BOT_ID: string; WECOM_BOT_SECRET: string } {
+  const v: Record<string, string> = {}
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const m = /^\s*(?:export\s+)?([A-Z_]+)\s*=\s*(.*?)\s*$/.exec(line)
+    if (m) v[m[1]] = m[2].replace(/^['"]|['"]$/g, '')
+  }
+  const id = v.WECOM_BOT_ID ?? v.BOT_ID, secret = v.WECOM_BOT_SECRET ?? v.SECRET
+  if (!id || !secret) throw new Error(`${file} has no WECOM_BOT_ID / WECOM_BOT_SECRET`)
+  return { WECOM_BOT_ID: id, WECOM_BOT_SECRET: secret }
+}
+
 /** sandbox: false runs without containerd, Go and root (no orchestrator); fast presence makes device online/offline quick to observe. */
 export async function startCloud(name: string, opts: {
   bothost?: boolean; sandbox?: boolean; fastPresence?: boolean; bothostEnv?: Record<string, string>; members?: FakeMember[]
@@ -137,6 +149,15 @@ export async function startCloud(name: string, opts: {
   const baseUrl = process.env.DATABASE_URL
   if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
   if (sandbox && process.getuid?.() !== 0) { console.error(`${name} runs real containers and must run as root`); process.exit(2) }
+  // CLOISTER_E2E_REAL_BOT names a file with a real smart bot's WECOM_BOT_ID and WECOM_BOT_SECRET (BOT_ID and SECRET
+  // also do): the bot host then talks to that bot in real WeCom, for trying the chain by hand (serve.ts). The fake
+  // WeCom stays up for the sign-in, which a smart bot has none of. Read before anything is created, so a file that is
+  // missing or incomplete leaves no database or folder behind.
+  let realBot: ReturnType<typeof readBotFile> | undefined
+  if (process.env.CLOISTER_E2E_REAL_BOT) {
+    try { realBot = readBotFile(process.env.CLOISTER_E2E_REAL_BOT) }
+    catch (e) { console.error(`CLOISTER_E2E_REAL_BOT: ${(e as Error).message}`); process.exit(2) }
+  }
 
   const work = mkdtempSync(join(tmpdir(), `cloister-${name}-`))
   const dbName = `cloister_e2e_${randomBytes(4).toString('hex')}`
@@ -146,7 +167,7 @@ export async function startCloud(name: string, opts: {
   const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
 
   // CLOISTER_E2E_WECOM=aibot runs the WeCom channel as a smart bot on its long connection instead of the app callback.
-  const wecomTransport = process.env.CLOISTER_E2E_WECOM === 'aibot' ? 'aibot' as const : 'app' as const
+  const wecomTransport = realBot || process.env.CLOISTER_E2E_WECOM === 'aibot' ? 'aibot' as const : 'app' as const
   const wecom = await startFakeWecom({ ...(opts.members ? { members: opts.members } : {}), transport: wecomTransport })
   // The app's callback Token and EncodingAESKey (43 characters of base64 for 32 bytes).
   const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
@@ -184,10 +205,21 @@ export async function startCloud(name: string, opts: {
 
   const procs: CloudEnv['procs'] = []
   let fakeOrch: CloudEnv['fakeOrch']
+  // A real bot's id and secret are masked as the logs come in, so no path that shows or keeps a log (a failed start,
+  // CLOISTER_E2E_LOG_DIR) has them. The last few characters stay open to the next chunk: a value split across two
+  // chunks is masked once it is whole.
+  const hidden = realBot ? [realBot.WECOM_BOT_ID, realBot.WECOM_BOT_SECRET] : []
+  const mask = (t: string) => hidden.reduce((x, v) => x.split(v).join('<redacted>'), t)
+  const carry = Math.max(0, ...hidden.map(v => v.length - 1))
   const start = (pname: string, cmd: string, args: string[], env: Record<string, string | undefined>, cwd?: string) => {
     const p = spawn(cmd, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
     const rec = { name: pname, p, exited: new Promise(r => p.once('exit', r)), log: '' }
-    p.stdout!.on('data', d => { rec.log += d }); p.stderr!.on('data', d => { rec.log += d })
+    const add = (d: Buffer) => {
+      if (!hidden.length) { rec.log += d; return }
+      const done = rec.log.slice(0, Math.max(0, rec.log.length - carry))
+      rec.log = done + mask(rec.log.slice(done.length) + d)
+    }
+    p.stdout!.on('data', add); p.stderr!.on('data', add)
     procs.push(rec)
     return rec
   }
@@ -256,13 +288,19 @@ export async function startCloud(name: string, opts: {
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
         CLOISTER_ORCHESTRATOR_URL: orch, CLOISTER_SYNC_URL: sync, DSH_VERSION: '0.2.1-e2e', CLOISTER_DAILY_HOST_PORT: String(port + 4),
         ...(wecomTransport === 'aibot'
-          ? { WECOM_BOT_ID: wecom.aibot.botId, WECOM_BOT_SECRET: wecom.aibot.secret, WECOM_BOT_WS_URL: wecom.aibot.wsUrl }
+          // With a real bot its log (off by default) is the only way to tell the subscription went through.
+          ? realBot ? { ...realBot, LOG_LEVEL: 'info' } : { WECOM_BOT_ID: wecom.aibot.botId, WECOM_BOT_SECRET: wecom.aibot.secret, WECOM_BOT_WS_URL: wecom.aibot.wsUrl }
           : { WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret, WECOM_API_BASE: wecom.url,
               WECOM_CALLBACK_TOKEN: cbToken, WECOM_CALLBACK_AES_KEY: cbAesKey }),
         ...opts.bothostEnv
       })
       await ready(bothost, bh)
-      if (wecomTransport === 'aibot') {
+      if (realBot) {
+        // Real WeCom: only the bot host's log tells whether the subscription was taken.
+        const t0 = Date.now()
+        while (!/wecom bot: subscribed|subscribe refused/.test(bh.log) && Date.now() - t0 < 20000) await sleep(100)
+        if (!bh.log.includes('wecom bot: subscribed')) throw new Error(`the bot host did not subscribe to the real smart bot: ${bh.log.slice(-1500)}`)
+      } else if (wecomTransport === 'aibot') {
         // The bot host is up before its long connection is: wait until it has subscribed.
         const t0 = Date.now()
         while (!wecom.aibot.connected() && Date.now() - t0 < 10000) await new Promise(r => setTimeout(r, 100))
