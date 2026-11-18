@@ -32,7 +32,8 @@ CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync
 | `CLOISTER_LOCAL_TASKS` | `online`（默认）：引擎握手时用户有设备在线就声明 `task.local`，这次运行里的任务交给设备、用户确认后在本机跑；`off`：任务一律在云端 runner 里跑 |
 | `CLOISTER_LOCAL_TASK_ANSWER_S` | 本机任务确认卡没人回答多久按拒绝处理，默认 300 |
 | `CLOISTER_TIMEZONE` | 策略里本地时间窗口（`daily_bot.proactive_push_hours`）用的时区，默认 `Asia/Shanghai` |
-| `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_AES_KEY` | 企微应用"接收消息"的 Token 与 EncodingAESKey；两个都给了才开企微通道，此时还需要 `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET`（可选 `WECOM_API_BASE`） |
+| `WECOM_CALLBACK_TOKEN` / `WECOM_CALLBACK_AES_KEY` | 企微自建应用"接收消息"的 Token 与 EncodingAESKey；两个都给了就以自建应用开企微通道，此时还需要 `WECOM_CORP_ID`、`WECOM_AGENT_ID`、`WECOM_SECRET`（可选 `WECOM_API_BASE`） |
+| `WECOM_BOT_ID` / `WECOM_BOT_SECRET` | 企微智能机器人的 BotID 与长连接 Secret（机器人 API 配置里连接方式选"使用长连接"）；给了就以智能机器人开企微通道，和上一行二选一，两样都给启动报错。`WECOM_BOT_WS_URL` 默认 `wss://openws.work.weixin.qq.com` |
 | `WECOM_BUTTONS` | `off` 时确认类消息一律发编号文本，不发按钮卡片 |
 | `WECOM_SEND_MAX_ATTEMPTS` / `WECOM_RETRY_BASE_S` / `WECOM_RETRY_MAX_S` | 发送失败的重试次数上限（默认 8）与退避（默认 2 秒起、封顶 300 秒） |
 | `WECOM_BREAKER_THRESHOLD` / `WECOM_BREAKER_OPEN_S` | 连续失败多少次熔断（默认 5）、熔断多久（默认 30 秒） |
@@ -92,7 +93,10 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 ## 企微通道
 
-回调地址是 `<本服务>/v1/wecom/callback`，在企微应用的"接收消息"里配置；企微用 GET 校验 URL，之后用 POST 送消息和事件，都按企微的方式验签、解密（[`src/wecom.ts`](src/wecom.ts)）。
+企微通道有两种接法，下面的队列、顺序、重试、熔断、按钮与编号文本、谁能对话都是同一套（[`src/wecom.ts`](src/wecom.ts)）：
+
+- 自建应用：回调地址是 `<本服务>/v1/wecom/callback`，在企微应用的"接收消息"里配置；企微用 GET 校验 URL，之后用 POST 送消息和事件，都按企微的方式验签、解密；发送走应用的 HTTP 接口。回调地址的域名要是企微认的可信域名（备案主体与企业主体相同或有关联），服务器出口 IP 要在企业可信 IP 里。
+- 智能机器人（长连接）：bot 宿主主动连 `wss://openws.work.weixin.qq.com`，用 BotID 与 Secret 订阅，收消息、收按钮点击、发消息都在这条连接上（[`src/aibot.ts`](src/aibot.ts)），不需要回调地址、备案域名和公网 IP。一个机器人同时只能有一条连接，所以多个 bot 宿主副本里只有拿到 Postgres advisory lock 的那个连，它的数据库会话断了就先断开连接；连接断了按退避重连，订阅被拒（BotID 或 Secret 不对）一分钟后再试，被另一处部署接走时等一会儿再接回。文字按 markdown 发；按钮点击要在 5 秒内答复，宿主落账后立即把卡片换成所选项；语音消息按企微给的转写文字处理。还没对真实企微验证的：卡片在长连接下是否可用（不可用时照常退化成编号文本）、主动推送的条件（文档说成员要先给机器人发过消息）、各错误码；断线期间成员发的消息企微不会补发。回调里的 userid 只有机器人由企业超级管理员创建时才是明文，否则是加密 id、对不上成员。
 
 - 单聊：已加入组织的成员发的文字消息成为 `wecom` Trigger，主线程是他在客户端的 `main`，回复通道是企微；同一个 `MsgId` 只算一次。没加入组织、策略关了企微对话（`channels.enabled` 不含 `wecom` 或 `daily_bot.wecom_conversation: false`）、不是文字，各回一句固定的话，不唤醒引擎。每人每分钟超过上限的消息丢弃，提示一次。
 - 发送：`channel.source` 是 `wecom` 的消息发到企微，收件人只能是这个 bot 的主人本人（地址里写了别人的不发，成员之间走投递）；`client` 通道上目的为 attention 的消息也推到企微，result 只在本人没有设备在线时推。推送看策略 `channels.proactive_push` 和 `daily_bot.proactive_push_hours`（发送时判断，时段外的先等，不挡后面的回复）。消息在入 Outbox 的事务里进 `bot_wecom_out`，按成员顺序发：取出时连同"按钮和数字的含义"一起标记为发送中并提交，然后在不持有任何锁的情况下调企微接口，最后再写结果；同一个人排在后面的消息会等前一条发完。失败退避重试，企微不认识收件人就丢弃，连续失败到阈值后暂停一会儿。
@@ -110,4 +114,4 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 
 ## 测试
 
-`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务与改派云端：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口，编排器是替身），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。
+`sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务与改派云端：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口，编排器是替身），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`（`CLOISTER_E2E_WECOM=aibot` 时同一场景走智能机器人长连接，报告 `wecom-aibot.md`）；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。
