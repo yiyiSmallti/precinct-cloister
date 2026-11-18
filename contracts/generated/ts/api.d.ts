@@ -1,6 +1,15 @@
 /* Generated from contracts/v1 by scripts/gen-types.ts. Do not edit. */
 
 /**
+ * POST /v1/access/join. Either code, the single-use WeCom code from the OAuth or QR callback (5 min), or invite_code (1.8.0), a single-use code the admin made for this member (POST /v1/admin/invites); not both.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "join_request".
+ */
+export type JoinRequest = {
+  [k: string]: unknown
+}
+/**
  * Discrete (non-streaming) task progress event emitted by the orchestrator to bot host's task-events Source. approval_request and question go to the user's Router first. Architecture 6.1.
  */
 export type Event = {
@@ -132,17 +141,6 @@ export interface Device {
    * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
    */
   approved_at?: string
-}
-/**
- * POST /v1/access/join. code is the single-use WeCom code from the OAuth or QR callback (5 min).
- *
- * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
- * via the `definition` "join_request".
- */
-export interface JoinRequest {
-  code: string
-  state?: string
-  device: DeviceInfo
 }
 /**
  * Per-user per-org AES-256 key for org workspace and bot workspace data on the device (architecture 4.4).
@@ -1221,4 +1219,56 @@ export interface LocalTaskUpdate {
     answers?: string
     reason?: string
   }
+}
+/**
+ * POST /v1/admin/invites (1.8.0): a single-use invite code for one member, for organizations without WeCom sign-in.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "invite_request".
+ */
+export interface InviteRequest {
+  /**
+   * The member's WeCom userid (the account in 通讯录), so the WeCom channel knows them.
+   */
+  org_user_id: string
+  display_name: string
+  department?: string
+  /**
+   * Default 7 days.
+   */
+  expires_in_s?: number
+}
+/**
+ * An invite (1.8.0). code is only in the answer to POST /v1/admin/invites: it is not stored.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "invite".
+ */
+export interface Invite {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  invite_id: string
+  org_user_id: string
+  display_name: string
+  department?: string
+  state: 'open' | 'used' | 'revoked' | 'expired'
+  code?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  created_at: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  used_at?: string
+  used_by_device?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  revoked_at?: string
 }

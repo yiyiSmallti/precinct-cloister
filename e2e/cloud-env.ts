@@ -130,6 +130,8 @@ export async function startCloud(name: string, opts: {
   watchdog?: Record<string, string>
   /** The gateway address devices are told (gateway_url of a gateway token). Without it, an address nothing answers at. */
   gatewayUrl?: string
+  /** false starts access without a self-built app: no WeCom sign-in, members join with invite codes. */
+  wecomSignIn?: boolean
 } = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
   const baseUrl = process.env.DATABASE_URL
@@ -217,8 +219,10 @@ export async function startCloud(name: string, opts: {
       ...common, PORT: String(port), CLOISTER_PUBLIC_URL: access,
       CLOISTER_SIGNING_KEY: orgKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
       CLOISTER_KEK: randomBytes(32).toString('base64'), CLOISTER_ADMIN_TOKEN: adminToken,
-      WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret,
-      WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url,
+      ...(opts.wecomSignIn === false ? {} : {
+        WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret,
+        WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
+      }),
       CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl
     })
     await ready(access, acc)

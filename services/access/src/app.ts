@@ -1,5 +1,5 @@
 // Access layer HTTP API (contracts/v1/api.md: 接入, 控制台).
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from './audit.ts'
@@ -16,6 +16,36 @@ const DEFAULT_GRACE_DAYS = 7
 const GATEWAY_TOKEN_TTL_S = 60 * 60
 /** The class of an organisation member's bot conversation at the gateway: internal (it is the member's work talk). */
 const BOT_DATA_CLASS = 'internal'
+const INVITE_TTL_S = 7 * 86400
+
+// ---------- invite codes ----------
+// An invite stands in for WeCom sign-in where the organization has none: whoever holds the code joins as the member
+// the admin named, so the code is the credential. 20 characters of Crockford base32 (100 bits) cannot be guessed;
+// only its SHA-256 is stored; a join consumes it in the transaction that registers the device, so it works once and a
+// join that fails leaves it usable. The device still needs approval unless policy says otherwise.
+const INVITE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+const newInviteCode = () => Array.from({ length: 20 }, () => INVITE_ALPHABET[randomInt(32)]).join('').match(/.{4}/g)!.join('-')
+/** What the member typed, as the code it stands for: case, spaces and dashes do not matter; I, L and O read as 1 and 0. */
+export const normalizeInvite = (code: string) => code.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0')
+/** One answer for every code that does not work, so a caller learns nothing about which codes exist. */
+const INVITE_REFUSED = 'the invite code is not valid: it may be mistyped, used, revoked or expired; ask your administrator for a new one'
+const inviteView = (r: any) => ({
+  invite_id: r.invite_id, org_user_id: r.org_user_id, display_name: r.display_name, ...(r.department ? { department: r.department } : {}),
+  state: r.used_at ? 'used' : r.revoked_at ? 'revoked' : new Date(r.expires_at).getTime() <= Date.now() ? 'expired' : 'open',
+  created_at: new Date(r.created_at).toISOString(), expires_at: new Date(r.expires_at).toISOString(),
+  ...(r.used_at ? { used_at: new Date(r.used_at).toISOString(), used_by_device: r.used_by_device } : {}),
+  ...(r.revoked_at ? { revoked_at: new Date(r.revoked_at).toISOString() } : {})
+})
+/** The states of inviteView as SQL, so a listing filters before its limit (the newest rows may all be used). */
+const INVITE_STATE_SQL: Record<string, string> = {
+  open: 'used_at IS NULL AND revoked_at IS NULL AND expires_at > now()',
+  used: 'used_at IS NOT NULL',
+  revoked: 'used_at IS NULL AND revoked_at IS NOT NULL',
+  expired: 'used_at IS NULL AND revoked_at IS NULL AND expires_at <= now()'
+}
+/** Thrown inside the join transaction so that a refused join leaves nothing behind (an invite stays unused). */
+class DeviceLimit extends Error { max: number; constructor(max: number) { super('device limit'); this.max = max } }
+const NO_WECOM = 'WeCom sign-in is not set up for this organization; join with an invite code from your administrator'
 
 export class HttpError extends Error {
   status: number; code: string; extra: Record<string, unknown>
@@ -24,7 +54,7 @@ export class HttpError extends Error {
 
 export interface AppDeps { cfg: Config; db: Db; events: EventHub; wecom?: Wecom }
 
-export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppDeps) {
+export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.wecom) : undefined }: AppDeps) {
   const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 1 << 20 })
   const contracts = loadContracts()
   const signer = new TokenSigner(cfg.signingKeyPem)
@@ -110,6 +140,7 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
 
   // ---------- WeCom round trip ----------
   app.get('/v1/access/wecom/authorize', async (req, reply) => {
+    if (!wecom) throw new HttpError(404, 'not_found', NO_WECOM)
     const q = req.query as Record<string, string>
     const redirect = q.redirect_uri
     if (!redirect || !cfg.clientRedirectAllow.test(redirect)) throw new HttpError(400, 'invalid_request', 'redirect_uri must be a loopback or alcove:// address')
@@ -123,6 +154,7 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
 
   // WeCom redirects here (the app's trusted domain); we forward the code to the client's loopback/alcove:// address.
   app.get('/v1/access/wecom/callback', async (req, reply) => {
+    if (!wecom) throw new HttpError(404, 'not_found', NO_WECOM)
     const q = req.query as Record<string, string>
     const r = await db.query('DELETE FROM oauth_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING client_redirect, client_state', [q.state ?? '', OAUTH_STATE_TTL_S])
     const row = r.rows[0]
@@ -136,13 +168,34 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
   // ---------- join / refresh / leave ----------
   app.post('/v1/access/join', async req => {
     const b = body(req, 'api#/$defs/join_request')
-    const member = await wecom.memberFromCode(b.code)
+    // Who joins: WeCom sign-in says so (code), or the invite the admin made for them (invite_code, 1.8.0).
+    let member: { userid: string; name: string; department: string }
+    const inviteHash = b.invite_code !== undefined ? sha256(normalizeInvite(b.invite_code)) : undefined
+    if (inviteHash) {
+      const inv = (await db.query(`SELECT org_user_id, display_name, department FROM org_invites
+        WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()`, [inviteHash])).rows[0]
+      if (!inv) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+      member = { userid: inv.org_user_id, name: inv.display_name, department: inv.department }
+    } else {
+      if (!wecom) throw new HttpError(400, 'invalid_request', NO_WECOM)
+      member = await wecom.memberFromCode(b.code)
+    }
     const snap = await snapshot(db, cfg.orgId, { org_user_id: member.userid, department: member.department })
     const needApproval = snap.rules?.devices?.require_admin_approval !== false
     const maxDevices = snap.rules?.devices?.max_devices_per_user
     const deviceId = id('dev')
     // Registration and its first grant commit together, so a failed grant leaves no stranded device behind.
-    const out = await tx(db, async c => {
+    let inviteId: string | undefined
+    let out: Record<string, unknown>
+    try { out = await tx(db, async c => {
+      if (inviteHash) {
+        // Taken here, in the transaction: two joins with one code cannot both pass (the second waits on the row and
+        // then finds it used), and anything below that refuses the join rolls this back.
+        const used = await c.query(`UPDATE org_invites SET used_at = now(), used_by_device = $2
+          WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now() RETURNING invite_id`, [inviteHash, deviceId])
+        if (!used.rowCount) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+        inviteId = used.rows[0].invite_id
+      }
       await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
         ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, [member.userid, member.name, member.department])
       // The member's row lock is the one a departure holds: from here on a departure has either committed (its job is
@@ -154,18 +207,19 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
       await c.query('UPDATE users SET left_at = NULL WHERE org_user_id = $1 AND left_at IS NOT NULL', [member.userid])
       if (typeof maxDevices === 'number') {
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
-        if (n >= maxDevices) return null
+        if (n >= maxDevices) throw new DeviceLimit(maxDevices)
       }
       await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
         needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : 'policy'])
-      await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`, reason: needApproval ? 'pending admin approval' : 'auto-approved by policy' })
+      await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`,
+        reason: [needApproval ? 'pending admin approval' : 'auto-approved by policy', ...(inviteId ? [`joined with invite ${inviteId}`] : [])].join('; ') })
       return grant(deviceId, c)
-    })
-    if (!out) {
+    }) } catch (e) {
+      if (!(e instanceof DeviceLimit)) throw e
       // Written outside the transaction so the denial stays on record.
-      await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${maxDevices}` })
-      throw new HttpError(403, 'forbidden', `device limit reached (${maxDevices})`)
+      await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${e.max}` })
+      throw new HttpError(403, 'forbidden', `device limit reached (${e.max})`)
     }
     return out
   })
@@ -473,6 +527,52 @@ export function buildApp({ cfg, db, events, wecom = new Wecom(cfg.wecom) }: AppD
     args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
     const r = await db.query(`SELECT record FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`, args)
     return r.rows.map(x => x.record)
+  })
+
+  // ---------- invites (1.8.0) ----------
+  app.post('/v1/admin/invites', async (req, reply) => {
+    const actor = adminAuth(req)
+    const b = body(req, 'api#/$defs/invite_request')
+    const code = newInviteCode()
+    const inviteId = id('inv')
+    const row = await tx(db, async c => {
+      const r = await c.query(`INSERT INTO org_invites(invite_id, code_hash, org_user_id, display_name, department, created_by, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7)) RETURNING *`,
+      [inviteId, sha256(normalizeInvite(code)), b.org_user_id, b.display_name, b.department ?? '', actor, b.expires_in_s ?? INVITE_TTL_S])
+      await audit(c, { origin: 'access', actor, action: 'invite.create', resource: `invite:${inviteId}`, reason: `for ${b.org_user_id}` })
+      return r.rows[0]
+    })
+    // The only time the code is shown: it is not stored, so a lost code is revoked and made again.
+    return reply.code(201).send({ ...inviteView(row), code })
+  })
+  app.get('/v1/admin/invites', async req => {
+    adminAuth(req)
+    const q = req.query as Record<string, string>
+    const where: string[] = []; const args: unknown[] = []
+    if (q.state && q.state !== 'all') {
+      const cond = INVITE_STATE_SQL[q.state]
+      if (!cond) throw new HttpError(400, 'invalid_request', 'state is one of open, used, revoked, expired, all')
+      where.push(cond)
+    }
+    if (q.org_user_id) { args.push(q.org_user_id); where.push(`org_user_id = $${args.length}`) }
+    // The next page: the invites listed after this one.
+    if (q.before) { args.push(q.before); where.push(`(created_at, invite_id) < (SELECT created_at, invite_id FROM org_invites WHERE invite_id = $${args.length})`) }
+    args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
+    const r = await db.query(`SELECT * FROM org_invites ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, invite_id DESC LIMIT $${args.length}`, args)
+    return r.rows.map(inviteView)
+  })
+  app.delete('/v1/admin/invites/:id', async (req, reply) => {
+    const actor = adminAuth(req)
+    const inviteId = (req.params as { id: string }).id
+    const done = await tx(db, async c => {
+      const r = await c.query('UPDATE org_invites SET revoked_at = now() WHERE invite_id = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING invite_id', [inviteId])
+      if (r.rowCount) { await audit(c, { origin: 'access', actor, action: 'invite.revoke', resource: `invite:${inviteId}` }); return true }
+      const cur = (await c.query('SELECT used_at, revoked_at FROM org_invites WHERE invite_id = $1', [inviteId])).rows[0]
+      if (!cur) throw new HttpError(404, 'not_found', 'no such invite')
+      if (cur.used_at) throw new HttpError(409, 'conflict', 'the invite was already used; revoke the device it registered instead')
+      return true // already revoked
+    })
+    return done && reply.code(204).send()
   })
 
   app.get('/v1/admin/policy/layers', async req => {
