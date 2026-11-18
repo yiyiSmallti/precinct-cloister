@@ -28,6 +28,7 @@
 //   - Messages sent while the connection is down are not delivered again by WeCom (not documented either way). They
 //     are lost; the member sees no reply. Callbacks may repeat, which the channel already handles by message id.
 import pg from 'pg'
+import WebSocket from 'ws'
 import { randomUUID } from 'node:crypto'
 import { WecomApiError } from './wecom.ts'
 
@@ -51,6 +52,11 @@ export interface AibotOptions {
 
 /** Advisory lock key: one replica of the bot host per database holds the bot's connection. */
 const LOCK_KEY = 727_102
+/** How long a close may wait for the peer's answer. A peer that has gone silent (a network blackhole, no TCP
+ *  close) never answers: without a deadline the socket would sit in CLOSING with the lock held, so no replica, this
+ *  one included, would connect again. Past it the socket is destroyed (ws's terminate(); Node's built-in WebSocket
+ *  has no way to, and would leave one open socket behind per retry). */
+const CLOSE_WAIT_MS = 5000
 
 export class AibotConnection {
   private o: Required<Omit<AibotOptions, 'onReady'>> & Pick<AibotOptions, 'onReady'>
@@ -62,6 +68,8 @@ export class AibotConnection {
   /** Inbound frames of one member are handled in order; members do not wait for each other. */
   private chains = new Map<string, Promise<void>>()
   private running?: Promise<void>
+  /** Closes the current connection; see CLOSE_WAIT_MS. */
+  private drop?: () => void
 
   constructor(o: AibotOptions) {
     this.o = { heartbeatS: 30, ackTimeoutS: 10, takeoverWaitS: 60, ...o }
@@ -73,7 +81,7 @@ export class AibotConnection {
   async stop() {
     this.stopped = true
     this.wake?.()
-    this.ws?.close()
+    this.drop?.()
     await this.running?.catch(() => {})
   }
 
@@ -113,13 +121,13 @@ export class AibotConnection {
       let wait = backoff
       const lock = new pg.Client({ connectionString: this.o.databaseUrl })
       try {
-        lock.on('error', () => this.ws?.close())
+        lock.on('error', () => this.drop?.())
         await lock.connect()
         // Only the holder of the lock connects; the others look again now and then.
         while (!this.stopped && !(await lock.query('SELECT pg_try_advisory_lock($1) AS ok', [LOCK_KEY])).rows[0].ok) await this.pause(5000)
         if (this.stopped) break
         // The lock lives in this session: when it ends, another replica may take the bot, so this one lets go first.
-        lock.on('end', () => this.ws?.close())
+        lock.on('end', () => this.drop?.())
         const outcome = await this.connect()
         if (outcome === 'subscribed') backoff = 1000
         wait = outcome === 'refused' ? 60_000 : outcome === 'taken' ? this.o.takeoverWaitS * 1000 : backoff
@@ -144,6 +152,25 @@ export class AibotConnection {
       let heard = Date.now()
       const ws = this.ws = new WebSocket(this.o.url)
       let beat: NodeJS.Timeout | undefined
+      let done = false
+      // Ends this connection whether or not the peer ever answers the close.
+      const finish = () => {
+        if (done) return
+        done = true
+        if (beat) clearInterval(beat)
+        ws.onopen = ws.onmessage = ws.onclose = null
+        ws.terminate() // the socket goes too, not only this end's interest in it
+        this.subscribed = false
+        if (this.ws === ws) { this.ws = undefined; this.drop = undefined }
+        for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new WecomApiError(-1, 'WeCom: the long connection closed')); this.pending.delete(id) }
+        resolve(outcome)
+      }
+      const drop = this.drop = () => {
+        if (done) return
+        if (beat) { clearInterval(beat); beat = undefined }
+        ws.close() // before it is open, ws gives up the handshake (and reports the close)
+        setTimeout(finish, CLOSE_WAIT_MS).unref()
+      }
       ws.onopen = async () => {
         try {
           await this.request('aibot_subscribe', { bot_id: this.o.botId, secret: this.o.secret })
@@ -153,11 +180,11 @@ export class AibotConnection {
           this.o.onReady?.()
         } catch (e) {
           if (e instanceof WecomApiError && e.errcode !== -1) { outcome = 'refused'; this.o.log(`wecom bot: subscribe refused (${e.message}); check WECOM_BOT_ID and WECOM_BOT_SECRET`) }
-          ws.close()
+          drop()
           return
         }
         beat = setInterval(() => {
-          if (Date.now() - heard > this.o.heartbeatS * 2500) { this.o.log('wecom bot: nothing heard for too long; reconnecting'); ws.close(); return }
+          if (Date.now() - heard > this.o.heartbeatS * 2500) { this.o.log('wecom bot: nothing heard for too long; reconnecting'); drop(); return }
           ws.send(JSON.stringify({ cmd: 'ping', headers: { req_id: randomUUID() } }))
         }, this.o.heartbeatS * 1000)
       }
@@ -174,14 +201,9 @@ export class AibotConnection {
           if (p) { this.pending.delete(f.headers.req_id); clearTimeout(p.timer); p.resolve(f) }
         }
       }
-      ws.onerror = () => { /* the close that follows does the work */ }
-      ws.onclose = () => {
-        if (beat) clearInterval(beat)
-        this.subscribed = false
-        if (this.ws === ws) this.ws = undefined
-        for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new WecomApiError(-1, 'WeCom: the long connection closed')); this.pending.delete(id) }
-        resolve(outcome)
-      }
+      // The close that follows does the work. A listener stays after finish(): ws throws on an unheard error.
+      ws.on('error', () => {})
+      ws.onclose = finish
     })
   }
 
