@@ -149,6 +149,15 @@ export async function startCloud(name: string, opts: {
   const baseUrl = process.env.DATABASE_URL
   if (!baseUrl) { console.error('DATABASE_URL is required'); process.exit(2) }
   if (sandbox && process.getuid?.() !== 0) { console.error(`${name} runs real containers and must run as root`); process.exit(2) }
+  // CLOISTER_E2E_REAL_BOT names a file with a real smart bot's WECOM_BOT_ID and WECOM_BOT_SECRET (BOT_ID and SECRET
+  // also do): the bot host then talks to that bot in real WeCom, for trying the chain by hand (serve.ts). The fake
+  // WeCom stays up for the sign-in, which a smart bot has none of. Read before anything is created, so a file that is
+  // missing or incomplete leaves no database or folder behind.
+  let realBot: ReturnType<typeof readBotFile> | undefined
+  if (process.env.CLOISTER_E2E_REAL_BOT) {
+    try { realBot = readBotFile(process.env.CLOISTER_E2E_REAL_BOT) }
+    catch (e) { console.error(`CLOISTER_E2E_REAL_BOT: ${(e as Error).message}`); process.exit(2) }
+  }
 
   const work = mkdtempSync(join(tmpdir(), `cloister-${name}-`))
   const dbName = `cloister_e2e_${randomBytes(4).toString('hex')}`
@@ -158,10 +167,6 @@ export async function startCloud(name: string, opts: {
   const dbUrl = new URL(baseUrl); dbUrl.pathname = `/${dbName}`
 
   // CLOISTER_E2E_WECOM=aibot runs the WeCom channel as a smart bot on its long connection instead of the app callback.
-  // CLOISTER_E2E_REAL_BOT names a file with a real smart bot's WECOM_BOT_ID and WECOM_BOT_SECRET (BOT_ID and SECRET
-  // also do): the bot host then talks to that bot in real WeCom, for trying the chain by hand (serve.ts). The fake
-  // WeCom stays up for the sign-in, which a smart bot has none of.
-  const realBot = process.env.CLOISTER_E2E_REAL_BOT ? readBotFile(process.env.CLOISTER_E2E_REAL_BOT) : undefined
   const wecomTransport = realBot || process.env.CLOISTER_E2E_WECOM === 'aibot' ? 'aibot' as const : 'app' as const
   const wecom = await startFakeWecom({ ...(opts.members ? { members: opts.members } : {}), transport: wecomTransport })
   // The app's callback Token and EncodingAESKey (43 characters of base64 for 32 bytes).
