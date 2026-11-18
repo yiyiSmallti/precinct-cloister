@@ -28,6 +28,7 @@
 //   - Messages sent while the connection is down are not delivered again by WeCom (not documented either way). They
 //     are lost; the member sees no reply. Callbacks may repeat, which the channel already handles by message id.
 import pg from 'pg'
+import WebSocket from 'ws'
 import { randomUUID } from 'node:crypto'
 import { WecomApiError } from './wecom.ts'
 
@@ -52,8 +53,9 @@ export interface AibotOptions {
 /** Advisory lock key: one replica of the bot host per database holds the bot's connection. */
 const LOCK_KEY = 727_102
 /** How long a close may wait for the peer's answer. A peer that has gone silent (a network blackhole, no TCP
- *  close) never answers, and Node's WebSocket has no timeout of its own: the socket would sit in CLOSING with the
- *  lock held, so no replica, this one included, would connect again. */
+ *  close) never answers: without a deadline the socket would sit in CLOSING with the lock held, so no replica, this
+ *  one included, would connect again. Past it the socket is destroyed (ws's terminate(); Node's built-in WebSocket
+ *  has no way to, and would leave one open socket behind per retry). */
 const CLOSE_WAIT_MS = 5000
 
 export class AibotConnection {
@@ -156,7 +158,8 @@ export class AibotConnection {
         if (done) return
         done = true
         if (beat) clearInterval(beat)
-        ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
+        ws.onopen = ws.onmessage = ws.onclose = null
+        ws.terminate() // the socket goes too, not only this end's interest in it
         this.subscribed = false
         if (this.ws === ws) { this.ws = undefined; this.drop = undefined }
         for (const [id, p] of this.pending) { clearTimeout(p.timer); p.reject(new WecomApiError(-1, 'WeCom: the long connection closed')); this.pending.delete(id) }
@@ -165,7 +168,7 @@ export class AibotConnection {
       const drop = this.drop = () => {
         if (done) return
         if (beat) { clearInterval(beat); beat = undefined }
-        try { ws.close() } catch { /* not open yet, or already closing */ }
+        ws.close() // before it is open, ws gives up the handshake (and reports the close)
         setTimeout(finish, CLOSE_WAIT_MS).unref()
       }
       ws.onopen = async () => {
@@ -198,7 +201,8 @@ export class AibotConnection {
           if (p) { this.pending.delete(f.headers.req_id); clearTimeout(p.timer); p.resolve(f) }
         }
       }
-      ws.onerror = () => { /* the close that follows does the work */ }
+      // The close that follows does the work. A listener stays after finish(): ws throws on an unheard error.
+      ws.on('error', () => {})
       ws.onclose = finish
     })
   }
