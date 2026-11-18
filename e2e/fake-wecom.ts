@@ -84,6 +84,15 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   const sent: { touser: string; msgtype: string; text?: string; card?: any; response_code?: string; at: number }[] = []
   const cardUpdates: { userids: string[]; response_code: string; label: string }[] = []
   let failSends = 0
+  let loseAnswers = 0
+  /** task_ids of the cards sent so far: WeCom takes each once (42014 after that). */
+  const taskIds = new Set<string>()
+  /** What WeCom says to a card it has seen; otherwise records the card (and its task_id). */
+  const takeCard = (card: any) => {
+    if (card?.task_id && taskIds.has(card.task_id)) return { errcode: 42014, errmsg: 'taskid has existed or empty or exceed max len' }
+    if (card?.task_id) taskIds.add(card.task_id)
+    return undefined
+  }
   let sendDelayMs = 0
   let cards = true
   let cb: { url: string; token: string; aesKey: string; agentId: string } | undefined
@@ -121,8 +130,11 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       if (!members.has(b.chatid)) return answer(81013, 'user invalid')
       if (b.msgtype === 'template_card' && !cards) return answer(40008, 'invalid message type')
       const card = b.msgtype === 'template_card'
+      const seen = card ? takeCard(b.template_card) : undefined
+      if (seen) return answer(seen.errcode, seen.errmsg)
       sent.push({ touser: b.chatid, msgtype: card ? 'template_card' : 'text', text: b.markdown?.content, card: b.template_card,
         response_code: card ? randomBytes(8).toString('hex') : undefined, at: Date.now() })
+      if (loseAnswers > 0) { loseAnswers--; conn.kill(); return }
       if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs))
       return answer()
     }
@@ -226,9 +238,12 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
       if (failSends > 0) { failSends--; res.writeHead(502); return res.end('bad gateway') }
       if (!members.has(b.touser)) return json({ errcode: 81013, errmsg: 'user & party & tag all invalid' })
       if (b.msgtype === 'template_card' && !cards) return json({ errcode: 40008, errmsg: 'invalid message type' })
+      const seen = b.msgtype === 'template_card' ? takeCard(b.template_card) : undefined
+      if (seen) return json(seen)
       const response_code = b.msgtype === 'template_card' ? randomBytes(8).toString('hex') : undefined
       // The member sees the message now; the app gets its answer after the delay, if one is set.
       sent.push({ touser: b.touser, msgtype: b.msgtype, text: b.text?.content, card: b.template_card, response_code, at: Date.now() })
+      if (loseAnswers > 0) { loseAnswers--; res.writeHead(504); return res.end('gateway timeout') }
       if (sendDelayMs) await new Promise(r => setTimeout(r, sendDelayMs))
       return json({ errcode: 0, errmsg: 'ok', msgid: randomBytes(8).toString('hex'), ...(response_code ? { response_code } : {}) })
     }
@@ -284,6 +299,8 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     delaySends(ms: number) { sendDelayMs = ms },
     /** The next n message sends fail with HTTP 502. */
     failSends(n: number) { failSends = n },
+    /** The next n message sends reach the member but their answer is lost (HTTP 504; the long connection drops). */
+    loseAnswers(n: number) { loseAnswers = n },
     /** false makes template_card sends fail with errcode 40008, as for an app or client without card support. */
     setCards(on: boolean) { cards = on },
     say,

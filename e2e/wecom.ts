@@ -276,6 +276,14 @@ try {
   await eng.send({ id: 'out_o1', channel: wecomCh('zhangsan'), kind: 'reply', text: '顺序一' })
   await sleep(800)
   step('the engine resending a message id does not send it to WeCom twice', sentTo('zhangsan').filter(s => s.text === '顺序一').length === 1)
+  wecom.loseAnswers(1)
+  await eng.send({ id: 'out_lost', channel: wecomCh('zhangsan'), kind: 'reply', text: '报价单可以发给客户了吗？', actions: [{ id: 'lost_ok', kind: 'confirm', label: '发' }, { id: 'lost_no', kind: 'reject', label: '不发' }] })
+  const lost = await until(async () => (await db.query("SELECT state, attempts FROM bot_wecom_out WHERE message_id = 'out_lost' AND state IN ('sent', 'dropped')")).rows[0], 20000)
+  const lostPrompt = (await db.query("SELECT mode FROM bot_wecom_prompts WHERE message_id = 'out_lost'")).rows[0]
+  const lostShown = sentTo('zhangsan').filter(s => (s.card?.main_title?.title ?? s.text ?? '').includes('报价单可以发给客户了吗'))
+  step('卡片送到了、应答却丢了：重发时企微回 42014（task_id 已存在），bot 宿主当作已发出，成员只看到这一张卡片，不会再补一条带编号的文字',
+    lost?.state === 'sent' && lost.attempts === 1 && lostPrompt?.mode === 'card' && lostShown.length === 1 && lostShown[0].msgtype === 'template_card',
+    { lost, lostPrompt, shown: lostShown.map(s => s.msgtype) })
   wecom.failSends(3)
   const tb = Date.now()
   await eng.send({ id: 'out_b1', channel: wecomCh('zhangsan'), kind: 'reply', text: '熔断之后' })

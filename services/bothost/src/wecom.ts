@@ -77,6 +77,10 @@ export class WecomApiError extends Error {
 }
 /** errcodes that will not go away by retrying: the recipient is unknown or outside the app's visible range. */
 const PERMANENT = new Set([40003, 40031, 60011, 60111, 81013, 82001])
+/** A card whose task_id WeCom has seen: it went out before, when a send's answer was lost (a timeout, a dropped long
+ *  connection) and the send was tried again. task_id is per member and message, so it is this very card. Seen on the
+ *  real smart bot (2026-11-18); the app API shares the errcode table. */
+const CARD_ALREADY_SENT = 42014
 
 export class WecomApi {
   private cfg: AppConfig
@@ -388,12 +392,18 @@ export class WecomChannel {
       if (mode === 'card') {
         try { res = await this.transport.sendCard(row.touser, renderCard(row.org_user_id, m, opts)) }
         catch (e) {
+          // Already in the chat: sending the numbered text as well would show the member the question twice. The
+          // response_code of that first send is lost; a click carries its own.
+          if (e instanceof WecomApiError && e.errcode === CARD_ALREADY_SENT) { res = {} }
           // Cards are not available to every app and client; anything but a transport or rate problem degrades to text.
-          if (!(e instanceof WecomApiError) || e.errcode === -1 || e.errcode === 45009 || PERMANENT.has(e.errcode)) throw e
-          mode = 'text'
-          // Before the numbered text goes out, its prompt must already say `text`: a number answered while that send
-          // is still in flight is only understood when the prompt is the open numbered one.
-          if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
+          else if (!(e instanceof WecomApiError) || e.errcode === -1 || e.errcode === 45009 || PERMANENT.has(e.errcode)) throw e
+          else {
+            mode = 'text'
+            // Before the numbered text goes out, its prompt must already say `text`: a number answered while that send
+            // is still in flight is only understood when the prompt is the open numbered one. A card already in the
+            // chat never passes through here, so it is never offered as a numbered question.
+            if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
+          }
         }
       }
       if (mode === 'text') res = await this.transport.sendText(row.touser, renderText(m, opts, opts.length > 0))
