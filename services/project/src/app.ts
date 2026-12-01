@@ -7,6 +7,7 @@ import type { Config } from './config.ts'
 import { device, field, member, obj, Problem } from './access.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
+import { registerWeb } from './web.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
@@ -322,6 +323,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(closed.anomaly === 'gitea_retirement_pending' ? 202 : 200).send(closed)
   })
   registerFileReads(app, db, cfg, user)
+  registerWeb(app, db, cfg)
   return app
 }
 

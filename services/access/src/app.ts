@@ -17,6 +17,8 @@ const GATEWAY_TOKEN_TTL_S = 60 * 60
 /** The class of an organisation member's bot conversation at the gateway: internal (it is the member's work talk). */
 const BOT_DATA_CLASS = 'internal'
 const INVITE_TTL_S = 7 * 86400
+/** A web sign-in ticket only carries the browser from access to the board, right away. */
+const WEB_TICKET_TTL_S = 60
 
 // ---------- invite codes ----------
 // An invite stands in for WeCom sign-in where the organization has none: whoever holds the code joins as the member
@@ -46,6 +48,9 @@ const INVITE_STATE_SQL: Record<string, string> = {
 /** Thrown inside the join transaction so that a refused join leaves nothing behind (an invite stays unused). */
 class DeviceLimit extends Error { max: number; constructor(max: number) { super('device limit'); this.max = max } }
 const NO_WECOM = 'WeCom sign-in is not set up for this organization; join with an invite code from your administrator'
+const NO_WEB = 'web sign-in needs WeCom sign-in and CLOISTER_WEB_BOARD_URL'
+/** A page of the board to come back to after sign-in; anything else (another site, another service) is refused. */
+export const boardPath = (r: unknown) => typeof r === 'string' && /^\/board(\/[\w-]+)*\/?(#[\w\-/]*)?$/.test(r) ? r : '/board/'
 
 export class HttpError extends Error {
   status: number; code: string; extra: Record<string, unknown>
@@ -165,6 +170,49 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     return reply.redirect(to.toString(), 302)
   })
 
+  // ---------- web sign-in for the project board ----------
+  // The board (services/project at CLOISTER_WEB_BOARD_URL) sends the browser here. WeCom signs the member in; access
+  // hands the board a ticket good once and for a minute, which the board trades for its own session cookie
+  // (services/project/src/web.ts), so the cookie is the board's whatever hosts the two services sit on. Only a member
+  // with an approved device gets in: the web is one more way into what their devices can already reach.
+  app.get('/v1/access/web/login', async (req, reply) => {
+    if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
+    const q = req.query as Record<string, string>
+    const state = randomBytes(16).toString('hex')
+    await db.query('DELETE FROM web_login_states WHERE created_at < now() - make_interval(secs => $1)', [OAUTH_STATE_TTL_S])
+    await db.query('INSERT INTO web_login_states(state, return_to) VALUES ($1, $2)', [state, boardPath(q.return)])
+    // Inside the WeCom client the member is signed in already (web OAuth); a browser elsewhere scans a QR code.
+    const mode = /wxwork/i.test(req.headers['user-agent'] ?? '') ? 'web' : 'qr'
+    return reply.redirect(wecom.authorizeUrl(mode, new URL('/v1/access/web/callback', cfg.publicUrl).toString(), state), 302)
+  })
+
+  app.get('/v1/access/web/callback', async (req, reply) => {
+    if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
+    const q = req.query as Record<string, string>
+    const row = (await db.query('DELETE FROM web_login_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING return_to', [q.state ?? '', OAUTH_STATE_TTL_S])).rows[0]
+    if (!row || !q.code) throw new HttpError(400, 'invalid_request', 'unknown or expired state, or missing code')
+    const refuse = (why: string) => reply.redirect(new URL('/board/?login_error=' + why, cfg.webBoardUrl).toString(), 302)
+    let member: Awaited<ReturnType<Wecom['memberFromCode']>>
+    try { member = await wecom.memberFromCode(q.code) } catch (e) {
+      if (e instanceof WecomError) return refuse('wecom')
+      throw e
+    }
+    const known = await db.query(`SELECT 1 FROM users u WHERE u.org_user_id = $1 AND u.left_at IS NULL
+      AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')`, [member.userid])
+    if (!known.rowCount) {
+      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'no approved device' })
+      return refuse('not_member')
+    }
+    const ticket = secret('wbt')
+    await db.query('DELETE FROM web_tickets WHERE expires_at < now()')
+    await db.query('INSERT INTO web_tickets(ticket_hash, org_user_id, return_to, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))',
+      [sha256(ticket), member.userid, row.return_to, WEB_TICKET_TTL_S])
+    await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}` })
+    const to = new URL('/v1/project/web/session', cfg.webBoardUrl)
+    to.searchParams.set('ticket', ticket)
+    return reply.header('referrer-policy', 'no-referrer').redirect(to.toString(), 302)
+  })
+
   // ---------- join / refresh / leave ----------
   app.post('/v1/access/join', async req => {
     const b = body(req, 'api#/$defs/join_request')
@@ -260,6 +308,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     }
     await c.query('UPDATE workspace_keys SET retired_at = now() WHERE org_user_id = $1 AND retired_at IS NULL', [user])
     await c.query('DELETE FROM gateway_tokens WHERE org_user_id = $1', [user])
+    await c.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1 AND revoked_at IS NULL', [user])
+    await c.query('DELETE FROM web_tickets WHERE org_user_id = $1', [user])
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
     await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
     await c.query("SELECT pg_notify('cloister_leave', $1)", [user])

@@ -97,6 +97,11 @@ jobs:
         run: npm run e2e:serve-check
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: The web board signs members in with WeCom, refuses everyone else and ends sessions when access ends
+        if: always()
+        run: npm run e2e:web-board
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:

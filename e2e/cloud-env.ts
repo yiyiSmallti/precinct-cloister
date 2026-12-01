@@ -257,7 +257,8 @@ export async function startCloud(name: string, opts: {
         WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret,
         WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
       }),
-      CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl
+      CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl,
+      ...(opts.project ? { CLOISTER_WEB_BOARD_URL: project } : {})
     })
     await ready(access, acc)
     const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {
@@ -317,6 +318,7 @@ export async function startCloud(name: string, opts: {
         ...common, PORT: String(port + 6), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(), CLOISTER_PROJECT_URL: project,
         CLOISTER_BOTHOST_URL: bothost, CLOISTER_SYNC_URL: sync, CLOISTER_ORCHESTRATOR_URL: orch,
+        CLOISTER_WEB_BOARD_URL: project, CLOISTER_ACCESS_PUBLIC_URL: access,
         ...opts.projectEnv
       })
       await ready(project, prj)

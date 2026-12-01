@@ -26,6 +26,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_GATEWAY_SECRET` | gatehouse-cloister 调 `/v1/gateway/*` 时带的服务密钥；不设则这两个接口返回 503 |
 | `CLOISTER_GATEWAY_URL` | 下发给设备的 Gatehouse 地址（`gateway_token` 响应的 `gateway_url`） |
 | `CLOISTER_CLIENT_REDIRECT_ALLOW` | 允许接收企微 code 的客户端回跳地址（正则），默认只允许本机回环与 `alcove://` |
+| `CLOISTER_WEB_BOARD_URL` | 网页看板（project 服务的 `/board`）的对外地址；设了才开放网页登录 `/v1/access/web/*`，还需要企微自建应用。网页登录的回调 `<CLOISTER_PUBLIC_URL>/v1/access/web/callback` 同样要在可信域名下 |
 
 ## 设计要点
 

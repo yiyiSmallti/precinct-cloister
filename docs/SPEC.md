@@ -164,7 +164,7 @@ Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliv
 
 webhook 会丢：每 5 分钟按开着的交付单向 Gitea 对一次 PR 状态，补上漏掉的事件。
 
-**看板与通知。** `GET /v1/projects/{id}/board` 返回各列的 Issue 和按负责人汇总的负载（已分派 + 进行中的数量算忙），看板页轮询或订阅客户端长连接上的 `project.changed`。看板首期做在 Alcove 里（Dovetail `cloister` 插件的页面），控制台只给管理员一个跨项目的只读总览。「请评审」「被退回」「已完成」经 bothost 的 Outbox 推给相关的人，走现有的客户端与企微通道。
+**看板与通知。** `GET /v1/projects/{id}/board` 返回各列的 Issue 和按负责人汇总的负载（已分派 + 进行中的数量算忙），看板页轮询或订阅客户端长连接上的 `project.changed`。看板首期做在 Alcove 里（Dovetail `cloister` 插件的页面），控制台只给管理员一个跨项目的只读总览。浏览器里另有同样功能的网页看板（project 服务的 `/board`）：成员用企微登录，只有已加入且有已获批设备的成员拿得到会话，会话与设备的 org_token 走同一套项目权限，见 `services/project/README.md`。「请评审」「被退回」「已完成」经 bothost 的 Outbox 推给相关的人，走现有的客户端与企微通道。
 
 **权限与策略。** 项目负责人管成员和仓库；项目成员能开 Issue、能派给项目里任何成员的 bot、能评审。策略加 `projects.enabled`（默认开）和 `projects.code.auto_merge`（默认关）。所有转换、评审、写回、合并写审计，`actor` 是人或 `project`，`on_behalf_of` 是 Issue 创建人。
 

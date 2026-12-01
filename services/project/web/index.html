@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>项目看板</title>
+<link rel="stylesheet" href="/board/board.css">
+<script type="module" src="/board/board.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="mark" href="/board/"><span class="arch" aria-hidden="true"></span>项目看板</a>
+  <div class="switch" id="switch" hidden></div>
+  <div class="who" id="who" hidden></div>
+</header>
+<main id="main" aria-live="polite"></main>
+<aside class="drawer" id="drawer" aria-label="Issue" hidden></aside>
+<div class="scrim" id="scrim" hidden></div>
+<dialog id="dialog"></dialog>
+<div class="toast" id="toast" role="status" hidden></div>
+<noscript>看板需要启用 JavaScript。</noscript>
+</body>
+</html>

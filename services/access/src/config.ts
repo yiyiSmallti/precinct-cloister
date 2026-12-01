@@ -23,6 +23,8 @@ export interface Config {
     openBase: string
     loginBase: string
   }
+  /** Where services/project serves the web board (origin, no path); unset turns web sign-in off. */
+  webBoardUrl?: string
   /** Allowed client redirect targets after the WeCom round trip. */
   clientRedirectAllow: RegExp
   /** Initial edition policy rules (JSON file), loaded when no edition layer exists. */
@@ -62,6 +64,7 @@ export function loadConfig(env = process.env): Config {
       openBase: env.WECOM_OPEN_BASE ?? 'https://open.weixin.qq.com',
       loginBase: env.WECOM_LOGIN_BASE ?? 'https://login.work.weixin.qq.com'
     } : undefined,
+    webBoardUrl: env.CLOISTER_WEB_BOARD_URL ? new URL(env.CLOISTER_WEB_BOARD_URL).origin : undefined,
     // Alcove listens on loopback or registers a custom scheme; nothing else may receive a WeCom code.
     clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
     editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE,
