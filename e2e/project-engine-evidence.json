@@ -1,0 +1,1399 @@
+{
+  "boards": {
+    "review": {
+      "issues": [
+        {
+          "id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "核验答案交付和审批闭环",
+          "body": "用一段话说明 FTP 的数据连接模式，并提供出处。",
+          "kind": "answer",
+          "review": true,
+          "repo": null,
+          "state": "review",
+          "generation": 1,
+          "ticket_id": "7805daecc387d519577c1f4b3587107e",
+          "trigger_id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+          "accepted_at": "2026-12-01T07:58:08.933Z",
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:58:04.245Z",
+          "updated_at": "2026-12-01T07:58:08.933Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "Bot 负责人"
+        },
+        {
+          "user_id": "wangwu",
+          "role": "member",
+          "display_name": "独立审批人"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "Issue 创建人"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "wangwu",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "round": 1,
+          "kind": "answer",
+          "reference": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          },
+          "state": "open",
+          "ci": null,
+          "report_key": "[\"560998ef7ee0ac727faec36c048e3d46\",\"2026-12-01T07:58:08.591Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:58:08.933Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:58:04.245Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "7805daecc387d519577c1f4b3587107e"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "started",
+          "actor": "project",
+          "state": "running",
+          "detail": {},
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        }
+      ],
+      "repos": []
+    },
+    "completed": {
+      "issues": [
+        {
+          "id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "核验答案交付和审批闭环",
+          "body": "用一段话说明 FTP 的数据连接模式，并提供出处。",
+          "kind": "answer",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "7805daecc387d519577c1f4b3587107e",
+          "trigger_id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+          "accepted_at": "2026-12-01T07:58:08.933Z",
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:58:04.245Z",
+          "updated_at": "2026-12-01T07:58:09.042Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "Bot 负责人"
+        },
+        {
+          "user_id": "wangwu",
+          "role": "member",
+          "display_name": "独立审批人"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "Issue 创建人"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "wangwu",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "round": 1,
+          "kind": "answer",
+          "reference": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"560998ef7ee0ac727faec36c048e3d46\",\"2026-12-01T07:58:08.591Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:58:08.933Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:58:04.245Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "7805daecc387d519577c1f4b3587107e"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "started",
+          "actor": "project",
+          "state": "running",
+          "detail": {},
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "approved",
+          "actor": "wangwu",
+          "state": "review",
+          "detail": {
+            "text": "内容与出处核对通过。",
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:09.042Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "merged",
+          "actor": "wangwu",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:09.042Z"
+        }
+      ],
+      "repos": []
+    },
+    "fileRunning": {
+      "issues": [
+        {
+          "id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "核验答案交付和审批闭环",
+          "body": "用一段话说明 FTP 的数据连接模式，并提供出处。",
+          "kind": "answer",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "7805daecc387d519577c1f4b3587107e",
+          "trigger_id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+          "accepted_at": "2026-12-01T07:58:08.933Z",
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:58:04.245Z",
+          "updated_at": "2026-12-01T07:58:09.042Z"
+        },
+        {
+          "id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "核验文件任务通过宿主启动",
+          "body": "把测试文本写入项目文件。",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "running",
+          "generation": 1,
+          "ticket_id": "d20eb9259ec5f5986996ab6ea467259c",
+          "trigger_id": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+          "accepted_at": "2026-12-01T07:58:09.996Z",
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:58:09.465Z",
+          "updated_at": "2026-12-01T07:58:16.656Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "Bot 负责人"
+        },
+        {
+          "user_id": "wangwu",
+          "role": "member",
+          "display_name": "独立审批人"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "Issue 创建人"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 1
+        },
+        {
+          "user_id": "wangwu",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "round": 1,
+          "kind": "answer",
+          "reference": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"560998ef7ee0ac727faec36c048e3d46\",\"2026-12-01T07:58:08.591Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:58:08.933Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:58:04.245Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "7805daecc387d519577c1f4b3587107e"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "started",
+          "actor": "project",
+          "state": "running",
+          "detail": {},
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:08.933Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "approved",
+          "actor": "wangwu",
+          "state": "review",
+          "detail": {
+            "text": "内容与出处核对通过。",
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:09.042Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "event": "merged",
+          "actor": "wangwu",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+          },
+          "at": "2026-12-01T07:58:09.042Z"
+        },
+        {
+          "id": "7",
+          "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:58:09.465Z"
+        },
+        {
+          "id": "8",
+          "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "d20eb9259ec5f5986996ab6ea467259c"
+          },
+          "at": "2026-12-01T07:58:09.996Z"
+        },
+        {
+          "id": "9",
+          "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+          "generation": 1,
+          "event": "started",
+          "actor": "project",
+          "state": "running",
+          "detail": {},
+          "at": "2026-12-01T07:58:16.656Z"
+        }
+      ],
+      "repos": []
+    }
+  },
+  "timeline": [
+    {
+      "id": "1",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "created",
+      "actor": "zhangsan",
+      "state": "pending",
+      "detail": {},
+      "at": "2026-12-01T07:58:04.245Z"
+    },
+    {
+      "id": "2",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "accepted",
+      "actor": "project",
+      "state": "assigned",
+      "detail": {
+        "ticket_id": "7805daecc387d519577c1f4b3587107e"
+      },
+      "at": "2026-12-01T07:58:08.933Z"
+    },
+    {
+      "id": "3",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "started",
+      "actor": "project",
+      "state": "running",
+      "detail": {},
+      "at": "2026-12-01T07:58:08.933Z"
+    },
+    {
+      "id": "4",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "delivered",
+      "actor": "project",
+      "state": "review",
+      "detail": {
+        "round": 1,
+        "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+      },
+      "at": "2026-12-01T07:58:08.933Z"
+    },
+    {
+      "id": "5",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "approved",
+      "actor": "wangwu",
+      "state": "review",
+      "detail": {
+        "text": "内容与出处核对通过。",
+        "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+      },
+      "at": "2026-12-01T07:58:09.042Z"
+    },
+    {
+      "id": "6",
+      "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+      "generation": 1,
+      "event": "merged",
+      "actor": "wangwu",
+      "state": "completed",
+      "detail": {
+        "delivery_id": "c032d6fb-2f92-4573-b6b8-bdd3da3a15ff"
+      },
+      "at": "2026-12-01T07:58:09.042Z"
+    }
+  ],
+  "rpc": [
+    {
+      "direction": "engine→bothost",
+      "method": "host.hello",
+      "response": {
+        "result": {
+          "host": {
+            "name": "cloister-bothost",
+            "version": "0.1.0"
+          },
+          "mode": "org",
+          "capabilities": [
+            "schedule",
+            "task.project"
+          ],
+          "trustedSources": [
+            "org",
+            "wecom",
+            "schedule"
+          ],
+          "confirmSources": [
+            "org",
+            "wecom"
+          ],
+          "acceptMode": "observe",
+          "now": "2026-12-01T07:58:08.305Z",
+          "replica": {
+            "origin": "bi_cloud_lisi"
+          }
+        }
+      }
+    },
+    {
+      "direction": "bothost→engine",
+      "method": "source.deliver",
+      "params": {
+        "trigger": {
+          "at": "2026-12-01T07:58:04.452Z",
+          "id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+          "meta": {
+            "kind": "issue.assigned",
+            "title": "核验答案交付和审批闭环",
+            "event_id": "cf256802-0333-4d1e-ab32-555fd3665557",
+            "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+            "generation": 1,
+            "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+            "workspace_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+            "expected_ticket_id": null,
+            "cloisterSource": "project"
+          },
+          "text": "核验答案交付和审批闭环\n\n用一段话说明 FTP 的数据连接模式，并提供出处。",
+          "actor": {
+            "id": "zhangsan",
+            "source": "project"
+          },
+          "human": true,
+          "review": true,
+          "source": "org",
+          "channel": {
+            "source": "org",
+            "thread": "issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+            "address": {
+              "cloisterSource": "project"
+            }
+          },
+          "threads": [
+            {
+              "id": "issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+              "source": "org"
+            }
+          ],
+          "addressed": "direct",
+          "deliverable": "answer"
+        }
+      },
+      "response": {
+        "result": {
+          "accepted": true,
+          "duplicate": false
+        }
+      }
+    },
+    {
+      "direction": "bothost→engine",
+      "method": "thread.closed",
+      "params": {
+        "at": "2026-12-01T07:58:09.239Z",
+        "thread": {
+          "id": "issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+          "source": "org"
+        },
+        "eventId": "4e976276-4314-48a2-8f3b-07197bf45578",
+        "outcome": "merged",
+        "generation": 1,
+        "expectedTicketId": "7805daecc387d519577c1f4b3587107e",
+        "expectedTriggerId": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc"
+      },
+      "response": {
+        "result": {
+          "ended": [
+            "7805daecc387d519577c1f4b3587107e"
+          ]
+        }
+      }
+    },
+    {
+      "direction": "bothost→engine",
+      "method": "source.deliver",
+      "params": {
+        "trigger": {
+          "at": "2026-12-01T07:58:09.653Z",
+          "id": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+          "meta": {
+            "kind": "issue.assigned",
+            "title": "核验文件任务通过宿主启动",
+            "event_id": "5b49b4df-8a38-4f8a-980d-cd42906d7620",
+            "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+            "generation": 1,
+            "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+            "workspace_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+            "expected_ticket_id": null,
+            "cloisterSource": "project"
+          },
+          "text": "核验文件任务通过宿主启动\n\n把测试文本写入项目文件。",
+          "actor": {
+            "id": "zhangsan",
+            "source": "project"
+          },
+          "human": true,
+          "review": true,
+          "source": "org",
+          "channel": {
+            "source": "org",
+            "thread": "issue:97454360-4bff-4f46-bf2e-4433947f40f8",
+            "address": {
+              "cloisterSource": "project"
+            }
+          },
+          "threads": [
+            {
+              "id": "issue:97454360-4bff-4f46-bf2e-4433947f40f8",
+              "source": "org"
+            }
+          ],
+          "addressed": "direct",
+          "deliverable": "file"
+        }
+      },
+      "response": {
+        "result": {
+          "accepted": true,
+          "duplicate": false
+        }
+      }
+    },
+    {
+      "direction": "engine→bothost",
+      "method": "task.launch",
+      "params": {
+        "taskId": "627da791cd573848066116a5054b5abf",
+        "ticketId": "d20eb9259ec5f5986996ab6ea467259c",
+        "assignmentId": "627da791cd573848066116a5054b5abf",
+        "prompt": "{\"ticket_id\":\"d20eb9259ec5f5986996ab6ea467259c\",\"title\":\"核验文件任务通过宿主启动\",\"review\":true,\"deliverable\":\"file\",\"delivery_instructions\":\"For a project assignment with a `deliverable` requirement, include the matching object in each `orchestrator_report` with state `ready`.\\n- `file` uses `{ kind: \\\"file\\\", paths: [...], note? }`. List the changed files relative to the workspace root. Cloister commits the workspace revision for review. - `code` uses `{ kind: \\\"code\\\", repo, branch, pr }`. Commit on `issue-<id>` using the project Issue ID, run `git push`, and open the Gitea PR with `cloister-cli pr open`. The Cloister sandbox provides Git access and the CLI. Report the Gitea repository as `<owner>/<name>`, the branch, and the real PR number in the deliverable. - `answer` uses `{ kind: \\\"answer\\\", text, sources? }`. Give the full answer and include source URLs or workspace-relative paths where available.\\nWhen the assignment has `review: true`, hand off with `ready` and wait for the host's review. Review comments and CI results arrive as new messages in this Ticket. Apply the requested changes or fixes, verify them, and report `ready` again with the updated deliverable. Leave the Ticket open for the host to close.\",\"trigger\":{\"trigger_id\":\"trg_project_4916b1acd691cdd3b8adf9a1dcf42086\",\"from\":\"zhangsan\",\"thread\":\"org:issue:97454360-4bff-4f46-bf2e-4433947f40f8\",\"at\":\"2026-12-01T07:58:09.653Z\",\"text\":\"核验文件任务通过宿主启动\\n\\n把测试文本写入项目文件。\"}}",
+        "title": "核验文件任务通过宿主启动",
+        "origin": "project",
+        "triggerId": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086"
+      },
+      "response": {
+        "error": {
+          "code": -32020,
+          "message": "temporary failure, retry later"
+        }
+      }
+    },
+    {
+      "direction": "engine→bothost",
+      "method": "task.launch",
+      "params": {
+        "taskId": "627da791cd573848066116a5054b5abf",
+        "ticketId": "d20eb9259ec5f5986996ab6ea467259c",
+        "assignmentId": "627da791cd573848066116a5054b5abf",
+        "prompt": "{\"ticket_id\":\"d20eb9259ec5f5986996ab6ea467259c\",\"title\":\"核验文件任务通过宿主启动\",\"review\":true,\"deliverable\":\"file\",\"delivery_instructions\":\"For a project assignment with a `deliverable` requirement, include the matching object in each `orchestrator_report` with state `ready`.\\n- `file` uses `{ kind: \\\"file\\\", paths: [...], note? }`. List the changed files relative to the workspace root. Cloister commits the workspace revision for review. - `code` uses `{ kind: \\\"code\\\", repo, branch, pr }`. Commit on `issue-<id>` using the project Issue ID, run `git push`, and open the Gitea PR with `cloister-cli pr open`. The Cloister sandbox provides Git access and the CLI. Report the Gitea repository as `<owner>/<name>`, the branch, and the real PR number in the deliverable. - `answer` uses `{ kind: \\\"answer\\\", text, sources? }`. Give the full answer and include source URLs or workspace-relative paths where available.\\nWhen the assignment has `review: true`, hand off with `ready` and wait for the host's review. Review comments and CI results arrive as new messages in this Ticket. Apply the requested changes or fixes, verify them, and report `ready` again with the updated deliverable. Leave the Ticket open for the host to close.\",\"trigger\":{\"trigger_id\":\"trg_project_4916b1acd691cdd3b8adf9a1dcf42086\",\"from\":\"zhangsan\",\"thread\":\"org:issue:97454360-4bff-4f46-bf2e-4433947f40f8\",\"at\":\"2026-12-01T07:58:09.653Z\",\"text\":\"核验文件任务通过宿主启动\\n\\n把测试文本写入项目文件。\"}}",
+        "title": "核验文件任务通过宿主启动",
+        "origin": "project",
+        "triggerId": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086"
+      },
+      "response": {
+        "result": {
+          "accepted": true
+        }
+      }
+    },
+    {
+      "direction": "bothost→engine",
+      "method": "task.update",
+      "params": {
+        "taskId": "627da791cd573848066116a5054b5abf",
+        "ticketId": "d20eb9259ec5f5986996ab6ea467259c",
+        "event": {
+          "id": "task_project_8890aaef136d39722c878e7aca319eb1:1",
+          "kind": "started"
+        }
+      },
+      "response": {
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "direction": "bothost→engine",
+      "method": "task.update",
+      "params": {
+        "taskId": "627da791cd573848066116a5054b5abf",
+        "ticketId": "d20eb9259ec5f5986996ab6ea467259c",
+        "event": {
+          "id": "task_project_8890aaef136d39722c878e7aca319eb1:2",
+          "kind": "report",
+          "text": "文件 Worker 替身已开始处理",
+          "final": false,
+          "state": "progress"
+        }
+      },
+      "response": {
+        "result": {
+          "ok": true
+        }
+      }
+    }
+  ],
+  "issue": {
+    "id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+    "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+    "creator": "zhangsan",
+    "assignee": "lisi",
+    "title": "核验答案交付和审批闭环",
+    "body": "用一段话说明 FTP 的数据连接模式，并提供出处。",
+    "kind": "answer",
+    "review": true,
+    "repo": null,
+    "state": "pending",
+    "generation": 1,
+    "ticket_id": null,
+    "trigger_id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+    "accepted_at": null,
+    "anomaly": null,
+    "decision_id": null,
+    "created_at": "2026-12-01T07:58:04.245Z",
+    "updated_at": "2026-12-01T07:58:04.245Z"
+  },
+  "engine": {
+    "mode": "本机 dsh + 真实 @precinct/daily 包",
+    "head": "3abef31",
+    "dirty": true,
+    "dsh": "0.2.1-rc.5"
+  },
+  "openTicket": {
+    "id": "7805daecc387d519577c1f4b3587107e",
+    "title": "核验答案交付和审批闭环",
+    "decisionId": "cc27cf31b498c26db312576c73164dfc",
+    "mandate": {
+      "strength": "explicit",
+      "policyVersion": "13b1b868cf95f03e913d9082e2dc26eb",
+      "basis": {
+        "source": "org",
+        "scope": {
+          "kind": "issue.assigned",
+          "title": "核验答案交付和审批闭环",
+          "event_id": "cf256802-0333-4d1e-ab32-555fd3665557",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "workspace_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "expected_ticket_id": null,
+          "cloisterSource": "project"
+        },
+        "row": "direct",
+        "via": "admission",
+        "cell": "unlistedAddressed",
+        "addressed": "direct"
+      },
+      "actor": {
+        "id": "zhangsan",
+        "source": "project"
+      },
+      "scope": "核验答案交付和审批闭环"
+    },
+    "channels": [
+      {
+        "source": "org",
+        "thread": "issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+        "address": {
+          "cloisterSource": "project"
+        }
+      }
+    ],
+    "assignments": [
+      {
+        "id": "560998ef7ee0ac727faec36c048e3d46",
+        "state": "running",
+        "createdAt": "2026-12-01T07:58:08.485Z",
+        "startedAt": "2026-12-01T07:58:08.566Z",
+        "report": {
+          "state": "ready",
+          "summary": "已整理答案和出处",
+          "at": "2026-12-01T07:58:08.591Z",
+          "deliverable": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          }
+        },
+        "idleAt": "2026-12-01T07:58:08.617Z"
+      }
+    ],
+    "inputs": [],
+    "undelivered": [],
+    "createdAt": "2026-12-01T07:58:08.484Z",
+    "updatedAt": "2026-12-01T07:58:08.591Z",
+    "origin": {
+      "triggerId": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+      "triggerIds": [
+        "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc"
+      ]
+    },
+    "follows": [
+      {
+        "thread": "org:issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+        "own": true
+      }
+    ],
+    "execution": {
+      "name": "reviewed-answer-7805daecc387",
+      "directory": "${TMPDIR}/project-engine-YuOZP4/bot/work/reviewed-answer-7805daecc387",
+      "assignment": ""
+    }
+  },
+  "closedTicket": {
+    "id": "7805daecc387d519577c1f4b3587107e",
+    "title": "核验答案交付和审批闭环",
+    "decisionId": "cc27cf31b498c26db312576c73164dfc",
+    "mandate": {
+      "strength": "explicit",
+      "policyVersion": "13b1b868cf95f03e913d9082e2dc26eb",
+      "basis": {
+        "source": "org",
+        "scope": {
+          "kind": "issue.assigned",
+          "title": "核验答案交付和审批闭环",
+          "event_id": "cf256802-0333-4d1e-ab32-555fd3665557",
+          "issue_id": "fb1ad001-3058-47f4-b799-15c50b796b91",
+          "generation": 1,
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "workspace_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "expected_ticket_id": null,
+          "cloisterSource": "project"
+        },
+        "row": "direct",
+        "via": "admission",
+        "cell": "unlistedAddressed",
+        "addressed": "direct"
+      },
+      "actor": {
+        "id": "zhangsan",
+        "source": "project"
+      },
+      "scope": "核验答案交付和审批闭环"
+    },
+    "channels": [
+      {
+        "source": "org",
+        "thread": "issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+        "address": {
+          "cloisterSource": "project"
+        }
+      }
+    ],
+    "assignments": [
+      {
+        "id": "560998ef7ee0ac727faec36c048e3d46",
+        "state": "ended",
+        "createdAt": "2026-12-01T07:58:08.485Z",
+        "startedAt": "2026-12-01T07:58:08.566Z",
+        "report": {
+          "state": "ready",
+          "summary": "已整理答案和出处",
+          "at": "2026-12-01T07:58:08.591Z",
+          "deliverable": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          }
+        },
+        "idleAt": "2026-12-01T07:58:08.617Z",
+        "endedAt": "2026-12-01T07:58:09.239Z"
+      }
+    ],
+    "inputs": [],
+    "undelivered": [],
+    "createdAt": "2026-12-01T07:58:08.484Z",
+    "updatedAt": "2026-12-01T07:58:09.255Z",
+    "origin": {
+      "triggerId": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+      "triggerIds": [
+        "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc"
+      ]
+    },
+    "follows": [
+      {
+        "thread": "org:issue:fb1ad001-3058-47f4-b799-15c50b796b91",
+        "own": true
+      }
+    ],
+    "execution": {
+      "name": "reviewed-answer-7805daecc387",
+      "directory": "${TMPDIR}/project-engine-YuOZP4/bot/work/reviewed-answer-7805daecc387",
+      "assignment": ""
+    },
+    "ended": {
+      "at": "2026-12-01T07:58:09.239Z",
+      "by": "executor",
+      "outcome": "merged"
+    }
+  },
+  "fileIssue": {
+    "id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+    "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+    "creator": "zhangsan",
+    "assignee": "lisi",
+    "title": "核验文件任务通过宿主启动",
+    "body": "把测试文本写入项目文件。",
+    "kind": "file",
+    "review": true,
+    "repo": null,
+    "state": "pending",
+    "generation": 1,
+    "ticket_id": null,
+    "trigger_id": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+    "accepted_at": null,
+    "anomaly": null,
+    "decision_id": null,
+    "created_at": "2026-12-01T07:58:09.465Z",
+    "updated_at": "2026-12-01T07:58:09.465Z"
+  },
+  "fileTask": {
+    "taskId": "task_project_8890aaef136d39722c878e7aca319eb1",
+    "ticketId": "d20eb9259ec5f5986996ab6ea467259c",
+    "assignmentId": "627da791cd573848066116a5054b5abf",
+    "run": 1,
+    "project": {
+      "kind": "file",
+      "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+      "generation": 1,
+      "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+      "assignment_id": "627da791cd573848066116a5054b5abf"
+    }
+  },
+  "fileWorkerEvent": {
+    "task_id": "task_project_8890aaef136d39722c878e7aca319eb1",
+    "ticket_id": "d20eb9259ec5f5986996ab6ea467259c",
+    "seq": 2,
+    "ts": "2026-12-01T07:58:16.437Z",
+    "summary": "文件 Worker 替身已开始处理",
+    "type": "report",
+    "run": 1,
+    "report": {
+      "state": "progress",
+      "summary": "文件 Worker 替身已开始处理"
+    }
+  },
+  "fileTicket": {
+    "id": "d20eb9259ec5f5986996ab6ea467259c",
+    "title": "核验文件任务通过宿主启动",
+    "decisionId": "fa0f60dfbf75d309348bc9d1108613e5",
+    "mandate": {
+      "strength": "explicit",
+      "policyVersion": "13b1b868cf95f03e913d9082e2dc26eb",
+      "basis": {
+        "source": "org",
+        "scope": {
+          "kind": "issue.assigned",
+          "title": "核验文件任务通过宿主启动",
+          "event_id": "5b49b4df-8a38-4f8a-980d-cd42906d7620",
+          "issue_id": "97454360-4bff-4f46-bf2e-4433947f40f8",
+          "generation": 1,
+          "project_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "workspace_id": "4c3a1942-0d77-4ba2-8f75-731dd26f3991",
+          "expected_ticket_id": null,
+          "cloisterSource": "project"
+        },
+        "row": "direct",
+        "via": "admission",
+        "cell": "unlistedAddressed",
+        "addressed": "direct"
+      },
+      "actor": {
+        "id": "zhangsan",
+        "source": "project"
+      },
+      "scope": "核验文件任务通过宿主启动"
+    },
+    "channels": [
+      {
+        "source": "org",
+        "thread": "issue:97454360-4bff-4f46-bf2e-4433947f40f8",
+        "address": {
+          "cloisterSource": "project"
+        }
+      }
+    ],
+    "assignments": [
+      {
+        "id": "627da791cd573848066116a5054b5abf",
+        "state": "running",
+        "createdAt": "2026-12-01T07:58:09.742Z",
+        "startedAt": "2026-12-01T07:58:16.357Z",
+        "report": {
+          "state": "progress",
+          "summary": "文件 Worker 替身已开始处理",
+          "at": "2026-12-01T07:58:16.448Z",
+          "sourceEventId": "task_project_8890aaef136d39722c878e7aca319eb1:2"
+        }
+      }
+    ],
+    "inputs": [],
+    "undelivered": [],
+    "createdAt": "2026-12-01T07:58:09.742Z",
+    "updatedAt": "2026-12-01T07:58:16.448Z",
+    "origin": {
+      "triggerId": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+      "triggerIds": [
+        "trg_project_4916b1acd691cdd3b8adf9a1dcf42086"
+      ]
+    },
+    "follows": [
+      {
+        "thread": "org:issue:97454360-4bff-4f46-bf2e-4433947f40f8",
+        "own": true
+      }
+    ],
+    "execution": {
+      "name": "project-file-d20eb9259ec5",
+      "directory": "${TMPDIR}/project-engine-YuOZP4/bot/work/project-file-d20eb9259ec5",
+      "assignment": ""
+    }
+  },
+  "model": {
+    "calls": [
+      {
+        "name": "orchestrator_route",
+        "input": {
+          "decisions": [
+            {
+              "kind": "accept",
+              "trigger_id": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+              "title": "核验答案交付和审批闭环",
+              "worktree_name": "reviewed-answer",
+              "acknowledgement": "我会处理这项任务并提交交付。"
+            }
+          ]
+        }
+      },
+      {
+        "name": "orchestrator_report",
+        "input": {
+          "state": "ready",
+          "summary": "已整理答案和出处",
+          "deliverable": {
+            "kind": "answer",
+            "text": "FTP 数据通道分为主动和被动两种模式。",
+            "sources": [
+              "RFC 959 §3.2"
+            ]
+          }
+        }
+      },
+      {
+        "name": "orchestrator_route",
+        "input": {
+          "decisions": [
+            {
+              "kind": "accept",
+              "trigger_id": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+              "title": "核验文件任务通过宿主启动",
+              "worktree_name": "project-file",
+              "acknowledgement": "我会处理这项任务并提交交付。"
+            }
+          ]
+        }
+      }
+    ],
+    "requests": [
+      {
+        "tools": [
+          "automation_propose",
+          "memory_forget",
+          "memory_read",
+          "memory_tidy",
+          "memory_write",
+          "orchestrator_eval",
+          "orchestrator_eval_decide",
+          "orchestrator_eval_read",
+          "orchestrator_policy_sync",
+          "orchestrator_prompts_save",
+          "orchestrator_read",
+          "orchestrator_reply",
+          "orchestrator_route",
+          "orchestrator_settings_save",
+          "orchestrator_thread_unsubscribe",
+          "orchestrator_ticket_note",
+          "orchestrator_ticket_request_status",
+          "orchestrator_ticket_retry",
+          "orchestrator_trigger_requeue",
+          "persona_propose",
+          "profile_note",
+          "schedule_cancel",
+          "schedule_create",
+          "schedule_list",
+          "skill",
+          "skill_propose",
+          "todo_add",
+          "todo_list",
+          "todo_set",
+          "web_fetch",
+          "web_search"
+        ],
+        "candidate": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+        "results": []
+      },
+      {
+        "tools": [
+          "automation_propose",
+          "memory_forget",
+          "memory_read",
+          "memory_tidy",
+          "memory_write",
+          "orchestrator_eval",
+          "orchestrator_eval_decide",
+          "orchestrator_eval_read",
+          "orchestrator_policy_sync",
+          "orchestrator_prompts_save",
+          "orchestrator_read",
+          "orchestrator_reply",
+          "orchestrator_route",
+          "orchestrator_settings_save",
+          "orchestrator_thread_unsubscribe",
+          "orchestrator_ticket_note",
+          "orchestrator_ticket_request_status",
+          "orchestrator_ticket_retry",
+          "orchestrator_trigger_requeue",
+          "persona_propose",
+          "profile_note",
+          "schedule_cancel",
+          "schedule_create",
+          "schedule_list",
+          "skill",
+          "skill_propose",
+          "todo_add",
+          "todo_list",
+          "todo_set",
+          "web_fetch",
+          "web_search"
+        ],
+        "candidate": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+        "results": [
+          [
+            {
+              "type": "text",
+              "text": "{\"results\":[{\"trigger_id\":\"trg_project_a30dcb4203c4c6c4e91ef0f0252febbc\",\"kind\":\"accept\",\"decision\":\"accept\",\"reason\":\"Explicit request from an allowed sender routed by the orchestrator\",\"ticket\":{\"ticket_id\":\"7805daecc387d519577c1f4b3587107e\",\"title\":\"核验答案交付和审批闭环\",\"state\":\"working/queued\",\"strength\":\"explicit\",\"preview\":\"\",\"read\":\"ticket/7805daecc387d519577c1f4b3587107e\"}}]}"
+            }
+          ]
+        ]
+      },
+      {
+        "tools": [
+          "orchestrator_ack",
+          "orchestrator_read",
+          "orchestrator_report",
+          "orchestrator_thread_follow",
+          "orchestrator_thread_unrelated",
+          "orchestrator_trigger_handback",
+          "todo_write",
+          "web_fetch",
+          "web_search"
+        ],
+        "results": []
+      },
+      {
+        "tools": [
+          "orchestrator_ack",
+          "orchestrator_read",
+          "orchestrator_report",
+          "orchestrator_thread_follow",
+          "orchestrator_thread_unrelated",
+          "orchestrator_trigger_handback",
+          "todo_write",
+          "web_fetch",
+          "web_search"
+        ],
+        "results": [
+          [
+            {
+              "type": "text",
+              "text": "{\"reported\":true,\"notification\":\"orchestrator\"}"
+            }
+          ]
+        ]
+      },
+      {
+        "tools": [
+          "automation_propose",
+          "memory_forget",
+          "memory_read",
+          "memory_tidy",
+          "memory_write",
+          "orchestrator_eval",
+          "orchestrator_eval_decide",
+          "orchestrator_eval_read",
+          "orchestrator_policy_sync",
+          "orchestrator_prompts_save",
+          "orchestrator_read",
+          "orchestrator_reply",
+          "orchestrator_route",
+          "orchestrator_settings_save",
+          "orchestrator_thread_unsubscribe",
+          "orchestrator_ticket_note",
+          "orchestrator_ticket_request_status",
+          "orchestrator_ticket_retry",
+          "orchestrator_trigger_requeue",
+          "persona_propose",
+          "profile_note",
+          "schedule_cancel",
+          "schedule_create",
+          "schedule_list",
+          "skill",
+          "skill_propose",
+          "todo_add",
+          "todo_list",
+          "todo_set",
+          "web_fetch",
+          "web_search"
+        ],
+        "candidate": "trg_project_a30dcb4203c4c6c4e91ef0f0252febbc",
+        "results": [
+          [
+            {
+              "type": "text",
+              "text": "{\"results\":[{\"trigger_id\":\"trg_project_a30dcb4203c4c6c4e91ef0f0252febbc\",\"kind\":\"accept\",\"decision\":\"accept\",\"reason\":\"Explicit request from an allowed sender routed by the orchestrator\",\"ticket\":{\"ticket_id\":\"7805daecc387d519577c1f4b3587107e\",\"title\":\"核验答案交付和审批闭环\",\"state\":\"working/queued\",\"strength\":\"explicit\",\"preview\":\"\",\"read\":\"ticket/7805daecc387d519577c1f4b3587107e\"}}]}"
+            }
+          ]
+        ]
+      },
+      {
+        "tools": [
+          "automation_propose",
+          "memory_forget",
+          "memory_read",
+          "memory_tidy",
+          "memory_write",
+          "orchestrator_eval",
+          "orchestrator_eval_decide",
+          "orchestrator_eval_read",
+          "orchestrator_policy_sync",
+          "orchestrator_prompts_save",
+          "orchestrator_read",
+          "orchestrator_reply",
+          "orchestrator_route",
+          "orchestrator_settings_save",
+          "orchestrator_thread_unsubscribe",
+          "orchestrator_ticket_note",
+          "orchestrator_ticket_request_status",
+          "orchestrator_ticket_retry",
+          "orchestrator_trigger_requeue",
+          "persona_propose",
+          "profile_note",
+          "schedule_cancel",
+          "schedule_create",
+          "schedule_list",
+          "skill",
+          "skill_propose",
+          "todo_add",
+          "todo_list",
+          "todo_set",
+          "web_fetch",
+          "web_search"
+        ],
+        "candidate": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+        "results": [
+          [
+            {
+              "type": "text",
+              "text": "{\"results\":[{\"trigger_id\":\"trg_project_a30dcb4203c4c6c4e91ef0f0252febbc\",\"kind\":\"accept\",\"decision\":\"accept\",\"reason\":\"Explicit request from an allowed sender routed by the orchestrator\",\"ticket\":{\"ticket_id\":\"7805daecc387d519577c1f4b3587107e\",\"title\":\"核验答案交付和审批闭环\",\"state\":\"working/queued\",\"strength\":\"explicit\",\"preview\":\"\",\"read\":\"ticket/7805daecc387d519577c1f4b3587107e\"}}]}"
+            }
+          ]
+        ]
+      },
+      {
+        "tools": [
+          "automation_propose",
+          "memory_forget",
+          "memory_read",
+          "memory_tidy",
+          "memory_write",
+          "orchestrator_eval",
+          "orchestrator_eval_decide",
+          "orchestrator_eval_read",
+          "orchestrator_policy_sync",
+          "orchestrator_prompts_save",
+          "orchestrator_read",
+          "orchestrator_reply",
+          "orchestrator_route",
+          "orchestrator_settings_save",
+          "orchestrator_thread_unsubscribe",
+          "orchestrator_ticket_note",
+          "orchestrator_ticket_request_status",
+          "orchestrator_ticket_retry",
+          "orchestrator_trigger_requeue",
+          "persona_propose",
+          "profile_note",
+          "schedule_cancel",
+          "schedule_create",
+          "schedule_list",
+          "skill",
+          "skill_propose",
+          "todo_add",
+          "todo_list",
+          "todo_set",
+          "web_fetch",
+          "web_search"
+        ],
+        "candidate": "trg_project_4916b1acd691cdd3b8adf9a1dcf42086",
+        "results": [
+          [
+            {
+              "type": "text",
+              "text": "{\"results\":[{\"trigger_id\":\"trg_project_a30dcb4203c4c6c4e91ef0f0252febbc\",\"kind\":\"accept\",\"decision\":\"accept\",\"reason\":\"Explicit request from an allowed sender routed by the orchestrator\",\"ticket\":{\"ticket_id\":\"7805daecc387d519577c1f4b3587107e\",\"title\":\"核验答案交付和审批闭环\",\"state\":\"working/queued\",\"strength\":\"explicit\",\"preview\":\"\",\"read\":\"ticket/7805daecc387d519577c1f4b3587107e\"}}]}"
+            }
+          ],
+          [
+            {
+              "type": "text",
+              "text": "{\"results\":[{\"trigger_id\":\"trg_project_4916b1acd691cdd3b8adf9a1dcf42086\",\"kind\":\"accept\",\"decision\":\"accept\",\"reason\":\"Explicit request from an allowed sender routed by the orchestrator\",\"ticket\":{\"ticket_id\":\"d20eb9259ec5f5986996ab6ea467259c\",\"title\":\"核验文件任务通过宿主启动\",\"state\":\"working/queued\",\"strength\":\"explicit\",\"preview\":\"\",\"read\":\"ticket/d20eb9259ec5f5986996ab6ea467259c\"}}]}"
+            }
+          ]
+        ]
+      }
+    ]
+  }
+}

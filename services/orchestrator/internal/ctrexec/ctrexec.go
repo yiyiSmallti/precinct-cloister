@@ -94,6 +94,11 @@ func (e *Executor) Run(ctx context.Context, s executor.RunSpec) (executor.Handle
 		bind(s.SocketDir, executor.SocketMount, true),
 		{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=268435456"}},
 	}
+	if s.CodeWrapper != "" {
+		for _, dst := range []string{"/usr/local/bin/cloister-cli", "/usr/local/bin/git-remote-cloister"} {
+			mounts = append(mounts, specs.Mount{Destination: dst, Type: "bind", Source: s.CodeWrapper, Options: []string{"bind", "ro", "nosuid", "nodev"}})
+		}
+	}
 	r := s.Resources
 	opts := []oci.SpecOpts{
 		oci.WithRootFSPath(e.Rootfs),
@@ -131,7 +136,7 @@ func (e *Executor) Run(ctx context.Context, s executor.RunSpec) (executor.Handle
 		_ = c.Delete(ctx)
 		return nil, err
 	}
-	h := &handle{id: s.ID, c: c, task: task, stdin: stdinW, lines: make(chan string, 256), exited: make(chan struct{}), ns: e}
+	h := &handle{id: s.ID, c: c, task: task, stdin: stdinW, stdout: stdoutW, lines: make(chan string, 256), exited: make(chan struct{}), ns: e}
 	go h.read(stdoutR)
 	go func() {
 		st := <-exitCh
@@ -140,9 +145,17 @@ func (e *Executor) Run(ctx context.Context, s executor.RunSpec) (executor.Handle
 		if werr != nil {
 			log.Printf("sandbox %s: wait: %v", s.ID, werr)
 		}
-		stdoutW.Close()
 		close(h.exited)
+		// The process can exit immediately after a report. Let the shim copy its final stdout first.
+		task.IO().Wait()
+		stdoutW.Close()
 	}()
+	if s.BeforeStart != nil {
+		if err := s.BeforeStart(); err != nil {
+			_ = h.Stop(context.Background(), 0)
+			return nil, err
+		}
+	}
 	if err := task.Start(ctx); err != nil {
 		_ = h.Stop(context.Background(), 0)
 		return nil, fmt.Errorf("start task: %w", err)
@@ -171,6 +184,7 @@ type handle struct {
 	c      containerd.Container
 	task   containerd.Task
 	stdin  *io.PipeWriter
+	stdout *io.PipeWriter
 	lines  chan string
 	exited chan struct{}
 	code   int
@@ -189,10 +203,12 @@ func (h *handle) read(r io.Reader) {
 	close(h.lines)
 }
 
-func (h *handle) ID() string              { return h.id }
-func (h *handle) Lines() <-chan string    { return h.lines }
-func (h *handle) Exited() <-chan struct{} { return h.exited }
-func (h *handle) ExitCode() int           { return h.code }
+func (h *handle) ID() string                       { return h.id }
+func (h *handle) Lines() <-chan string             { return h.lines }
+func (h *handle) Exited() <-chan struct{}          { return h.exited }
+func (h *handle) ExitCode() int                    { return h.code }
+func (h *handle) Freeze(ctx context.Context) error { return h.task.Pause(h.ns.ctx(ctx)) }
+func (h *handle) Thaw(ctx context.Context) error   { return h.task.Resume(h.ns.ctx(ctx)) }
 func (h *handle) Send(line []byte) error {
 	_, err := h.stdin.Write(append(append([]byte{}, line...), '\n'))
 	return err
@@ -221,6 +237,7 @@ func (h *handle) Stop(ctx context.Context, grace time.Duration) error {
 		}
 	}
 	h.stdin.Close()
+	h.stdout.Close()
 	if _, err := h.task.Delete(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		_, _ = h.task.Delete(ctx, containerd.WithProcessKill)
 	}

@@ -8,7 +8,7 @@
   "required": ["id", "actor", "action", "resource", "ts", "result", "origin"],
   "properties": {
     "id": { "description": "Producer-assigned; ingest is idempotent on id.", "$ref": "common.schema.json#/$defs/id" },
-    "origin": { "enum": ["gateway", "access", "sync", "orchestrator", "bothost", "delivery", "policy", "console", "watchdog", "client"] },
+    "origin": { "enum": ["gateway", "access", "sync", "orchestrator", "bothost", "delivery", "policy", "console", "watchdog", "client", "project"] },
     "actor": { "description": "Who acted: org_user_id, admin id, bot instance id, or service name.", "type": "string", "minLength": 1 },
     "on_behalf_of": { "type": "string" },
     "action": { "description": "Dotted verb, e.g. model.call, sync.commit, lease.reclaim, policy.update, workspace.migrate, memory.read.", "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$" },

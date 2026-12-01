@@ -1,9 +1,8 @@
 // Bot host HTTP API, cloud-task part (contracts/v1/api.md: 云端任务; SPEC 3.3, 3.4).
 //
 // The public /v1/tasks endpoints authenticate the device (org_token) or a sandbox (biz:task.launch), hand the
-// workspace lease over to the task, build the TaskSpec and drive the orchestrator's internal API. Lease rules:
-// a task is launched only with the lease (the device's lease_token, or the device itself holding it); pause,
-// end and cancel give it back to the device that held it (the orchestrator does that with the task's token).
+// device workspace lease over to the task, build the TaskSpec and drive the orchestrator's internal API.
+// Device tasks give back their lease at pause, end and cancel. Project tasks use their assignment's private snapshot.
 import { createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
 import { loadContracts } from '@precinct/cloister-contracts'
@@ -11,9 +10,12 @@ import { audit } from '@precinct/cloister-access/audit'
 import { id, orgTokenPublicKey, sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
+import type { TaskResume } from '../../../contracts/generated/ts/api.js'
+import type { TaskSpec } from '../../../contracts/generated/ts/task-spec.js'
 import { ORG_BOT, registerBot } from './bot.ts'
 import type { Config } from './config.ts'
 import { WecomChannel } from './wecom.ts'
+import { registerProject } from './project.ts'
 
 const HANDOVER_LOCK = 727005
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
@@ -26,7 +28,10 @@ export class HttpError extends Error {
 type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
 /** Who is calling: a device with its org_token (kept to act as that device on sync), or a sandbox's biz token. */
 interface Caller { user: string; device?: string; bearer?: string }
-interface TaskRow { task_id: string; org_user_id: string; workspace_id: string; return_to: Holder | null; spec: any }
+interface TaskRow {
+  task_id: string; org_user_id: string; workspace_id: string; return_to: Holder | null
+  spec: TaskSpec; run: number; snapshot_id: string | null
+}
 
 export interface AppDeps { cfg: Config; db: Db; events: EventHub }
 
@@ -71,6 +76,11 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   const leasePath = (ws: string) => `/v1/leases/${encodeURIComponent(`workspace:${ws}`)}`
 
   const serviceToken = Buffer.from(cfg.serviceToken)
+  function serviceAuth(req: FastifyRequest) {
+    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+    if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken))
+      throw new HttpError(401, 'unauthorized', 'service token required')
+  }
   async function deviceAuth(req: FastifyRequest): Promise<Caller> {
     const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const claims = verifyOrgToken(tokenKey, bearer)
@@ -105,7 +115,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
   async function ownTask(req: FastifyRequest, a: Caller): Promise<TaskRow> {
     const taskId = params(req).id
-    const r = ID_RE.test(taskId) ? await db.query('SELECT task_id, org_user_id, workspace_id, return_to, spec FROM tasks WHERE task_id = $1', [taskId]) : { rows: [] }
+    const r = ID_RE.test(taskId) ? await db.query('SELECT task_id, org_user_id, workspace_id, return_to, spec, run, snapshot_id FROM tasks WHERE task_id = $1', [taskId]) : { rows: [] }
     const t = r.rows[0] as TaskRow | undefined
     if (!t || t.org_user_id !== a.user) throw new HttpError(404, 'not_found', 'task not found')
     return t
@@ -196,7 +206,51 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   app.post('/v1/tasks/:id/resume', async req => {
     const a = await deviceAuth(req)
     const t = await ownTask(req, a)
-    const b = body(req, 'api#/$defs/task_resume')
+    const b = body<TaskResume>(req, 'api#/$defs/task_resume')
+    const project = t.spec.project
+    if (project) {
+      if (t.workspace_id !== project.project_id || t.spec.org_id !== cfg.orgId)
+        throw new HttpError(404, 'not_found', 'task not found')
+      return tx(db, async q => {
+        // Keep the dispatch and membership valid while Go resumes the recorded run.
+        const current = (await q.query(`SELECT i.trigger_id FROM issues i
+          JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
+          JOIN users u ON u.org_user_id=m.user_id
+          JOIN bot_change_heads h ON h.org_user_id=i.assignee
+          JOIN bot_project_dispatches d ON d.trigger_id=i.trigger_id AND d.project_id=i.project_id
+            AND d.issue_id=i.id AND d.generation=i.generation AND d.org_user_id=i.assignee AND d.ticket_id=i.ticket_id
+          JOIN bot_project_tasks p ON p.trigger_id=d.trigger_id AND p.ticket_id=d.ticket_id AND p.org_user_id=d.org_user_id
+          WHERE i.project_id=$1 AND i.id=$2 AND i.assignee=$3 AND i.generation=$4
+            AND i.ticket_id=$5 AND i.kind=$6 AND i.state IN ('assigned','running','waiting','blocked','review')
+            AND p.task_id=$7 AND p.assignment_id=$8 AND p.launched AND NOT p.cancel_requested AND NOT p.cancelled
+            AND d.terminal_event_id IS NULL AND u.left_at IS NULL FOR SHARE OF i, m, u, d, p, h`,
+        [project.project_id, project.issue_id, a.user, project.generation, t.spec.ticket_id, project.kind,
+          t.task_id, project.assignment_id])).rows[0]
+        if (!current) throw new HttpError(404, 'not_found', 'task not found')
+        const change = (await q.query(`SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'='ticket'
+          AND (change->'pk'=to_jsonb($2::text) OR change->'pk'=jsonb_build_object('id',$2::text))
+          ORDER BY seq DESC LIMIT 1`, [a.user, t.spec.ticket_id])).rows[0]?.change
+        let ticket = change?.op !== 'delete' ? change?.row?.value : undefined
+        if (typeof ticket === 'string') {
+          try { ticket = JSON.parse(ticket) } catch { ticket = undefined }
+        }
+        if (ticket?.origin?.triggerId !== current.trigger_id ||
+            !Array.isArray(ticket.assignments) || ticket.assignments.at(-1)?.id !== project.assignment_id)
+          throw new HttpError(404, 'not_found', 'task not found')
+        if (b.snapshot_id && b.snapshot_id !== t.snapshot_id) {
+          const snapshot = await q.query('SELECT 1 FROM task_snapshots WHERE snapshot_id=$1 AND task_id=$2 AND org_user_id=$3',
+            [b.snapshot_id, t.task_id, a.user])
+          if (!snapshot.rowCount) throw new HttpError(404, 'not_found', 'snapshot not found for this task')
+          throw new HttpError(409, 'snapshot_changed', 'this is no longer the current project task snapshot')
+        }
+        if (b.tier && b.tier !== t.spec.executor.tier)
+          throw new HttpError(400, 'invalid_request', 'project tasks resume at their assigned tier')
+        // The project endpoint chooses and authenticates the current snapshot under the run lock.
+        return orch('POST', `/internal/v1/tasks/${encodeURIComponent(t.task_id)}/project/resume`, {
+          project_id: project.project_id, issue_id: project.issue_id, assignment_id: project.assignment_id, expected_run: t.run,
+        })
+      })
+    }
     // The lease must be with the device the task returns to (or nobody); the resume takes it from there.
     const back = t.return_to ?? { kind: 'device', id: a.device! }
     const lease = await handover(a.user, t.workspace_id, async () => {
@@ -256,13 +310,14 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
   })
 
+  const project = registerProject(app, { cfg, db, bot, orch, body, serviceAuth, deviceAuth, validateTask: spec => contracts.validate('task-spec', spec) })
+
   // ---------- watchdog (internal: service token) ----------
   // The watchdog paused one of the user's cloud tasks (task_id), or found one of their bot's tickets going nowhere
   // (ticket_id without task_id: nothing was stopped). Their Router hears it as a `watchdog` Trigger, and the person is
   // told directly (client, and WeCom as a push): it must not depend on a model turn to be noticed.
   app.post('/internal/v1/bot/watchdog', async (req, reply) => {
-    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
-    if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken)) throw new HttpError(401, 'unauthorized', 'service token required')
+    serviceAuth(req)
     const b = (req.body ?? {}) as Record<string, any>
     const task = typeof b.task_id === 'string' && b.task_id !== ''
     for (const k of ['org_user_id', 'rule', 'detail', ...(task ? ['task_id'] : ['ticket_id', 'spell'])]) if (typeof b[k] !== 'string' || !b[k]) throw new HttpError(400, 'invalid_request', `${k} is required`)
@@ -317,7 +372,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return { app, bot, orch, wecom, syncAs, hooks }
+  return { app, bot, orch, wecom, syncAs, hooks, project }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

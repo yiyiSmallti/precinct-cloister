@@ -83,16 +83,18 @@ func (s *Store) Migrate(ctx context.Context, dir string) error {
 
 // Task is the orchestrator's record of one task across its runs.
 type Task struct {
-	TaskID     string        `json:"task_id"`
-	Spec       spec.TaskSpec `json:"spec"`
-	ReturnTo   *spec.Holder  `json:"return_to,omitempty"`
-	State      string        `json:"state"` // pending running paused finished failed cancelled
-	SessionID  string        `json:"session_id"`
-	BaseRev    int           `json:"base_revision"` // revision the current run started from
-	Run        int           `json:"run"`
-	SnapshotID string        `json:"snapshot_id,omitempty"`
-	LastSeq    int           `json:"last_event_seq"`
-	UpdatedAt  time.Time     `json:"updated_at"`
+	TaskID            string        `json:"task_id"`
+	Spec              spec.TaskSpec `json:"spec"`
+	ReturnTo          *spec.Holder  `json:"return_to,omitempty"`
+	State             string        `json:"state"` // pending running paused finished failed cancelled
+	SessionID         string        `json:"session_id"`
+	BaseRev           int           `json:"base_revision"` // revision the current run started from
+	Run               int           `json:"run"`
+	SnapshotID        string        `json:"snapshot_id,omitempty"`
+	LastSeq           int           `json:"last_event_seq"`
+	UpdatedAt         time.Time     `json:"updated_at"`
+	ProjectArchive    *spec.ProjectProposal
+	ProjectRebaseFrom int
 }
 
 // TaskState is the public view (api#/$defs/task_state).
@@ -110,28 +112,45 @@ func (t *Task) TaskState() map[string]any {
 	if t.SnapshotID != "" {
 		m["snapshot_id"] = t.SnapshotID
 	}
+	if t.Spec.Project != nil {
+		m["project"], m["run"], m["base_revision"] = t.Spec.Project, t.Run, t.BaseRev
+		if t.ProjectArchive != nil {
+			m["project_archive"] = t.ProjectArchive
+		}
+	}
 	return m
+}
+
+func (s *Store) CreateTask(ctx context.Context, t *Task) (bool, error) {
+	t.UpdatedAt = time.Now()
+	sp, _ := json.Marshal(t.Spec)
+	rt, _ := json.Marshal(t.ReturnTo)
+	result, err := s.DB.Exec(ctx, `INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, return_to, state, session_id, base_revision, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING`,
+		t.TaskID, t.Spec.OrgUserID, t.Spec.WorkspaceID, sp, rt, t.State, t.SessionID, t.BaseRev, t.UpdatedAt)
+	return result.RowsAffected() == 1, err
 }
 
 func (s *Store) PutTask(ctx context.Context, t *Task) error {
 	t.UpdatedAt = time.Now()
 	sp, _ := json.Marshal(t.Spec)
 	rt, _ := json.Marshal(t.ReturnTo)
+	archive, _ := json.Marshal(t.ProjectArchive)
 	// last_event_seq is owned by AppendEvent and never written here.
-	_, err := s.DB.Exec(ctx, `INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, return_to, state, session_id, base_revision, run, snapshot_id, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11)
-		ON CONFLICT (task_id) DO UPDATE SET spec = EXCLUDED.spec, return_to = EXCLUDED.return_to, state = EXCLUDED.state, session_id = EXCLUDED.session_id,
-		  base_revision = EXCLUDED.base_revision, run = EXCLUDED.run, snapshot_id = EXCLUDED.snapshot_id, updated_at = EXCLUDED.updated_at`,
-		t.TaskID, t.Spec.OrgUserID, t.Spec.WorkspaceID, sp, rt, t.State, t.SessionID, t.BaseRev, t.Run, t.SnapshotID, t.UpdatedAt)
+	_, err := s.DB.Exec(ctx, `UPDATE tasks SET spec=$2, return_to=$3, state=$4, session_id=$5,
+		base_revision=$6, run=$7, snapshot_id=NULLIF($8, ''), updated_at=$9, project_archive=NULLIF($10::jsonb, 'null'::jsonb),
+		project_rebase_from=$11 WHERE task_id=$1`,
+		t.TaskID, sp, rt, t.State, t.SessionID, t.BaseRev, t.Run, t.SnapshotID, t.UpdatedAt, archive, t.ProjectRebaseFrom)
 	return err
 }
 
 func (s *Store) GetTask(ctx context.Context, id string) (*Task, error) {
 	var t Task
-	var sp, rt []byte
+	var sp, rt, archive []byte
 	var snap *string
-	err := s.DB.QueryRow(ctx, `SELECT task_id, spec, return_to, state, session_id, base_revision, run, snapshot_id, last_event_seq, updated_at FROM tasks WHERE task_id = $1`, id).
-		Scan(&t.TaskID, &sp, &rt, &t.State, &t.SessionID, &t.BaseRev, &t.Run, &snap, &t.LastSeq, &t.UpdatedAt)
+	err := s.DB.QueryRow(ctx, `SELECT task_id, spec, return_to, state, session_id, base_revision, run,
+		snapshot_id, last_event_seq, updated_at, project_archive, project_rebase_from FROM tasks WHERE task_id = $1`, id).
+		Scan(&t.TaskID, &sp, &rt, &t.State, &t.SessionID, &t.BaseRev, &t.Run, &snap, &t.LastSeq, &t.UpdatedAt, &archive, &t.ProjectRebaseFrom)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -140,6 +159,9 @@ func (s *Store) GetTask(ctx context.Context, id string) (*Task, error) {
 	}
 	_ = json.Unmarshal(sp, &t.Spec)
 	_ = json.Unmarshal(rt, &t.ReturnTo)
+	if archive != nil {
+		_ = json.Unmarshal(archive, &t.ProjectArchive)
+	}
 	if snap != nil {
 		t.SnapshotID = *snap
 	}
@@ -157,6 +179,15 @@ func (s *Store) FailRunning(ctx context.Context) ([]string, error) {
 
 // AppendEvent assigns the task's next seq to e and stores it, atomically.
 func (s *Store) AppendEvent(ctx context.Context, e *spec.Event) error {
+	return s.appendEvent(ctx, e, nil)
+}
+
+// AppendProjectReport publishes the ready event and its immutable manifest together.
+func (s *Store) AppendProjectReport(ctx context.Context, e *spec.Event, manifest json.RawMessage) error {
+	return s.appendEvent(ctx, e, manifest)
+}
+
+func (s *Store) appendEvent(ctx context.Context, e *spec.Event, manifest json.RawMessage) error {
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, "UPDATE tasks SET last_event_seq = last_event_seq + 1 WHERE task_id = $1 RETURNING last_event_seq", e.TaskID).Scan(&e.Seq); err != nil {
 			return err
@@ -164,6 +195,12 @@ func (s *Store) AppendEvent(ctx context.Context, e *spec.Event) error {
 		b, _ := json.Marshal(e)
 		if _, err := tx.Exec(ctx, "INSERT INTO task_events(task_id, seq, event) VALUES ($1, $2, $3)", e.TaskID, e.Seq, b); err != nil {
 			return err
+		}
+		if manifest != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO project_task_report_captures(task_id,seq,run,capture_id,entries)
+				VALUES ($1,$2,$3,$4,$5)`, e.TaskID, e.Seq, e.Run, e.ReportCaptureID, manifest); err != nil {
+				return err
+			}
 		}
 		// Sent on commit: bothost pushes the new events to the user's devices (task.event).
 		_, err := tx.Exec(ctx, "SELECT pg_notify('cloister_task_events', $1)", e.TaskID)
@@ -189,9 +226,14 @@ func (s *Store) Events(ctx context.Context, taskID string, after, limit int) ([]
 	return out, rows.Err()
 }
 
+const insertSnapshot = "INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)"
+
 func (s *Store) PutSnapshot(ctx context.Context, sn *spec.Snapshot, orgUserID string) error {
-	b, _ := json.Marshal(sn)
-	_, err := s.DB.Exec(ctx, "INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)", sn.SnapshotID, sn.TaskID, orgUserID, b)
+	b, err := json.Marshal(sn)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, insertSnapshot, sn.SnapshotID, sn.TaskID, orgUserID, b)
 	return err
 }
 

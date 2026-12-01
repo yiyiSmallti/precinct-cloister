@@ -32,6 +32,7 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 - [contracts v1](contracts/README.md)（JSON Schema + [API 表](contracts/v1/api.md)）
 - [假端点](fake/README.md)
 - [接入层 services/access](services/access/README.md)（验收 C1：`npm run e2e:c1`）
+- [项目、Issue 与交付评审 services/project](services/project/README.md)（C9 文件流转、C10 Gitea）
 - [同步 services/sync](services/sync/README.md)、[bot 宿主 services/bothost](services/bothost/README.md)、[沙盒编排 services/orchestrator](services/orchestrator/README.md)、[watchdog services/watchdog](services/watchdog/README.md)
 
 ## 状态

@@ -95,7 +95,7 @@ export function openStream(access: string, token: string) {
 
 // ---------- environment ----------
 export interface CloudEnv {
-  access: string; sync: string; orch: string; bothost?: string
+  access: string; sync: string; orch: string; bothost?: string; project?: string
   /** The bot host's daily-host endpoint (host:port) and the orchestrator's bot workspace root. */
   dailyHost: string; botDir: string
   serviceToken: string; adminToken: string; secretsRoot: string; namespace: string
@@ -143,6 +143,7 @@ export async function startCloud(name: string, opts: {
   /** The gateway address devices are told (gateway_url of a gateway token). Without it, an address nothing answers at. */
   gatewayUrl?: string
   /** false starts access without a self-built app: no WeCom sign-in, members join with invite codes. */
+  project?: boolean; projectEnv?: Record<string,string>
   wecomSignIn?: boolean
 } = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
@@ -173,8 +174,9 @@ export async function startCloud(name: string, opts: {
   const cbToken = randomBytes(12).toString('hex'), cbAesKey = randomBytes(32).toString('base64').slice(0, 43)
   const orgKey = generateKeyPairSync('ed25519')
   const bizKey = generateKeyPairSync('ed25519')
-  const port = await freePorts(6)
+  const port = await freePorts(opts.project ? 7 : 6)
   const access = `http://127.0.0.1:${port}`, sync = `http://127.0.0.1:${port + 1}`, orch = `http://127.0.0.1:${port + 2}`, bothost = `http://127.0.0.1:${port + 3}`
+  const project = `http://127.0.0.1:${port + 6}`
   const dailyHost = `127.0.0.1:${port + 4}`, botDir = join(work, 'bots')
   const adminToken = randomBytes(24).toString('hex'), serviceToken = randomBytes(24).toString('hex')
   const gatewaySecret = randomBytes(24).toString('hex'), gatewayUrl = opts.gatewayUrl ?? 'http://gatehouse.e2e.invalid'
@@ -272,6 +274,7 @@ export async function startCloud(name: string, opts: {
       const orc = start('orchestrator', bin, [], {
         ...common, PORT: String(opts.fakeOrch ? port + 5 : port + 2), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SYNC_URL: sync,
         CLOISTER_API_URL: upstreamUrl, GATEHOUSE_URL: upstreamUrl,
+        ...(opts.project ? { CLOISTER_PROJECT_URL: project } : {}),
         CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
         CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
         SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
@@ -292,6 +295,7 @@ export async function startCloud(name: string, opts: {
           ? realBot ? { ...realBot, LOG_LEVEL: 'info' } : { WECOM_BOT_ID: wecom.aibot.botId, WECOM_BOT_SECRET: wecom.aibot.secret, WECOM_BOT_WS_URL: wecom.aibot.wsUrl }
           : { WECOM_CORP_ID: wecom.corpId, WECOM_AGENT_ID: '1000002', WECOM_SECRET: wecom.secret, WECOM_API_BASE: wecom.url,
               WECOM_CALLBACK_TOKEN: cbToken, WECOM_CALLBACK_AES_KEY: cbAesKey }),
+        ...(opts.project ? { CLOISTER_PROJECT_URL: project } : {}),
         ...opts.bothostEnv
       })
       await ready(bothost, bh)
@@ -307,6 +311,15 @@ export async function startCloud(name: string, opts: {
         if (!wecom.aibot.connected()) throw new Error(`the bot host never subscribed to the smart bot's long connection: ${JSON.stringify(wecom.aibot.subscriptions)}`)
       }
       wecom.setCallback({ url: `${bothost}/v1/wecom/callback`, token: cbToken, aesKey: cbAesKey, agentId: '1000002' })
+    }
+    if (opts.project) {
+      const prj = start('project', process.execPath, [join(here, '../services/project/src/main.ts')], {
+        ...common, PORT: String(port + 6), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
+        CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(), CLOISTER_PROJECT_URL: project,
+        CLOISTER_BOTHOST_URL: bothost, CLOISTER_SYNC_URL: sync, CLOISTER_ORCHESTRATOR_URL: orch,
+        ...opts.projectEnv
+      })
+      await ready(project, prj)
     }
     if (opts.watchdog) {
       const wd = start('watchdog', process.execPath, [join(here, '../services/watchdog/src/main.ts')], {
@@ -334,7 +347,7 @@ export async function startCloud(name: string, opts: {
   }
   return {
     wecom, databaseUrl: dbUrl.toString(), fakeOrch,
-    access, sync, orch, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, gatewaySecret, gatewayUrl, secretsRoot, namespace, seen, procs, svc, stop,
+    access, sync, orch, project: opts.project ? project : undefined, bothost: opts.bothost ? bothost : undefined, dailyHost, botDir, serviceToken, adminToken, gatewaySecret, gatewayUrl, secretsRoot, namespace, seen, procs, svc, stop,
     wecomCode,
     async enroll(userid, dname) {
       const code = await wecomCode(userid)

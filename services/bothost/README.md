@@ -115,3 +115,14 @@ API 1.3.0，架构文档"云端 bot 发起的本地任务"。引擎握手时用�
 ## 测试
 
 `sudo -E node e2e/c3.ts`（仓库根目录，需要 containerd、Go 与 Postgres），报告写到 `e2e/report/c3.md`。日常 bot：`node e2e/bot.ts`（只要 Postgres），报告写到 `e2e/report/bot.md`。云端 daily 回合进程：`sudo -E node e2e/daily.ts`（同 C3，引擎为 `e2e/sandbox/daily-engine.js` 替身），报告写到 `e2e/report/daily.md`。本机任务与改派云端：`node e2e/local-tasks.ts`（只要 Postgres，引擎替身直连 daily 宿主端口，编排器是替身），报告写到 `e2e/report/local-tasks.md`。重复规则单测：`node --test services/bothost/test/rrule.test.ts`。企微通道：`node e2e/wecom.ts`（`CLOISTER_E2E_WECOM=aibot` 时同一场景走智能机器人长连接，报告 `wecom-aibot.md`）；C4 全链（宿主侧）：`node e2e/c4.ts`；总 bot：`node e2e/c6.ts`；退出组织：`node e2e/c8.ts`（都只要 Postgres，引擎和编排器是替身，报告在 `e2e/report/` 下同名 `.md`）。
+
+## 项目 Source（SPEC 3.7）
+
+项目服务命令、Sync 游标和端云引擎接口见 [API 契约](../../contracts/v1/api.md#m7-项目-source内部)。
+
+用独立 PostgreSQL Unix socket 跑集成场景。脚本建立并清理独立命名的测试库，覆盖两个 HTTP 服务、设备事件持久化、DailyHost TCP 连接和编排器 HTTP 边界，后两端用测试对端按协议重放。
+
+```sh
+DATABASE_URL='postgresql://m7test@localhost/postgres?host=%2Ftmp%2Fyour-isolated-pg' \
+  CLOISTER_E2E_REPORT=/tmp/bothost-m7-report.json node services/bothost/e2e/project.ts
+```

@@ -96,6 +96,12 @@ export interface Rules {
     retention_days?: number
     on_leave?: 'destroy' | 'export_then_destroy'
   }
+  projects?: {
+    enabled?: boolean
+    code?: {
+      auto_merge?: boolean
+    }
+  }
   daily_bot?: {
     allow_local_primary?: boolean
     default_primary?: 'cloud' | 'device'

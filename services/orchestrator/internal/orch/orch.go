@@ -31,11 +31,13 @@ type Config struct {
 	TaskDir     string   // per-run workspace and dsh home (persistent disk)
 	SecretsRoot string   // per-run token files; must be on a tmpfs (e.g. /dev/shm/cloister)
 	Args        []string // sandbox entry point (the runner that starts dsh)
+	ProjectArgs []string // optional entry point for the project worker JSONL adapter
 	UID, GID    uint32   // unprivileged user inside the sandbox
 	Upstreams   gateway.Upstreams
 	StopGrace   time.Duration
 	LeaseRenew  time.Duration
 	Bundles     []spec.PackagePin // recorded in snapshot profile_lock
+	CodeWrapper string            // executable shared by cloister-cli and git-remote-cloister
 }
 
 // Error carries an HTTP status and a contracts error code.
@@ -72,6 +74,7 @@ type run struct {
 	cancel    context.CancelFunc
 	stopping  bool
 	wallTimer *time.Timer
+	inputMu   sync.Mutex
 }
 
 func New(cfg Config, st *store.Store, sc *syncclient.Client, ex executor.Executor, iss *tokens.Issuer) *Manager {
@@ -127,7 +130,7 @@ func validate(sp *spec.TaskSpec) error {
 		}
 	}
 	switch {
-	case sp.LeaseToken == "":
+	case sp.LeaseToken == "" && sp.Project == nil:
 		return bad("lease_token is required: the task writes the workspace back with it")
 	case sp.EnvPolicy != "strip_secrets":
 		return bad("env_policy must be strip_secrets")
@@ -144,8 +147,20 @@ func validate(sp *spec.TaskSpec) error {
 	if sp.WorkspaceSource.Kind != "sync" || sp.WorkspaceSource.WorkspaceID != sp.WorkspaceID || sp.WorkspaceSource.Revision < 0 {
 		return bad("workspace_source must be {kind: sync} for the task's own workspace (snapshots are resumed with resume)")
 	}
+	if sp.Project != nil {
+		if err := validateProject(sp); err != nil {
+			return err
+		}
+	}
 	files := map[string]string{}
+	for _, scope := range projectRepoScopes(sp.Project) {
+		files[tokens.FileName(scope)] = scope
+	}
 	for _, bt := range sp.Tokens.BusinessTokens {
+		scope, _, _ := strings.Cut(bt.Scope, ":")
+		if scope == "repo.push" || scope == "repo.pr" {
+			return bad("repo credentials are issued from the project code task binding")
+		}
 		if !scopeRE.MatchString(bt.Scope) || bt.TTLs < 1 || bt.TTLs > 3600 {
 			return bad("business token %q: scope pattern and ttl_s 1..3600", bt.Scope)
 		}
@@ -167,6 +182,9 @@ func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.H
 	if returnTo != nil && (returnTo.Kind != "device" || !store.ValidID(returnTo.ID)) {
 		return nil, bad("return_to must be a device holder")
 	}
+	if sp.Project != nil && returnTo != nil {
+		return nil, bad("a project task does not transfer a device lease")
+	}
 	defer m.lock(sp.TaskID)()
 	if _, err := m.st.GetTask(ctx, sp.TaskID); err == nil {
 		return nil, &Error{409, "conflict", "task " + sp.TaskID + " exists"}
@@ -177,17 +195,24 @@ func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.H
 	if sess == "" {
 		sess = "s_" + sp.TaskID
 	}
-	t := &store.Task{TaskID: sp.TaskID, Spec: sp, ReturnTo: returnTo, State: "pending", SessionID: sess}
+	t := &store.Task{TaskID: sp.TaskID, Spec: sp, ReturnTo: returnTo, State: "pending", SessionID: sess,
+		BaseRev: sp.WorkspaceSource.Revision}
 	// Write-back commits on top of the starting revision, so it must be the workspace head; otherwise the
 	// task's work could never be saved. The lease goes straight back to the device.
-	if head, err := m.sync.Latest(ctx, sp.OrgUserID, sp.WorkspaceID); err != nil {
+	if sp.Project != nil {
+		if err := m.loadProjectHead(ctx, t); err != nil {
+			return nil, err
+		}
+	} else if head, err := m.sync.Latest(ctx, sp.OrgUserID, sp.WorkspaceID); err != nil {
 		return nil, err
 	} else if head != sp.WorkspaceSource.Revision {
 		m.handBack(context.Background(), t)
 		return nil, &Error{409, "revision_conflict", fmt.Sprintf("workspace is at revision %d, not %d; dispatch the current revision", head, sp.WorkspaceSource.Revision)}
 	}
-	if err := m.st.PutTask(ctx, t); err != nil {
+	if created, err := m.st.CreateTask(ctx, t); err != nil {
 		return nil, err
+	} else if !created {
+		return nil, &Error{409, "conflict", "task or project assignment already exists"}
 	}
 	if err := m.start(ctx, t, nil); err != nil {
 		t.State = "failed"
@@ -208,6 +233,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	r.dir = filepath.Join(m.cfg.TaskDir, r.id)
 	r.secrets = filepath.Join(m.cfg.SecretsRoot, r.id)
 	ws, home, sock := filepath.Join(r.dir, "workspace"), filepath.Join(r.dir, "home"), filepath.Join(r.dir, "gw")
+	var previousProjectTask *store.Task
 	defer func() {
 		if err != nil {
 			// A sandbox that was created but not registered would otherwise keep running unreachable.
@@ -215,6 +241,11 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 				_ = r.h.Stop(context.Background(), 0)
 			}
 			m.teardown(r, true)
+			if previousProjectTask != nil {
+				if rollbackErr := m.st.PutTask(context.Background(), previousProjectTask); rollbackErr != nil {
+					err = errors.Join(err, rollbackErr)
+				}
+			}
 		}
 	}()
 	for _, d := range []string{home, sock, filepath.Join(home, ".cloister"), filepath.Join(home, "sessions")} {
@@ -226,7 +257,11 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		return err
 	}
 	user := sp.OrgUserID
-	if snap == nil {
+	if sp.Project != nil {
+		if err := m.materializeProject(ctx, t, snap, ws, home); err != nil {
+			return err
+		}
+	} else if snap == nil {
 		if _, err := workspace.Materialize(ctx, m.sync, user, sp.WorkspaceID, sp.WorkspaceSource.Revision, ws); err != nil {
 			return fmt.Errorf("materialize workspace: %w", err)
 		}
@@ -240,10 +275,14 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		}
 		t.BaseRev, t.SessionID = snap.Revision, snap.SessionID
 	}
-	taskFile, _ := json.MarshalIndent(map[string]any{
+	taskInfo := map[string]any{
 		"task_id": t.TaskID, "ticket_id": sp.TicketID, "session_id": t.SessionID, "prompt": sp.Prompt, "attachments": sp.Attachments,
 		"profile": sp.Profile, "dsh_version": sp.DshVersion, "resumed": snap != nil, "data_class": sp.DataClass,
-	}, "", "  ")
+	}
+	if sp.Project != nil {
+		taskInfo["project"], taskInfo["run"], taskInfo["base_revision"] = sp.Project, t.Run, t.BaseRev
+	}
+	taskFile, _ := json.MarshalIndent(taskInfo, "", "  ")
 	if err := os.WriteFile(filepath.Join(home, ".cloister", "task.json"), taskFile, 0o644); err != nil {
 		return err
 	}
@@ -259,7 +298,9 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	if err := m.writeTokens(rctx, t, r); err != nil {
 		return err
 	}
-	go m.renewLease(rctx, t.TaskID)
+	if sp.Project == nil {
+		go m.renewLease(rctx, t.TaskID)
+	}
 	if r.gw, err = gateway.Start(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams); err != nil {
 		return fmt.Errorf("gateway: %w", err)
 	}
@@ -270,16 +311,54 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		"CLOISTER_SECRETS_DIR=" + executor.SecretsMount, "CLOISTER_GATEWAY_SOCKET=" + executor.SocketMount + "/api.sock",
 		"DSH_PROFILE=" + sp.Profile, "DSH_VERSION=" + sp.DshVersion,
 	}
+	wrapper := ""
+	args := m.cfg.Args
+	if sp.Project != nil {
+		if len(m.cfg.ProjectArgs) > 0 {
+			args = m.cfg.ProjectArgs
+		}
+		env = append(env, "CLOISTER_PROJECT_ID="+sp.Project.ProjectID)
+		if sp.Project.Kind == "code" {
+			env = append(env, "CLOISTER_REPO="+sp.Project.Repo)
+			if m.cfg.CodeWrapper != "" {
+				// Containerd sees the shared task dir; the source packaged in the orchestrator image is private to it.
+				source, err := os.ReadFile(m.cfg.CodeWrapper)
+				if err != nil {
+					return fmt.Errorf("read code wrapper: %w", err)
+				}
+				wrapper = filepath.Join(r.dir, "cloister-cli.mjs")
+				if err := os.WriteFile(wrapper, source, 0o555); err != nil {
+					return fmt.Errorf("stage code wrapper: %w", err)
+				}
+			}
+		}
+	}
+	markRunning := func() error {
+		t.State, t.SnapshotID, t.ProjectArchive = "running", "", nil
+		return m.st.PutTask(ctx, t)
+	}
+	var beforeStart func() error
+	if sp.Project != nil {
+		beforeStart = func() error {
+			var err error
+			previousProjectTask, err = m.st.GetTask(ctx, t.TaskID)
+			if err != nil {
+				return err
+			}
+			return markRunning()
+		}
+	}
 	r.h, err = m.ex.Run(ctx, executor.RunSpec{
-		ID: r.id, Args: m.cfg.Args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock,
-		Resources: executor.Tiers[sp.Executor.Tier], UID: m.cfg.UID, GID: m.cfg.GID,
+		ID: r.id, Args: args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock, CodeWrapper: wrapper,
+		BeforeStart: beforeStart, Resources: executor.Tiers[sp.Executor.Tier], UID: m.cfg.UID, GID: m.cfg.GID,
 	})
 	if err != nil {
 		return err
 	}
-	t.State, t.SnapshotID = "running", ""
-	if err := m.st.PutTask(ctx, t); err != nil {
-		return err
+	if sp.Project == nil {
+		if err := markRunning(); err != nil {
+			return err
+		}
 	}
 	m.setRun(t.TaskID, r)
 	if snap == nil {
@@ -317,7 +396,15 @@ func (m *Manager) writeTokens(ctx context.Context, t *store.Task, r *run) error 
 	for _, bt := range sp.Tokens.BusinessTokens {
 		items = append(items, tokens.Item{Scope: bt.Scope, File: tokens.FileName(bt.Scope), TTL: time.Duration(bt.TTLs) * time.Second})
 	}
-	return tokens.Keep(ctx, m.iss, r.secrets, int(m.cfg.GID), tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID}, items,
+	claims := tokens.Claims{Sub: sp.OrgUserID, OrgID: sp.OrgID, TaskID: t.TaskID}
+	if p := sp.Project; p != nil {
+		claims.ProjectID, claims.IssueID, claims.AssignmentID = p.ProjectID, p.IssueID, p.AssignmentID
+		claims.Generation, claims.Run = p.Generation, t.Run
+	}
+	for _, scope := range projectRepoScopes(sp.Project) {
+		items = append(items, tokens.Item{Scope: scope, File: tokens.FileName(scope), TTL: ttl})
+	}
+	return tokens.Keep(ctx, m.iss, r.secrets, int(m.cfg.GID), claims, items,
 		func(f string, a ...any) { log.Printf("task %s: "+f, append([]any{t.TaskID}, a...)...) })
 }
 
@@ -343,10 +430,14 @@ func (m *Manager) renewLease(ctx context.Context, taskID string) {
 // Anything else is the process's own log output and is ignored.
 func (m *Manager) pump(taskID string, r *run) {
 	for line := range r.h.Lines() {
-		var e spec.Event
-		if json.Unmarshal([]byte(line), &e) != nil || !spec.EventTypes[e.Type] {
+		var wire struct {
+			spec.Event
+			CaptureAck bool `json:"capture_ack"`
+		}
+		if json.Unmarshal([]byte(line), &wire) != nil || (!spec.EventTypes[wire.Type] && wire.Type != "report") {
 			continue
 		}
+		e := wire.Event
 		switch e.Type {
 		case "started", "paused", "resumed", "finished", "failed", "dropped":
 			// Lifecycle events come from the orchestrator, not from inside the sandbox.
@@ -356,7 +447,22 @@ func (m *Manager) pump(taskID string, r *run) {
 		if err != nil {
 			continue
 		}
-		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Tool: e.Tool, Error: e.Error})
+		if e.Type == "report" {
+			if t.Spec.Project == nil || t.State != "running" || m.getRun(taskID) != r || !validProjectReport(t.Spec.Project, e.Report) {
+				continue
+			}
+			e.Summary, _ = e.Report["summary"].(string)
+			if t.Spec.Project.Kind == "file" && e.Report["state"] == "ready" {
+				if err := m.captureFileReady(taskID, r, e.Summary, e.Report, wire.CaptureAck); err != nil {
+					log.Printf("task %s: capture file-ready report: %v", taskID, err)
+					m.endRun(taskID, r, "failed", &spec.EventError{Code: "capture_failed", Message: "could not archive file-ready delivery"})
+				}
+				continue
+			}
+		} else {
+			e.Report = nil
+		}
+		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Tool: e.Tool, Error: e.Error, Report: e.Report})
 	}
 	<-r.h.Exited()
 	if code := r.h.ExitCode(); code == 0 {
@@ -367,14 +473,25 @@ func (m *Manager) pump(taskID string, r *run) {
 }
 
 func (m *Manager) emit(t *store.Task, e spec.Event) {
-	e.TaskID, e.TicketID, e.TS = t.TaskID, t.Spec.TicketID, spec.Now()
-	if e.Summary == "" {
-		e.Summary = e.Type
-	}
+	identifyEvent(t, &e)
 	if err := m.st.AppendEvent(context.Background(), &e); err != nil {
 		log.Printf("task %s: store event: %v", t.TaskID, err)
 		return
 	}
+	m.eventSaved(t, e)
+}
+
+func identifyEvent(t *store.Task, e *spec.Event) {
+	e.TaskID, e.TicketID, e.TS = t.TaskID, t.Spec.TicketID, spec.Now()
+	if t.Spec.Project != nil {
+		e.Run = t.Run
+	}
+	if e.Summary == "" {
+		e.Summary = e.Type
+	}
+}
+
+func (m *Manager) eventSaved(t *store.Task, e spec.Event) {
 	t.LastSeq = e.Seq
 	if m.OnEvent != nil {
 		m.OnEvent(e, t)
@@ -392,7 +509,11 @@ func (m *Manager) endRun(taskID string, r *run, state string, why *spec.EventErr
 	if err != nil {
 		return
 	}
-	_ = r.h.Stop(context.Background(), m.cfg.StopGrace)
+	if err := r.h.Stop(context.Background(), m.cfg.StopGrace); err != nil {
+		log.Printf("task %s: stop sandbox: %v", taskID, err)
+		r.stopping = false
+		return
+	}
 	if _, err := m.finish(context.Background(), t, r, state, why); err != nil {
 		log.Printf("task %s: %v", taskID, err)
 	}
@@ -405,6 +526,9 @@ func (m *Manager) finish(ctx context.Context, t *store.Task, r *run, state strin
 	user := sp.OrgUserID
 	ws, home := filepath.Join(r.dir, "workspace"), filepath.Join(r.dir, "home")
 	snap, err := func() (*spec.Snapshot, error) {
+		if sp.Project != nil {
+			return m.archiveProject(ctx, t, ws, home, state)
+		}
 		rev, err := workspace.Commit(ctx, m.sync, user, sp.WorkspaceID, sp.LeaseToken, t.BaseRev, ws)
 		if err != nil {
 			return nil, fmt.Errorf("write back workspace: %w", err)
@@ -434,10 +558,12 @@ func (m *Manager) finish(ctx context.Context, t *store.Task, r *run, state strin
 		return nil, err
 	}
 	m.handBack(ctx, t)
-	m.teardown(r, true)
-	m.setRun(t.TaskID, nil)
 	t.State, t.SnapshotID = state, snap.SnapshotID
-	if err := m.st.PutTask(ctx, t); err != nil {
+	t.ProjectArchive = snap.ProjectArchive
+	err = m.st.PutTask(ctx, t)
+	m.teardown(r, err == nil)
+	m.setRun(t.TaskID, nil)
+	if err != nil {
 		return nil, err
 	}
 	switch state {
@@ -524,6 +650,9 @@ func (m *Manager) Resume(ctx context.Context, taskID, snapshotID, leaseToken, ti
 	if t.State != "paused" && t.State != "failed" && t.State != "finished" {
 		return nil, &Error{409, "invalid_state", fmt.Sprintf("task %s is %s", taskID, t.State)}
 	}
+	if t.Spec.Project != nil {
+		return nil, &Error{409, "invalid_state", "use the project rebase endpoint with the exact run and assignment"}
+	}
 	if snapshotID == "" {
 		snapshotID = t.SnapshotID
 	}
@@ -586,13 +715,19 @@ func (m *Manager) Cancel(ctx context.Context, taskID string) (*store.Task, error
 
 // Send writes one JSON line to the sandbox's stdin (approvals and answers for the runner).
 func (m *Manager) Send(ctx context.Context, taskID string, msg json.RawMessage) error {
+	unlock := m.lock(taskID)
 	t, err := m.task(ctx, taskID)
 	if err != nil {
+		unlock()
 		return err
 	}
 	r, err := m.runningRun(t)
+	unlock()
 	if err != nil {
 		return err
+	}
+	if t.Spec.Project != nil {
+		return m.sendProjectInput(ctx, t.TaskID, r, msg)
 	}
 	return r.h.Send([]byte(strings.ReplaceAll(string(msg), "\n", " ")))
 }

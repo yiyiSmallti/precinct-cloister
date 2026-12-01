@@ -163,6 +163,18 @@
             "on_leave": { "enum": ["destroy", "export_then_destroy"] }
           }
         },
+        "projects": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean", "default": true },
+            "code": {
+              "type": "object",
+              "properties": {
+                "auto_merge": { "type": "boolean", "default": false }
+              }
+            }
+          }
+        },
         "daily_bot": {
           "type": "object",
           "properties": {

@@ -12,12 +12,29 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
 )
 
 type Client struct {
-	Base  string
-	Token string
-	HTTP  *http.Client
+	Base     string
+	Token    string
+	HTTP     *http.Client
+	blobPath string
+}
+
+// CodeSnapshotBlobs scopes the blob methods to a private code task. Workspace APIs retain their usual paths.
+func (c *Client) CodeSnapshotBlobs(namespace string) *Client {
+	scoped := *c
+	scoped.blobPath = "/internal/v1/sync/code-snapshots/" + url.PathEscape(namespace) + "/blobs/"
+	return &scoped
+}
+
+func (c *Client) blobURL(part string) string {
+	if c.blobPath != "" {
+		return c.blobPath + part
+	}
+	return "/v1/sync/blobs/" + part
 }
 
 // APIError is a non-2xx answer from sync (api#/$defs/error).
@@ -34,7 +51,7 @@ type Entry struct {
 	Path   string `json:"path"`
 	Sha256 string `json:"sha256"`
 	Size   int64  `json:"size"`
-	Mode   int    `json:"mode,omitempty"`
+	Mode   *int   `json:"mode,omitempty"`
 }
 
 type Revision struct {
@@ -135,16 +152,16 @@ func (c *Client) Missing(ctx context.Context, user string, shas []string) ([]str
 	if len(shas) == 0 {
 		return nil, nil
 	}
-	err := c.json(ctx, user, "POST", "/v1/sync/blobs/missing", map[string]any{"sha256": shas}, &out)
+	err := c.json(ctx, user, "POST", c.blobURL("missing"), map[string]any{"sha256": shas}, &out)
 	return out.Missing, err
 }
 
 func (c *Client) PutBlob(ctx context.Context, user, sha string, body io.Reader) error {
-	return c.do(ctx, user, "PUT", "/v1/sync/blobs/"+sha, body, "application/octet-stream", nil)
+	return c.do(ctx, user, "PUT", c.blobURL(sha), body, "application/octet-stream", nil)
 }
 
 func (c *Client) GetBlob(ctx context.Context, user, sha string, w io.Writer) error {
-	return c.do(ctx, user, "GET", "/v1/sync/blobs/"+sha, nil, "", w)
+	return c.do(ctx, user, "GET", c.blobURL(sha), nil, "", w)
 }
 
 func (c *Client) Stream(ctx context.Context, user, ws, stream string) (*StreamInfo, error) {
@@ -170,4 +187,51 @@ func (c *Client) Renew(ctx context.Context, user, resource, leaseToken string) (
 	var l Lease
 	err := c.json(ctx, user, "POST", fmt.Sprintf("/v1/leases/%s/renew", url.PathEscape(resource)), map[string]any{"lease_token": leaseToken}, &l)
 	return &l, err
+}
+
+func projectPath(project string) string {
+	id := url.PathEscape(project)
+	return "/internal/v1/sync/projects/" + id + "/workspaces/" + id
+}
+
+func (c *Client) ProjectHead(ctx context.Context, project string) (int, string, error) {
+	var head struct {
+		Revision int    `json:"revision"`
+		Class    string `json:"data_class"`
+	}
+	err := c.json(ctx, "", "GET", projectPath(project)+"/head", nil, &head)
+	return head.Revision, head.Class, err
+}
+
+func proposalQuery(p *spec.ProjectProposal) string {
+	return url.Values{
+		"issue_id": {p.IssueID}, "task_id": {p.TaskID}, "assignment_id": {p.AssignmentID},
+		"run": {strconv.Itoa(p.Run)}, "round": {strconv.Itoa(p.Round)},
+	}.Encode()
+}
+
+func (c *Client) FindProjectProposal(ctx context.Context, p *spec.ProjectProposal) (*spec.ProjectProposal, error) {
+	var out spec.ProjectProposal
+	err := c.json(ctx, "", "GET", projectPath(p.ProjectID)+"/proposals?"+proposalQuery(p), nil, &out)
+	return &out, err
+}
+
+func (c *Client) Propose(ctx context.Context, p *spec.ProjectProposal, entries []Entry) (*spec.ProjectProposal, error) {
+	body := map[string]any{"issue_id": p.IssueID, "task_id": p.TaskID, "assignment_id": p.AssignmentID,
+		"run": p.Run, "round": p.Round, "parent": p.Parent}
+	if entries != nil {
+		body["entries"] = entries
+	}
+	if p.ReportSeq > 0 {
+		body["report_seq"] = p.ReportSeq
+	}
+	var out spec.ProjectProposal
+	err := c.json(ctx, "", "POST", projectPath(p.ProjectID)+"/proposals", body, &out)
+	return &out, err
+}
+
+func (c *Client) ProjectManifest(ctx context.Context, p *spec.ProjectProposal) ([]Entry, error) {
+	var entries []Entry
+	err := c.json(ctx, "", "GET", projectPath(p.ProjectID)+"/proposals/"+url.PathEscape(p.ProposalID)+"/manifest?"+proposalQuery(p), nil, &entries)
+	return entries, err
 }

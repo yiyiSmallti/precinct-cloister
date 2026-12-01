@@ -36,3 +36,17 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 ## 测试
 
 `npm run e2e:sync`（需要 `DATABASE_URL` 指向可建库的 Postgres）：真实 access + sync + 假企微，两台设备之间转移租约、旧令牌被栅栏挡住、过期与强制回收、bot 变更流合并与冲突、跨用户隔离、吊销后拒绝。报告写到 `e2e/report/sync.md`。
+
+## M7 项目工作区接口
+
+项目服务在创建项目的事务中注册 `org_workspaces` 行，`org_user_id = 'project:' || project_id`。项目成员通过 `/v1/sync/projects/:project/workspaces/:ws/revisions/:n` 读正式版本，通过同一路径加 `/file?path=...` 读该版本的文件。`:n` 可用正式版本号或 `latest`。
+
+项目内部接口使用服务 bearer。路径前缀为 `/internal/v1/sync/projects/:project/workspaces/:ws/proposals`。创建待定版本使用 `POST`，参数为 `{issue_id, task_id, assignment_id, run, round, parent, entries}`。`task_id` 是 Go orchestrator 实际启动的 task，`assignment_id` 是引擎 Assignment，`run` 是 task 的沙盒运行编号，`round` 是该 Issue 的交付轮次。保留 `round=0` 给 worker 自然结束时的归档。响应包含 `proposal_id`、完整身份、`parent`、`state` 和 `revision`。待定版本的编号与正式版本编号独立。
+
+结构化文件交付使用 `report_seq` 查找 Go 保存的不可变 manifest，响应带 `report_seq` 和 `report_capture_id`。同一报告只能绑定一个交付轮次。
+
+`GET .../proposals/:proposal/diff?issue_id=...&task_id=...&assignment_id=...&run=...&round=...` 返回基线及待定版本的文件差异，可附加 `path` 查看单个文件。使用 `GET .../proposals/:proposal/file` 并附加 `path`、`side=before|after` 下载对应版本的文件。审阅 API 应先验证调用者项目成员身份和交付单权限，再用交付单存储的完整身份发起内部读取。
+
+项目服务在锁定当前 Issue 和 Delivery 并校验当前 generation、ticket、task、assignment、run 和 round 后，使用同一个 PostgreSQL 事务执行 `SELECT * FROM sync_promote_project_revision(project_id, workspace_id, issue_id, task_id, assignment_id, run, round, proposal_id)`。返回列为 `status`（`promoted | conflict | stale | not_found`）、`revision`、`current_revision`。成功时同一事务写 Issue 完成事件。`conflict` 时使用返回的 `current_revision` 回报基线变动。交付 round 从 1 开始，重复提升同一正式 proposal 返回原正式版本。项目关闭时可在同一事务执行 `SELECT sync_discard_project_proposals(project_id, workspace_id, issue_id)` 清理未提升内容并保留防重放记录。
+
+验证运行 `node services/sync/e2e/project-revisions.ts`，需要可创建临时数据库的 `DATABASE_URL`。可用 `CLOISTER_E2E_REPORT` 指定 JSON 结果输出路径。

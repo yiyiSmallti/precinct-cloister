@@ -16,6 +16,10 @@ import { type Db, type Queryable, tx } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
 import type { Config } from './config.ts'
+import { registerProjectRevisions } from './project-revisions.ts'
+import { HttpError } from './errors.ts'
+
+export { HttpError } from './errors.ts'
 
 const SEGMENT_MAX = 4 * 1024 * 1024
 // A page of the bot's conversation log stays around this size (at least one event), well inside what the hosts relay in
@@ -30,11 +34,6 @@ const UNION_TABLES = new Set(['trigger', 'decision', 'memory'])
 const SHA_RE = /^[0-9a-f]{64}$/
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
 const RESOURCE_RE = /^(workspace|bot):[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
-
-export class HttpError extends Error {
-  status: number; code: string; extra: Record<string, unknown>
-  constructor(status: number, code: string, message: string, extra: Record<string, unknown> = {}) { super(message); this.status = status; this.code = code; this.extra = extra }
-}
 
 type Holder = { kind: 'device' | 'task' | 'cloud_bot'; id: string }
 interface LeaseRow { org_user_id: string; resource: string; generation: number; holder: Holder; state: string; token_hash: string | null; acquired_at: Date; expires_at: Date; ttl_s: number; reclaimed_by: string | null }
@@ -82,24 +81,30 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
 
   const serviceToken = cfg.serviceToken ? Buffer.from(cfg.serviceToken) : undefined
+  const bearerOf = (req: FastifyRequest) => (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+  function isService(req: FastifyRequest): boolean {
+    const b = Buffer.from(bearerOf(req))
+    return !!serviceToken && b.length === serviceToken.length && timingSafeEqual(b, serviceToken)
+  }
   async function orgAuth(req: FastifyRequest): Promise<Caller> {
-    const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     // A Cloister service (the orchestrator, writing back a task's workspace) acts in a user's namespace. It has no
     // device, so it cannot acquire leases; it writes only with a lease token a device handed to the task.
-    const b = Buffer.from(bearer)
-    if (serviceToken && b.length === serviceToken.length && timingSafeEqual(b, serviceToken)) {
+    if (isService(req)) {
       const onBehalf = String(req.headers['x-cloister-on-behalf-of'] ?? '')
       if (!ID_RE.test(onBehalf)) throw new HttpError(400, 'invalid_request', 'service calls need X-Cloister-On-Behalf-Of: <org_user_id>')
       return { user: onBehalf, device: '' }
     }
-    const claims = verifyOrgToken(tokenKey, bearer)
+    const claims = verifyOrgToken(tokenKey, bearerOf(req))
     if (!claims || claims.org_id !== cfg.orgId) throw new HttpError(401, 'unauthorized', 'missing, invalid or expired org_token')
     const r = await db.query('SELECT state, org_user_id FROM devices WHERE device_id = $1', [claims.device_id])
     const row = r.rows[0]
     if (!row) throw new HttpError(401, 'unauthorized', 'unknown device')
     if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+    if (row.org_user_id.startsWith('project:')) throw new HttpError(403, 'forbidden', 'use a project membership to read its workspace')
     return { user: row.org_user_id, device: claims.device_id }
   }
+
+  registerProjectRevisions(app, { db, blobs, isService, orgAuth })
 
   /** Raw body as a buffer, at most `max` bytes. */
   async function rawBody(req: FastifyRequest, max: number): Promise<Buffer> {
@@ -209,44 +214,57 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return reply.code(created ? 201 : 200).send(workspaceView(r.rows[0]))
   })
 
-  app.post('/v1/sync/blobs/missing', async req => {
-    const a = await orgAuth(req)
-    const b = body(req, 'api#/$defs/blobs_missing_request')
-    const have = await db.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2)', [a.user, b.sha256])
-    const got = new Set(have.rows.map(r => r.sha256))
-    return { missing: [...new Set<string>(b.sha256)].filter(h => !got.has(h)) }
-  })
+  function registerBlobRoutes(prefix: string, scope: (req: FastifyRequest) => Promise<string>, privateCodeSnapshot = false) {
+    const refs = privateCodeSnapshot ? 'code_snapshot_blob_refs' : 'blob_refs'
+    const key = privateCodeSnapshot ? 'namespace' : 'org_user_id'
+    app.post(prefix + '/missing', async req => {
+      const id = await scope(req)
+      const b = body(req, 'api#/$defs/blobs_missing_request')
+      const have = await db.query(`SELECT sha256 FROM ${refs} WHERE ${key} = $1 AND sha256 = ANY($2)`, [id, b.sha256])
+      const got = new Set(have.rows.map(r => r.sha256))
+      return { missing: [...new Set<string>(b.sha256)].filter(h => !got.has(h)) }
+    })
 
-  app.put('/v1/sync/blobs/:sha', async req => {
-    const a = await orgAuth(req)
-    const sha = params(req).sha
-    if (!SHA_RE.test(sha)) throw new HttpError(400, 'invalid_request', 'sha256 must be 64 lowercase hex characters')
-    const src = req.body as Readable | undefined
-    if (!src || typeof (src as any).pipe !== 'function') throw new HttpError(400, 'invalid_request', 'send the bytes as application/octet-stream')
-    // The bytes are always hashed, even when the blob is already stored: knowing a hash is not enough to gain access.
-    let size: number
-    try { size = await blobs.put(sha, src, cfg.blobMaxBytes) } catch (e) {
-      if (e instanceof DigestMismatch) throw new HttpError(400, 'invalid_request', e.message)
-      if (e instanceof TooLarge) throw new HttpError(413, 'invalid_request', e.message)
-      throw e
-    }
-    await db.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, size])
-    await db.query('INSERT INTO blob_refs(org_user_id, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING', [a.user, sha])
-    return { kind: 'blob', sha256: sha, size }
-  })
+    app.put(prefix + '/:sha', async req => {
+      const id = await scope(req)
+      const sha = params(req).sha
+      if (!SHA_RE.test(sha)) throw new HttpError(400, 'invalid_request', 'sha256 must be 64 lowercase hex characters')
+      const src = req.body as Readable | undefined
+      if (!src || typeof (src as any).pipe !== 'function') throw new HttpError(400, 'invalid_request', 'send the bytes as application/octet-stream')
+      // The bytes are always hashed, even when the blob is already stored: knowing a hash is not enough to gain access.
+      let size: number
+      try { size = await blobs.put(sha, src, cfg.blobMaxBytes) } catch (e) {
+        if (e instanceof DigestMismatch) throw new HttpError(400, 'invalid_request', e.message)
+        if (e instanceof TooLarge) throw new HttpError(413, 'invalid_request', e.message)
+        throw e
+      }
+      await db.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, size])
+      await db.query(`INSERT INTO ${refs}(${key}, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, sha])
+      return { kind: 'blob', sha256: sha, size }
+    })
 
-  app.get('/v1/sync/blobs/:sha', async (req, reply) => {
-    const a = await orgAuth(req)
-    const r = await db.query('SELECT b.size FROM blob_refs r JOIN blobs b USING (sha256) WHERE r.org_user_id = $1 AND r.sha256 = $2', [a.user, params(req).sha])
-    if (!r.rowCount) throw new HttpError(404, 'not_found', 'blob not found')
-    reply.header('content-type', 'application/octet-stream').header('content-length', String(r.rows[0].size))
-    return reply.send(blobs.read(params(req).sha))
-  })
+    app.get(prefix + '/:sha', async (req, reply) => {
+      const id = await scope(req)
+      const sha = params(req).sha
+      const r = await db.query(`SELECT b.size FROM ${refs} r JOIN blobs b USING (sha256) WHERE r.${key} = $1 AND r.sha256 = $2`, [id, sha])
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'blob not found')
+      if (privateCodeSnapshot) reply.header('cache-control', 'private, no-store')
+      reply.header('content-type', 'application/octet-stream').header('content-length', String(r.rows[0].size))
+      return reply.send(blobs.read(sha))
+    })
+  }
+  registerBlobRoutes('/v1/sync/blobs', async req => (await orgAuth(req)).user)
+  registerBlobRoutes('/internal/v1/sync/code-snapshots/:namespace/blobs', async req => {
+    if (!isService(req)) throw new HttpError(401, 'unauthorized', 'service token required')
+    const id = params(req).namespace
+    if (!SHA_RE.test(id)) throw new HttpError(404, 'not_found', 'snapshot namespace not found')
+    return id
+  }, true)
 
   // ---------- revisions ----------
   const revisionView = (r: any) => ({
     kind: 'revision', workspace_id: r.workspace_id, revision: r.revision, parent: r.parent, created_at: iso(r.created_at),
-    author: r.author, lease_generation: r.lease_generation, entries: r.entries
+    author: r.author, ...(r.lease_generation > 0 ? { lease_generation: r.lease_generation } : {}), entries: r.entries
   })
 
   app.post('/v1/sync/workspaces/:ws/revisions', async (req, reply) => {

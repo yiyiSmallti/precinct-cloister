@@ -1,0 +1,53 @@
+services:
+  gitea:
+    image: gitea/gitea:1.25.5
+    environment:
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: http://gitea:3000/
+      GITEA__webhook__ALLOWED_HOST_LIST: driver,runner
+      GITEA__service__DISABLE_REGISTRATION: "true"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:3000/api/v1/version]
+      interval: 2s
+      timeout: 2s
+      retries: 45
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: c10
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -d, c10]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  worker:
+    image: node:24-bookworm
+    network_mode: none
+    command: [sh, -c, "until test -f /go; do sleep .2; done; exec node /c10-worker.mjs"]
+    volumes:
+      - bus:/bus
+    tmpfs: [/worker]
+  runner:
+    image: node:24-bookworm
+    command: [sh, -c, "until test -f /go; do sleep .2; done; exec node /runner.mjs"]
+  driver:
+    image: node:24-bookworm
+    working_dir: /work
+    command: [sleep, infinity]
+    depends_on:
+      postgres: {condition: service_healthy}
+      gitea: {condition: service_healthy}
+      runner: {condition: service_started}
+      worker: {condition: service_started}
+    environment:
+      DATABASE_URL: postgresql://postgres@postgres/c10
+    volumes:
+      - bus:/bus
+volumes:
+  gitea-data:
+  bus:

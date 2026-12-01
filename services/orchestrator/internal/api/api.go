@@ -123,6 +123,36 @@ func (a *API) Handler() http.Handler {
 		}
 		writeJSON(w, 200, sn)
 	}))
+	mux.HandleFunc("POST /internal/v1/tasks/{id}/project/propose", a.auth(func(w http.ResponseWriter, r *http.Request) {
+		var body spec.ProjectCheckpoint
+		if err := decode(r, &body); err != nil {
+			writeErr(w, err)
+			return
+		}
+		p, err := a.M.ProposeProject(r.Context(), r.PathValue("id"), body)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 201, p)
+	}))
+	restartProject := func(resumeOnly bool) http.HandlerFunc {
+		return a.auth(func(w http.ResponseWriter, r *http.Request) {
+			var body spec.ProjectCheckpoint
+			if err := decode(r, &body); err != nil {
+				writeErr(w, err)
+				return
+			}
+			task, err := a.M.RebaseProject(r.Context(), r.PathValue("id"), body, resumeOnly)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			writeJSON(w, 200, task.TaskState())
+		})
+	}
+	mux.HandleFunc("POST /internal/v1/tasks/{id}/project/rebase", restartProject(false))
+	mux.HandleFunc("POST /internal/v1/tasks/{id}/project/resume", restartProject(true))
 	mux.HandleFunc("POST /internal/v1/tasks/{id}/resume", a.auth(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			SnapshotID string `json:"snapshot_id"`

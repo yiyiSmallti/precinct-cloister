@@ -1,6 +1,6 @@
 # services/orchestrator
 
-Cloister 云沙盒编排（SPEC 3.4，C5 凭据隔离）。Go 写，跑在 containerd 上：每个任务运行一个容器，工作区从 sync 物化，暂停/结束时回写为新 revision 并把租约交回设备。
+Cloister 云沙盒编排（SPEC 3.4，C5 凭据隔离）。Go 写，跑在 containerd 上。每个任务运行一个容器，工作区从 sync 物化。设备任务在暂停或结束时回写正式 revision 并交还租约。项目文件任务先创建待定 revision。
 
 ## 运行
 
@@ -68,3 +68,21 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 ## 测试
 
 `sudo -E node e2e/c5.ts`（仓库根目录，需要 containerd、Go 与 Postgres）：拼一个最小 rootfs，跑派发 → 等待 → 暂停快照 → 沙盒内凭据自查 → 恢复 → 完成 → 取消，报告写到 `e2e/report/c5.md`。daily 回合进程：`sudo -E node e2e/daily.ts`，报告 `e2e/report/daily.md`。
+
+## 项目 Worker 内部接口
+
+项目任务沿用 `POST /internal/v1/tasks` 的 `{spec, return_to: null}`，由 bothost 按引擎 Assignment 启动。将实际执行成员身份放在 `spec.org_user_id`，实际引擎 Ticket 放在 `spec.ticket_id`，项目 UUID 放在 `workspace_id`。项目扩展为 `spec.project={project_id, issue_id, generation, assignment_id, kind, repo?}`，`generation` 是 Issue 派单代数，`kind` 为 `file | code | answer`。代码任务的 `repo` 使用项目绑定的 `owner/name`。项目任务挂载注册项目的正式工作区副本到 `/workspace`，不使用设备租约。Orchestrator 从 Sync 捕获实际 `base_revision`，初始请求的 `workspace_source.revision` 可以为 0。
+
+Project 从当前 Issue 的 generation、Ticket、执行成员和 ready 对应 Assignment 精确关联 `tasks.spec.project` 和 `task_events`，将 `task_id`、`run`、`report_seq` 和分配的交付轮次持久化到 outbox。随后用服务 bearer 调用 `POST /internal/v1/tasks/:task_id/project/propose`，请求体为 `{project_id, issue_id, assignment_id, expected_run, round, report_seq}`。返回 HTTP 201、Sync proposal 元数据及 `report_capture_id`。重试相同关联返回同一个 `proposal_id`，同一 report 换交付轮次返回 409。旧运行号返回 409 `run_changed`。兼容早期未产生结构化 ready 的 worker，调用可以省略 `report_seq`；成功结束的旧 worker 使用它的 round 0 归档。
+
+基线冲突时，`POST /internal/v1/tasks/:task_id/project/rebase` 接收同样的身份字段和 `expected_run`，返回 HTTP 200 及带新 `run`、`base_revision` 的 TaskState。Task、Ticket、Assignment 和 session 保持原标识。正式基线前移时在新基线上重启并恢复 session，基线相同时恢复草稿和 session。`/project/resume` 使用相同协议，只重启暂停或已正常结束的 worker。项目输入使用既有 `POST /internal/v1/tasks/:task_id/input`，载荷 `{type:"message", input_id, text}`。进程输出 `{type:"report",report:{state,summary,deliverable?,question?}}` 由内部 task events 转发并标记实际 run。
+
+Orchestrator 为项目代码任务签发 `repo.push:<project>/<owner>/<repo>` 和 `repo.pr:<project>/<owner>/<repo>`，写入运行期只读 secrets，JWT 包含 Issue、派单代数、Assignment 和实际 run。Gitea 凭据由项目代理保管。`CLOISTER_PROJECT_URL` 可把沙盒 UDS 的 Git 和项目路由转发到 Project 服务。Dockerfile 安装包装器源文件，启动时复制到容器运行时可访问的 host task 路径，并只读挂载为 `/usr/local/bin/cloister-cli` 与 `/usr/local/bin/git-remote-cloister`。Standalone 部署可传 `CLOISTER_CODE_WRAPPER`，也可在 rootfs 预装上述两个可执行文件。rootfs 需有 Node.js、Git HTTP transport 和包装器 shebang 所用的 `/usr/bin/env`。
+
+代码任务在暂停或正常退出时创建私有工作树快照。恢复保留原基线、Git 对象、索引、工作区文件、目录权限及工作区内的相对符号链接。普通暂停与 watchdog 都使用该路径。旧版只含 session 的代码快照恢复时返回 `409 code_workspace_unavailable`，任务仍处于原状态。
+
+验证运行 `node services/orchestrator/e2e/project-workspace.ts`，需要 Linux root、containerd、Go、Git 和可创建临时数据库的 `DATABASE_URL`。可用 `CLOISTER_E2E_REPORT` 指定 JSON 结果输出路径。
+
+项目任务默认使用 `/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs`。制作 rootfs 时安装[项目 Worker](../project/worker/README.md)，也可通过 `SANDBOX_PROJECT_CMD` 指定实现同一协议的入口。项目入口读取 `CLOISTER_TASK_FILE` 下的 `project`、`run`、`base_revision` 和已有任务字段，并在 `/workspace` 工作。
+
+项目文件 worker 写完交付文件、停住该轮工作区写入后，向 stdout 发送 `{type:"report",capture_ack:true,report:{state:"ready",summary,deliverable:{kind:"file",paths}}}`。Go 固化 manifest 和 blob，原子写入包含服务端 `report_capture_id` 的事件及归档行，向 worker stdin 发送 `{type:"report_captured",report_seq,report_capture_id}`。runner 收到该确认后才能继续写工作区。自然退出会保留同一个报告归档。

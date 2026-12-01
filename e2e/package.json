@@ -24,7 +24,9 @@
     "invite": "node invite.ts",
     "c4": "node c4.ts",
     "serve": "node serve.ts",
-    "serve-check": "node serve-check.ts"
+    "serve-check": "node serve-check.ts",
+    "c9": "node c9.ts",
+    "c10": "sh c10/run.sh"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",

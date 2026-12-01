@@ -115,7 +115,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 ### 3.7 项目与任务流转
 
-PRD 第 3 节第 11 项、F9–F13。设计图见 [task-flow.html](task-flow.html)（状态机与 Gitea 流转）。下面是设计，还没有实现。
+PRD 第 3 节第 11 项、F9–F13。状态机与 Gitea 流转见 [task-flow.html](task-flow.html)，服务入口、成员权限和运行配置见 [services/project](../services/project/README.md)。
 
 **服务与数据。** 新服务 `services/project`（TS），表放在同一个 Postgres：`projects`（名称、负责人、项目工作区、策略开关）、`project_members`（成员与角色 owner / member）、`project_repos`（绑定的 Gitea 仓库）、`issues`（标题、正文、创建人、负责人、交付物类型 `file | code | answer`、是否要评审、状态、当前 `ticket_id`）、`issue_events`（时间线，只追加：状态转换、评论、交付、评审，各带触发者和时间）、`deliveries`（交付单：Issue、轮次、类型、引用——文件类是待写回的 revision，代码类是仓库和 PR 编号，答复类是正文；状态 open / changes_requested / approved / merged / closed；CI 结果）。Issue 在 Cloister 里，不放 Gitea：项目里的任务不全是代码。
 
@@ -134,7 +134,7 @@ PRD 第 3 节第 11 项、F9–F13。设计图见 [task-flow.html](task-flow.htm
 | → 待分派 | bot 不接；Worker 报 `failed` / `dropped`；负责人改派 | bot 变更流（不接看 `decision` 行，见下）；看板 |
 | → 已关闭 | 拒绝交付；不做了 | 看板；Gitea PR 未合并就关闭 |
 
-退回待分派时结束原 Ticket（bothost 对引擎发 `thread.stop`，Ticket 立即以 `stopped` 结束），再次投递新建 Ticket；要求修改和 CI 失败不结束 Ticket。进入已完成或已关闭时，bothost 对负责人的引擎发 `thread.closed`（已完成为 `merged`，已关闭为 `closed`），Ticket 随之结束。
+改派、退回待分派或主动撤回时，bothost 发送 `thread.stop` 停止原代的执行。重新派单创建新 Ticket。要求修改和 CI 失败时保留原 Ticket。批准并写回、合并或采纳成功时发送 `thread.closed merged`。拒绝交付或 PR 未合并即关闭时发送 `thread.closed closed`。
 
 **和引擎怎么连。** bothost 加一个 Source `project`，只收 `services/project` 的内部调用（服务令牌），和 client、delivery 一样以 `org` 送进引擎、原 Source 记在 `meta.cloisterSource`。与 delivery 不同：Issue 是人开的，Trigger 带 `human: true` 和创建人为 actor，所以是 explicit 请求；总 bot 的提议要人点确认后才以确认人为 actor 发出。每个 Issue 一个 Thread `issue:<id>`，Trigger 种类：`issue.assigned`（标题、正文、项目工作区或仓库；另带 Trigger 字段 `deliverable`，文件、代码类和要评审的答复类再带 `review: true`：文件、代码类即使免评审也带，交付要写回或合并之后才算完）、`issue.comment`、`issue.review`（要求修改的意见、CI 失败摘要）。Router 接受后建的 Ticket 订阅这个 Thread；带 `review` 的还以 own 方式跟随它，`ready` 不结束 Ticket，等上面的 `thread.closed`。之后的评论和评审意见经 Subscription 直接到 Worker，不再经 Eval。`services/project` 和 watchdog 一样按游标读 sync 的 bot 变更流：`issue:*` 的 `thread` 行的 `subscriptions` 给出 Ticket，`ticket` 行给出最近一次报告和交付物。Router 不接时不会有 Ticket，所以另读 `decision` 表：它按 Thread 存，`thread = issue:<id>` 的行里结论为 `ignore` 或 `unavailable` 的就是不接，`value` 里的理由写进时间线，Issue 回到待分派；结论为 `accept` 而 10 分钟内仍没有订阅的 Ticket，标异常。
 
@@ -142,18 +142,20 @@ Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliv
 
 **文件类：写回前停一下。** 现在云端任务结束就提交新 revision、把租约交回设备（3.4）。Issue 的任务改成：结束时把产出提交成**待定 revision**（`revisions.state = proposed`，`parent` 是任务开始时的 base_revision），不动工作区的最新版本；交付单显示它和 parent 的文件差异，文本逐行，Word / Excel 首期并排给两版的预览。批准时 sync 把它提升为正式 revision：parent 仍是最新版本就直接提升；不是就返回冲突，Issue 回到进行中，Trigger 里写明基线已变，Worker 在新基线上重做。被拒绝的待定 revision 保留到 Issue 关闭后再清理。免评审的文件类不跳过这一步：`services/project` 收到 `ready` 就自动批准，走同一个提升，成功才进已完成并发 `thread.closed merged`，冲突同样回到进行中。项目工作区放在伪用户 `project:<id>` 的命名空间里（同 `org:bot` 的做法），成员设备可以只读拉取；成员自己在本机改要走同样的待定 revision 和评审，首期只做云端任务这一条。
 
+文件交付的版本由宿主确定。编排器在公布文件 `ready` 事件前固化当次文件清单。Project 读取 `Assignment.report.sourceEventId`，核对云任务、事件序号、派单代次、Ticket、Assignment 和 run，再把这份清单绑定到交付轮次。Worker 随后修改工作区时，已交付的内容仍可复现。文件与代码验收见 [C9](../e2e/c9.ts) 和 [C10](../e2e/c10/run.sh)。
+
 **代码类：Gitea。**
 
 - 凭据：组织在 Gitea 里建一个 bot 账号，登记一个 OAuth2 应用，管理员在控制台授权一次。刷新令牌加密存在 `services/project`，访问令牌一小时过期（Gitea 默认 `ACCESS_TOKEN_EXPIRATION_TIME`），用时现换。Gitea 的令牌不进沙盒，也不下发到设备。
-- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `issue-<id>` 前缀的分支，再用 bot 账号的访问令牌转发给 Gitea。首期代码类 Issue 只派云端执行；设备上的本机任务以后走同一个代理，用 org_token 换的短期令牌。
+- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `cloister-cli branch` 返回的本代分支，由代理用 bot 账号的访问令牌转发给 Gitea。首代使用 `issue-<id>`，重新分派时为新代分配独立分支。已登记的 PR 沿用其分支。首期代码类 Issue 只派云端执行；设备上的本机任务以后走同一个代理，用 org_token 换的短期令牌。
 - 开 PR：Worker 用包装器 `cloister-cli pr open`（范围 `repo.pr:<project>/<repo>`），由 `services/project` 调 Gitea 的建 PR 接口，同时带上评审人（默认 Issue 创建人，项目可配固定评审人），正文写 Issue 链接。
 - 保护：`main` 设为保护分支，要求 PR 和至少一个批准，并开启必需的状态检查、配上 CI 的检查名（Gitea 里要单独开，只要求批准不会挡住 CI 未过或还在跑的合并）；bot 账号不在直推名单里。所以代码类不能免评审，开 Issue 时这一项固定为要评审；自动合并也就只会在 CI 通过后发生。项目绑定仓库时 `services/project` 检查这几项，包括状态检查至少配了一个检查名，不满足就拒绝绑定并说明缺哪项。
-- webhook：`POST /v1/project/gitea/webhook`，用 Gitea 的签名头校验；按 `X-Gitea-Event-Type` 分发，PR 靠分支名 `issue-<id>` 对回 Issue：
+- webhook：`POST /v1/project/gitea/webhook`，用 Gitea 的签名头校验；按 `X-Gitea-Event-Type` 分发，按项目仓库、派单代次及已登记的分支和 PR 关联 Issue：
 
 | 事件 | 动作 |
 |---|---|
 | `pull_request` opened | 交付单挂上 PR，Issue → 评审中 |
-| `status`、`workflow_run` completed | 交付单记 CI 结果；失败时发 `issue.review`，Issue → 进行中 |
+| `status`、`workflow_run` completed | 失败时发 `issue.review`，Issue 回到进行中。同一提交重跑通过且没有待处理的人工修改意见时，原交付单回到评审中，保留有效批准。 |
 | `pull_request_sync` | Worker 推了新提交，Issue → 评审中 |
 | `pull_request_review_rejected` | 意见作为 `issue.review` 发给 Ticket，Issue → 进行中 |
 | `pull_request_review_comment`、`issue_comment`（`is_pull`） | 作为 `issue.comment`，不改状态 |
