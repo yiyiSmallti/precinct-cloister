@@ -330,14 +330,25 @@ export class DailyHost {
       }
     }
     const project = this.d.project
-    if (project) for (;;) {
+    projectUpdates: if (project) for (;;) {
       if (!this.live(user) || !(await this.cloudActive(user))) return
       const updates = await project.updates(user)
       if (!updates.length) break
       for (const { seq, ...update } of updates) {
         const conn = this.live(user); if (!conn || !(await this.cloudActive(user))) return
-        const result = await conn.request('task.update', update)
+        let result
+        try {
+          result = await conn.request('task.update', { ...update, requireReplica: true })
+        } catch (e) {
+          if (!(e instanceof RpcError) || e.code !== E.retry) throw e
+          this.log(`daily: ${user} project task update remains queued: ${e.message}`)
+          break projectUpdates
+        }
         if (result?.ok !== true) throw new Error('task.update was not acknowledged by the project engine')
+        if (result.replicated !== true) {
+          this.log(`daily: ${user} project engine has not confirmed replication; the task update remains queued`)
+          break projectUpdates
+        }
         await tx(db, async q => {
           await this.d.bot.lockUser(q, user)
           const active = (await q.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0]
@@ -422,16 +433,25 @@ export class DailyHost {
   /**
    * Hands the cloud engine's changes to the change stream, with the cloud's lease while the cloud runs the bot. A lease
    * that ran out between runners is taken again once; without one (a device runs the bot) the stream keeps what a
-   * non-holder may add and hands back the rest, which is only logged here.
+   * non-holder may add and hands back the rest. The engine restores those rows from the stream's version.
    */
   private async push(user: string, changes: any[]) {
     const origin = cloudId(user)
     const wire = changes.map(ch => ({ table: ch.table, pk: ch.pk, op: ch.op, ...(ch.op !== 'delete' && ch.row ? { row: ch.row } : {}), origin_instance: origin, at: ch.at }))
-    const post = (token: string | undefined, list: unknown[]) => this.d.syncAs(user, 'POST', '/v1/sync/bot/changes', { lease_token: token ?? 'none', changes: list })
+    const post = async (token: string | undefined, list: unknown[]) => {
+      const res = await this.d.syncAs(user, 'POST', '/v1/sync/bot/changes', { lease_token: token ?? 'none', changes: list })
+      const conflicts: { table: string; pk: unknown; current: unknown }[] = res?.conflicts ?? []
+      if (!Array.isArray(res?.changes) || !Array.isArray(conflicts) || res.changes.length + conflicts.length !== list.length)
+        throw new RpcError(E.retry, 'sync did not account for every bot workspace change')
+      return conflicts
+    }
     let token = await this.d.bot.cloudLease(user)
-    let res = await post(token, wire)
-    if (res?.conflicts?.length && token && (token = await this.d.bot.cloudLease(user, true))) res = await post(token, res.conflicts.map(({ current, ...ch }: any) => ch))
-    if (res?.conflicts?.length) this.log(`daily: ${user} ${res.conflicts.length} bot workspace change(s) not taken: the bot runs elsewhere`)
+    let conflicts = await post(token, wire)
+    if (conflicts.length && token && (token = await this.d.bot.cloudLease(user, true)))
+      conflicts = await post(token, conflicts.map(({ current, ...ch }) => ch))
+    if (!conflicts.length) return { ok: true }
+    this.log(`daily: ${user} ${conflicts.length} bot workspace change(s) not taken: the bot runs elsewhere`)
+    return { ok: true, restore: conflicts.map(({ table, pk, current }) => ({ table, pk, current })) }
   }
   /**
    * Appends the cloud engine's conversation events to the bot's log (Dovetail daily-tools host interface 4.3, `replica.log.push`)
@@ -632,8 +652,7 @@ export class DailyHost {
       case 'replica.push':
         if (!c.replicating) throw new RpcError(E.unsupported, 'replication is off for this engine')
         if (!Array.isArray(p.changes)) throw new RpcError(E.params, 'replica.push needs changes')
-        await this.push(c.user, p.changes)
-        return { ok: true }
+        return this.push(c.user, p.changes)
       case 'replica.log.push':
         if (!c.replicating) throw new RpcError(E.unsupported, 'replication is off for this engine')
         if (!Number.isInteger(p.offset) || p.offset < 0 || !Array.isArray(p.events)) throw new RpcError(E.params, 'replica.log.push needs offset and events')

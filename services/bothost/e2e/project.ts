@@ -72,6 +72,7 @@ async function peer(user: string) {
       if (!frame.method) { waiters.get(frame.id)?.(frame); waiters.delete(frame.id); continue }
       frames.push(frame)
       if (frame.method === 'thread.stop' && disconnectStop) { s.destroy(); break }
+      if (frame.method === 'task.update') continue
       send({ id: frame.id, result: frame.method === 'source.deliver' ? { accepted: true } : frame.method === 'replica.apply'
         ? { applied: frame.params.changes.at(-1)?.seq ?? 0 } : { ok: true, ended: [] } })
     }
@@ -86,7 +87,8 @@ async function peer(user: string) {
   const payload = Buffer.from(JSON.stringify({ u: user, r: 'runner_' + user, o: 'org_m7' })).toString('base64url')
   assert.equal((await rpc('host.hello', { protocol: 'daily-tools-host/1',
     token: payload + '.' + createHmac('sha256', token).update('daily-host/1|' + payload).digest('base64url'), engine: { version: 'e2e', schemaVersion: 1 } })).error, undefined)
-  return { rpc, frames, disconnectOnStop: () => { disconnectStop = true } }
+  return { rpc, frames, reply: (frame: any, result: object) => send({ id: frame.id, result }),
+    close: () => s.destroy(), disconnectOnStop: () => { disconnectStop = true } }
 }
 
 try {
@@ -132,7 +134,9 @@ try {
   cleanupOrch = () => new Promise<void>(resolve => orchestrator.close(() => resolve()))
   cfg.orchestratorUrl = 'http://127.0.0.1:' + (orchestrator.address() as net.AddressInfo).port
   host = buildApp({ cfg, db, events })
-  daily = new DailyHost({ cfg, db, bot: host.bot, project: host.project, orch: host.orch, syncAs: host.syncAs, log: () => {} })
+  const dailyLogs: string[] = []
+  daily = new DailyHost({ cfg, db, bot: host.bot, project: host.project, orch: host.orch, syncAs: host.syncAs,
+    log: message => dailyLogs.push(message) })
   await daily.start()
   pusher = new TaskEventPusher(db, adminUrl.href, events)
   await pusher.start()
@@ -157,7 +161,7 @@ try {
   assert.deepEqual(first.json(), { event_id: assignment.event_id, trigger_id: stable(assignment.event_id), after_seq: 0 })
   assert.deepEqual((await command(assignment)).json(), first.json())
   assert.equal((await command({ ...assignment, text: 'changed retry' })).statusCode, 409)
-  const engine = await peer('alice')
+  let engine = await peer('alice')
   const wire = await until(() => engine.frames.find(f => f.method === 'source.deliver'), 'cloud assignment')
   assert.equal(wire.params.trigger.source, 'org')
   assert.equal(wire.params.trigger.meta.cloisterSource, 'project')
@@ -198,9 +202,31 @@ try {
   await db.query('INSERT INTO task_events(task_id,seq,event) VALUES ($1,$2,$3)', [spec.task_id, cloudReport.seq, cloudReport])
   await pusher.push(spec.task_id)
   const delivery = await until(() => engine.frames.find(f => f.method === 'task.update' && f.params.event.state === 'ready'), 'structured cloud report')
+  const acked = async () => (await db.query('SELECT acked FROM bot_project_task_updates WHERE task_id = $1 AND event_id = $2',
+    [spec.task_id, delivery.params.event.id])).rows[0].acked
+  engine.reply(delivery, { ok: true })
+  await until(async () => await acked() || dailyLogs.some(message => message.includes('has not confirmed replication')), 'legacy report reply handled')
+  assert.equal(await acked(), false, 'a local-only ACK must keep the project report queued for failover')
+  assert.equal(delivery.params.requireReplica, true)
   assert.deepEqual(delivery.params.event.deliverable, cloudReport.report.deliverable)
   assert.equal(delivery.params.taskId, launchParams.assignmentId)
   assert.equal(delivery.params.ticketId, ticketId)
+  engine.close()
+  await until(async () => !(await db.query("SELECT attached FROM bot_daily_runners WHERE org_user_id = 'alice'")).rows[0].attached,
+    'legacy engine disconnected')
+  engine = await peer('alice')
+  const replayed = await until(() => engine.frames.find(f => f.method === 'task.update'), 'same report on the replacement engine')
+  assert.deepEqual(replayed.params, delivery.params)
+  const ticketRow = { id: ticketId, origin: { triggerId: wire.params.trigger.id },
+    assignments: [{ id: launchParams.assignmentId, report: cloudReport.report }] }
+  const reportChange = { ...changes[0], op: 'update', row: { id: ticketId, value: JSON.stringify(ticketRow) } }
+  assert.deepEqual((await engine.rpc('replica.push', { changes: [reportChange] })).result, { ok: true })
+  const persisted = await host.syncAs('alice', 'GET', '/v1/sync/bot/changes?after=2')
+  assert.deepEqual(JSON.parse(persisted.changes.at(-1).row.value), ticketRow)
+  assert.equal(await acked(), false)
+  engine.reply(replayed, { ok: true, replicated: true })
+  await until(acked, 'project report acknowledged after replication')
+  checks.push('legacy cloud ACK keeps report queued; replacement engine commits it to Sync before acknowledging')
 
   for (const state of ['paused', 'finished']) {
     workerState = state
@@ -237,6 +263,15 @@ try {
   assert(reg.statusCode < 300, reg.body)
   const act = await device('POST', '/v1/bot/instances/' + reg.json().instance_id + '/activate', {})
   assert(act.statusCode < 300, act.body)
+  const staleCloud = await peer('bob')
+  const refusedValue = { id: 'ticket_unreplicated', value: JSON.stringify({ report: 'the stale cloud lost its lease' }) }
+  const rejected = { table: 'ticket', pk: { id: refusedValue.id }, row: refusedValue, op: 'insert', at: new Date().toISOString() }
+  assert.deepEqual((await staleCloud.rpc('replica.push', { changes: [rejected] })).result, {
+    ok: true, restore: [{ table: rejected.table, pk: rejected.pk, current: null }]
+  })
+  assert.deepEqual((await host.syncAs('bob', 'GET', '/v1/sync/bot/changes?after=0')).changes, [])
+  staleCloud.close()
+  checks.push('the real Sync service refuses a stale cloud push and its restore result reaches the engine')
   const second = { ...assignment, generation: 2, org_user_id: 'bob', event_id: 'evt_assign_2', deliverable: 'answer' }
   assert.equal((await command(second)).statusCode, 202)
   const deviceEvents = async () => (await db.query("SELECT event FROM device_events WHERE device_id = 'bob_dev' ORDER BY id")).rows.map(r => r.event)
