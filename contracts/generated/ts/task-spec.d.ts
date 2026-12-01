@@ -25,9 +25,26 @@ export interface TaskSpec {
    */
   workspace_id: string
   /**
-   * Lease held for workspace_id; see lease.schema.json.
+   * Lease held for workspace_id. Project workers read an isolated project snapshot and pass an empty string.
    */
   lease_token: string
+  project?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    project_id: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    issue_id: string
+    generation: number
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    assignment_id: string
+    kind: 'file' | 'code' | 'answer'
+    repo?: string
+  }
   executor: {
     kind: 'cloud' | 'local'
     /**

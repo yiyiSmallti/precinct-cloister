@@ -1,0 +1,9 @@
+# Use the SDK's normal agent, tools, sandbox and persistence with the runner as the application.
+- id: sdk-jsonrpc-server
+  disabled: true
+- id: sdk-app-startup
+  disabled: true
+- id: session-title-llm
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true

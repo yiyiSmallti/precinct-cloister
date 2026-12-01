@@ -19,6 +19,7 @@ export interface AuditRecord {
     | 'console'
     | 'watchdog'
     | 'client'
+    | 'project'
   /**
    * Who acted: org_user_id, admin id, bot instance id, or service name.
    */

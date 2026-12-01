@@ -9,7 +9,7 @@ export interface Trigger {
    */
   id: string
   /**
-   * Source instance name. Cloister sources: client, wecom, delivery, task-events, schedule, watchdog (per user) and wecom-group (org bot).
+   * Source instance name. Cloister sources: client, wecom, delivery, task-events, schedule, watchdog, project (per user) and wecom-group (org bot).
    */
   source: string
   /**
@@ -42,6 +42,14 @@ export interface Trigger {
     path: string
   }[]
   url?: string
+  /**
+   * A ticket accepted from this trigger follows its primary thread until the host closes the review.
+   */
+  review?: true
+  /**
+   * The kind of deliverable its Ticket must include in a ready report.
+   */
+  deliverable?: 'file' | 'code' | 'answer'
   /**
    * Source-native details; the engine never interprets them.
    */

@@ -11,8 +11,24 @@
     "ticket_id": { "$ref": "common.schema.json#/$defs/id" },
     "seq": { "description": "Per-task, strictly increasing from 1; consumers dedupe on (task_id, seq).", "type": "integer", "minimum": 1 },
     "ts": { "$ref": "common.schema.json#/$defs/timestamp" },
-    "type": { "enum": ["started", "progress", "waiting", "approval_request", "question", "blocked", "paused", "resumed", "finished", "failed", "dropped"] },
+    "type": { "enum": ["started", "progress", "waiting", "approval_request", "question", "blocked", "paused", "resumed", "finished", "failed", "dropped", "report"] },
     "summary": { "type": "string" },
+    "run": { "type": "integer", "minimum": 1 },
+    "report": {
+      "description": "A project Worker report. Ready leaves its Worker available for review and rework.",
+      "type": "object",
+      "required": ["state", "summary"],
+      "properties": {
+        "state": { "enum": ["progress", "waiting", "ready", "blocked", "failed", "dropped"] },
+        "summary": { "type": "string" },
+        "question": { "type": ["string", "null"] },
+        "deliverable": { "$ref": "#/$defs/deliverable" }
+      },
+      "if": { "properties": { "state": { "const": "ready" } } },
+      "then": { "required": ["deliverable"] },
+      "else": { "not": { "required": ["deliverable"] } },
+      "additionalProperties": false
+    },
     "dsh_event_ref": { "description": "Pointer for clients to fetch the full dsh events on demand.", "type": "string" },
     "approval": {
       "type": "object",
@@ -45,7 +61,45 @@
       "properties": { "code": { "type": "string" }, "message": { "type": "string" } }
     }
   },
+  "$defs": {
+    "deliverable": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "paths"],
+          "properties": {
+            "kind": { "const": "file" },
+            "paths": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/file_ref/properties/path" } },
+            "note": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "repo", "branch", "pr"],
+          "properties": {
+            "kind": { "const": "code" },
+            "repo": { "type": "string" },
+            "branch": { "type": "string" },
+            "pr": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": { "const": "answer" },
+            "text": { "type": "string" },
+            "sources": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
   "allOf": [
+    { "if": { "properties": { "type": { "const": "report" } } }, "then": { "required": ["run", "report"] } },
     { "if": { "properties": { "type": { "const": "approval_request" } } }, "then": { "required": ["approval"] } },
     { "if": { "properties": { "type": { "const": "question" } } }, "then": { "required": ["question"] } },
     { "if": { "properties": { "type": { "const": "paused" } } }, "then": { "required": ["snapshot_id"] } },

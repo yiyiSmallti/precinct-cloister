@@ -24,14 +24,16 @@ var Tiers = map[string]Resources{
 
 // RunSpec describes one sandbox run.
 type RunSpec struct {
-	ID   string   // unique per run (a resumed task gets a new run id)
-	Args []string // process inside the sandbox
-	Env  []string // the complete environment (already filtered: no credentials)
+	ID          string       // unique per run (a resumed task gets a new run id)
+	Args        []string     // process inside the sandbox
+	Env         []string     // the complete environment (already filtered: no credentials)
+	BeforeStart func() error // publishes project task identity before the process can use its credentials
 	// Host directories mounted into the sandbox.
 	WorkspaceDir string // → /workspace (rw, cwd)
 	HomeDir      string // → /home/dsh (rw, dsh home)
 	SecretsDir   string // → /run/cloister/secrets (ro, on a tmpfs)
 	SocketDir    string // → /run/cloister/gw (ro, holds the gateway socket)
+	CodeWrapper  string // optional executable mounted read-only as cloister-cli and git-remote-cloister
 	Resources    Resources
 	UID, GID     uint32
 }
@@ -46,6 +48,9 @@ type Handle interface {
 	// Exited is closed when the process has exited; ExitCode is valid afterwards.
 	Exited() <-chan struct{}
 	ExitCode() int
+	// Freeze and Thaw bracket a consistent on-disk checkpoint of a live worker.
+	Freeze(ctx context.Context) error
+	Thaw(ctx context.Context) error
 	// Stop asks the process to end (SIGTERM), kills it after grace, and removes the sandbox.
 	Stop(ctx context.Context, grace time.Duration) error
 }

@@ -493,6 +493,16 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     return reply.type('application/gzip').send(r.workspace)
   })
 
+  // The administrative overview contains project totals. Member actions use the project service.
+  app.get('/v1/admin/projects', async req => {
+    adminAuth(req)
+    if (!(await db.query("SELECT to_regclass('projects') AS t")).rows[0].t) return { projects: [] }
+    const rows = await db.query(`SELECT p.id, p.name, p.owner_id, i.state, count(i.id)::integer AS count
+      FROM projects p LEFT JOIN issues i ON i.project_id=p.id
+      GROUP BY p.id,i.state ORDER BY p.created_at,p.id,i.state`)
+    return { projects: rows.rows }
+  })
+
   // The watchdog's latest probe of each service, and its own heartbeat (the row `watchdog`). Empty until one runs.
   app.get('/v1/admin/health', async req => {
     adminAuth(req)

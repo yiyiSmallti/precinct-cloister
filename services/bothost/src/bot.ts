@@ -18,6 +18,7 @@ import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import { ends, lockPush, relayCloud } from './cloudtask.ts'
 import type { Config } from './config.ts'
+import type { ProjectControl } from './project.ts'
 import { SWITCH_ACTION, type WecomChannel } from './wecom.ts'
 
 /**
@@ -129,7 +130,12 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     if (r.rowCount) await dispatch(c, user)
     return !!r.rowCount
   }
-  /** Sends the pending triggers as one turn to the active device instance, unless a turn is still open. Caller holds the lock. */
+  async function projectControl(c: pg.PoolClient, user: string, command: ProjectControl) {
+    await c.query(`INSERT INTO bot_triggers(org_user_id, trigger_id, trigger, project_control) VALUES ($1,$2,'{}',$3)`,
+      [user, 'ctl_project_' + sha256(command.event_id).slice(0, 32), command])
+    await dispatch(c, user)
+  }
+  /** A device can receive a stop while its ordinary turn is open. New ordinary turns wait for the stop ACK. */
   async function dispatch(c: pg.PoolClient, user: string) {
     const active = (await c.query("SELECT * FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0] as InstanceRow | undefined
     if (active?.kind === 'cloud') {
@@ -140,15 +146,25 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       return
     }
     if (!active || active.kind !== 'device') return
-    const pending = (await c.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
+    const open = (await c.query("SELECT project_stop FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rows
+    const stop = open.some(t => t.project_stop) ? undefined : (await c.query(
+      `SELECT trigger_id, project_control FROM bot_triggers
+       WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL AND project_control->>'method' = 'thread.stop'
+       ORDER BY seq LIMIT 1`, [user])).rows[0]
+    const pending = (await c.query('SELECT trigger_id, trigger, project_control FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
     if (!pending.length) return
     await lockDevices(c, user)
-    // A new turn goes out only when none is open (per-user serial).
-    if (!(await c.query("SELECT 1 FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rowCount) {
+    if (stop || !open.length) {
       const turnId = id('turn')
-      await c.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state) VALUES ($1, $2, $3, 'open')", [turnId, user, active.instance_id])
-      await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, pending.map(p => p.trigger_id), turnId])
-      await events.publish(active.device_id!, { type: 'bot.turn', turn: { turn_id: turnId, triggers: pending.map(p => p.trigger) } }, c)
+      await c.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state, project_stop) VALUES ($1, $2, $3, 'open', $4)",
+        [turnId, user, active.instance_id, !!stop])
+      const control = stop?.project_control ?? pending[0].project_control
+      const nextControl = pending.findIndex(p => p.project_control)
+      const group = stop ? [stop] : control ? pending.slice(0, 1) : nextControl < 0 ? pending : pending.slice(0, nextControl)
+      await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, group.map(p => p.trigger_id), turnId])
+      const event = control ? { type: 'bot.project.command', project_command: { turn_id: turnId, ...control } }
+        : { type: 'bot.turn', turn: { turn_id: turnId, triggers: group.map(p => p.trigger) } }
+      await events.publish(active.device_id!, event, c)
     }
     // Messages are waiting on an offline device, whether or not a turn is already out to it.
     if (!(await online(c, active.device_id!)) && !active.offline_noticed_at) {
@@ -312,6 +328,27 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     return reply.code(202).send(trigger)
   })
 
+  app.post('/v1/bot/project/commands/:id/ack', async (req, reply) => {
+    const a = await d.deviceAuth(req)
+    const b = d.body(req, 'api#/$defs/project_control_ack')
+    await tx(db, async c => {
+      await lockUser(c, a.user)
+      const eventId = (req.params as Record<string, string>).id
+      const info = (await c.query(`SELECT t.state, i.device_id, i.state AS instance_state FROM bot_turns t
+        JOIN bot_instances i USING (instance_id) JOIN bot_triggers bt ON bt.turn_id = t.turn_id
+        WHERE t.turn_id = $1 AND t.org_user_id = $2 AND bt.project_control->>'event_id' = $3`,
+      [b.turn_id, a.user, eventId])).rows[0]
+      if (info?.device_id !== a.device || info?.state === 'cancelled')
+        throw new HttpError(409, 'conflict', 'project control is not this device turn')
+      if (info.state === 'done') return
+      if (info.instance_state !== 'active') throw new HttpError(409, 'conflict', 'project control moved to the active instance')
+      await c.query("UPDATE bot_turns SET state = 'done', closed_at = now() WHERE turn_id = $1", [b.turn_id])
+      await c.query('UPDATE bot_triggers SET done = true WHERE turn_id = $1', [b.turn_id])
+      await dispatch(c, a.user)
+    })
+    return reply.code(204).send()
+  })
+
   // ---------- outbox and quick actions ----------
   app.post('/v1/bot/outbox', async req => {
     const a = await d.deviceAuth(req)
@@ -326,6 +363,8 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
         const turn = (await c.query('SELECT instance_id, state FROM bot_turns WHERE turn_id = $1 AND org_user_id = $2', [b.turn_id, a.user])).rows[0]
         if (!turn || turn.instance_id !== active.instance_id || turn.state === 'cancelled')
           throw new HttpError(409, 'conflict', `turn ${b.turn_id} is not an open turn of this instance`)
+        if ((await c.query('SELECT 1 FROM bot_triggers WHERE turn_id = $1 AND project_control IS NOT NULL', [b.turn_id])).rowCount)
+          throw new HttpError(409, 'conflict', 'a project control requires an engine acknowledgement')
       }
       const n = await fanOut(c, a.user, b.messages, b.turn_id)
       if (b.turn_id) {
@@ -519,5 +558,5 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     })
   }
 
-  return { route, fanOut, lockUser, cloudLease, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
+  return { projectControl, route, fanOut, lockUser, cloudLease, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
 }

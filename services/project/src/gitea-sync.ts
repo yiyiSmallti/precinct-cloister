@@ -1,0 +1,232 @@
+import { matchesGlob } from 'node:path'
+import type pg from 'pg'
+import { tx } from '@precinct/cloister-access/db'
+import { digest, GiteaClient, json, protection } from './gitea-client.ts'
+import type { GiteaCallback, GiteaEvent } from './gitea-events.ts'
+import { Problem } from './access.ts'
+
+export const marker = (row: any) =>
+  '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
+export function ours(pr: any, row: any, client: GiteaClient) {
+  return (
+    pr.head?.ref === row.branch &&
+    pr.base?.ref === 'main' &&
+    String(pr.base.repo?.id) === String(row.upstream_id) &&
+    String(pr.head.repo?.id) === String(row.upstream_id) &&
+    pr.user?.login?.toLowerCase() === client.config.bot.toLowerCase() &&
+    pr.body?.includes(marker(row))
+  )
+}
+export async function snapshot(
+  q: pg.PoolClient,
+  client: GiteaClient,
+  callback: GiteaCallback,
+  issue: string,
+  generation: number
+) {
+  const row = (
+    await q.query(
+      `SELECT p.*,r.upstream_id,i.assignee,i.creator,i.title,i.state AS issue_state,j.auto_merge
+    FROM gitea_pulls p JOIN project_repos r USING(project_id,repo) JOIN issues i ON i.id=p.issue_id
+    JOIN projects j ON j.id=p.project_id WHERE p.issue_id=$1 AND p.generation=$2 AND p.generation=i.generation
+    AND i.ticket_id=p.ticket_id AND i.repo=p.repo AND i.state NOT IN ('completed','closed') AND p.terminal IS NULL FOR UPDATE OF i,p`,
+      [issue, generation]
+    )
+  ).rows[0]
+  if (!row) return
+  const base = '/repos/' + row.repo,
+    pullPath = base + '/pulls/'
+  let pr
+  if (row.pr) pr = await client.request(pullPath + row.pr)
+  else pr = (await client.pages(base + '/pulls?state=all&sort=recentupdate')).find((x) => ours(x, row, client))
+  if (!pr || !ours(pr, row, client)) return
+  const sha = pr.head.sha
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Problem(502, 'invalid upstream PR head')
+  const emit = async (type: GiteaEvent['type'], key: string, extra: Partial<GiteaEvent> = {}) => {
+    const id = 'gitea:' + digest(JSON.stringify([issue, generation, pr.number, type, key]))
+    if (!(await q.query('INSERT INTO gitea_effects(id) VALUES ($1) ON CONFLICT DO NOTHING', [id])).rowCount) return
+    await callback(q, {
+      id,
+      type,
+      project_id: row.project_id,
+      issue_id: issue,
+      generation,
+      ticket_id: row.ticket_id,
+      repo: row.repo,
+      branch: row.branch,
+      pr: pr.number,
+      url: client.config.url + '/' + row.repo + '/pulls/' + pr.number,
+      sha,
+      actor: 'project',
+      ...extra
+    })
+  }
+  if (!row.sha || row.sha !== sha) {
+    await emit(row.sha ? 'sync' : 'opened', sha)
+    await q.query(
+      'UPDATE gitea_pulls SET pr=$3,sha=$4,ci=NULL,approval_key=NULL WHERE issue_id=$1 AND generation=$2',
+      [issue, generation, pr.number, sha]
+    )
+    row.ci = null
+    row.approval_key = null
+  }
+  const members = (
+    await q.query(
+      'SELECT user_id FROM project_members JOIN users ON org_user_id=user_id WHERE project_id=$1 AND left_at IS NULL',
+      [row.project_id]
+    )
+  ).rows
+  const actor = (login: string) =>
+    members.find((m) => client.login(m.user_id).toLowerCase() === login?.toLowerCase())?.user_id
+  const reviews = await client.pages(pullPath + pr.number + '/reviews')
+  for (const comment of await client.pages(base + '/issues/' + pr.number + '/comments')) {
+    if (comment.body && actor(comment.user?.login))
+      await emit('comment', String(comment.id), { body: comment.body, actor: actor(comment.user.login) })
+  }
+  for (const review of reviews) {
+    if (!actor(review.user?.login)) continue
+    if (review.state === 'COMMENT' && review.body)
+      await emit('comment', 'review:' + review.id, { body: review.body, actor: actor(review.user.login) })
+    if (review.comments_count > 0) {
+      for (const c of await client.pages(pullPath + pr.number + '/reviews/' + review.id + '/comments'))
+        await emit('comment', 'line:' + c.id, { body: c.body, actor: actor(review.user.login) })
+    }
+  }
+  // Closed PRs are authoritative even when Git has already removed the head branch.
+  if (pr.state === 'closed') {
+    const state = pr.merged ? 'merged' : 'closed'
+    await emit(state, String(pr.number), { actor: actor(pr.merged_by?.login) ?? 'project' })
+    await q.query('UPDATE gitea_pulls SET terminal=$3,cleanup_pending=$4 WHERE issue_id=$1 AND generation=$2', [
+      issue,
+      generation,
+      state,
+      !!pr.merged
+    ])
+    return
+  }
+  const contexts = await protection(client, row.repo)
+  const statuses = await client.pages(base + '/commits/' + sha + '/statuses')
+  const latest = new Map<string, any>()
+  for (const s of statuses.sort((a, b) => b.id - a.id)) if (!latest.has(s.context)) latest.set(s.context, s)
+  const required = contexts.map((pattern) =>
+    [...latest.values()].filter((s) => matchesGlob(s.context, pattern) || s.context === pattern)
+  )
+  const selected = required.flat()
+  const ci = selected.some((s) => ['failure', 'error'].includes(s.status))
+    ? 'failure'
+    : required.every((group) => group.length && group.every((s) => s.status === 'success'))
+      ? 'success'
+      : 'pending'
+  if (ci !== row.ci) {
+    await emit('ci', sha + ':' + selected.map((s) => s.id).join(',') + ':' + ci, {
+      ci,
+      body: selected
+        .map((s) => s.context + ': ' + s.status + (s.description ? ' — ' + s.description : ''))
+        .join('\n')
+    })
+    await q.query('UPDATE gitea_pulls SET ci=$3 WHERE issue_id=$1 AND generation=$2', [issue, generation, ci])
+  }
+  const current = new Map<string, any>()
+  for (const review of reviews.sort((a, b) => a.id - b.id)) {
+    if (
+      review.commit_id !== sha ||
+      review.dismissed ||
+      review.stale ||
+      !actor(review.user?.login) ||
+      review.user.login.toLowerCase() === client.config.bot.toLowerCase()
+    )
+      continue
+    if (['REQUEST_CHANGES', 'REQUESTED_CHANGES', 'APPROVED'].includes(review.state))
+      current.set(review.user.login, review)
+  }
+  const objections = [...current.values()].filter((r) => r.state !== 'APPROVED')
+  const decisions = objections.length
+    ? objections
+    : [...current.values()].filter((r) => r.official && r.state === 'APPROVED')
+  for (const r of decisions) {
+    await emit(r.state === 'APPROVED' ? 'approved' : 'rejected', String(r.id), {
+      actor: actor(r.user.login),
+      body: r.body
+    })
+  }
+  const policy = (
+    await q.query("SELECT rules#>'{projects,code,auto_merge}' AS allowed FROM policy_layers WHERE level='edition' AND rules#>>'{projects,enabled}' IS DISTINCT FROM 'false'")
+  ).rows[0]?.allowed
+  if (row.auto_merge && policy === true && ci !== 'failure' && !objections.length && decisions.length) {
+    const key = sha + ':' + decisions.map((r) => r.id).join(',')
+    if (row.approval_key !== key) {
+      const res = await client.response(
+        pullPath + pr.number + '/merge',
+        json('POST', { Do: 'merge', head_commit_id: sha, merge_when_checks_succeed: true, force_merge: false })
+      )
+      if (res.ok)
+        await q.query('UPDATE gitea_pulls SET approval_key=$3 WHERE issue_id=$1 AND generation=$2', [
+          issue,
+          generation,
+          key
+        ])
+      else if (![405, 409, 422].includes(res.status)) throw new Problem(502, 'Gitea merge returned ' + res.status)
+    }
+  }
+}
+export async function cleanup(client: GiteaClient) {
+  const pending = (
+    await client.db.query(
+      'SELECT p.*,r.upstream_id FROM gitea_pulls p JOIN project_repos r USING(project_id,repo) WHERE cleanup_pending'
+    )
+  ).rows
+  for (const row of pending) {
+    // A reassigned worker can reuse the name. Never delete a replacement branch.
+    const identity = await client.request('/repos/' + row.repo)
+    if (String(identity.id) !== row.upstream_id) throw new Problem(409, 'repository identity changed')
+    const path = '/repos/' + row.repo + '/branches/' + row.branch
+    const res = await client.response(path)
+    if (res.status !== 404) {
+      if (!res.ok) throw new Problem(502, 'Gitea branch lookup failed')
+      const b = (await res.json()) as any
+      if (b.commit.id === row.sha) {
+        // receive-pack compares old SHA and updates the ref under Git's lock. Gitea's
+        // DELETE branch API accepts only a name and could delete a concurrent push.
+        const ref = 'refs/heads/' + row.branch
+        const line = row.sha + ' ' + '0'.repeat(40) + ' ' + ref + '\0report-status\n'
+        const packet = (Buffer.byteLength(line) + 4).toString(16).padStart(4, '0') + line + '0000'
+        const auth = Buffer.from(client.config.bot + ':' + (await client.token())).toString('base64')
+        const deleted = await fetch(client.config.url + '/' + row.repo + '.git/git-receive-pack', {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(15000),
+          body: packet,
+          headers: { authorization: 'Basic ' + auth, 'content-type': 'application/x-git-receive-pack-request' }
+        })
+        if (!deleted.ok || !(await deleted.text()).includes('ok ' + ref + '\n'))
+          throw new Problem(502, 'merged branch cleanup pending')
+      }
+    }
+    await client.db.query('UPDATE gitea_pulls SET cleanup_pending=false WHERE issue_id=$1 AND generation=$2', [
+      row.issue_id,
+      row.generation
+    ])
+  }
+}
+export async function reconcile(client: GiteaClient, callback: GiteaCallback) {
+  const active = (
+    await client.db.query(
+      'SELECT p.issue_id,p.generation FROM gitea_pulls p JOIN issues i ON i.id=p.issue_id AND i.generation=p.generation AND i.ticket_id=p.ticket_id WHERE p.terminal IS NULL'
+    )
+  ).rows
+  if (
+    !active.length &&
+    !(await client.db.query('SELECT 1 FROM gitea_pulls WHERE cleanup_pending LIMIT 1')).rowCount
+  )
+    return
+  const api = await client.authorized(),
+    errors = []
+  for (const p of active)
+    try {
+      await tx(client.db, (q) => snapshot(q, api, callback, p.issue_id, p.generation))
+    } catch (err) {
+      errors.push(err)
+    }
+  await cleanup(api)
+  if (errors.length) throw new AggregateError(errors, 'Gitea reconciliation failed')
+}

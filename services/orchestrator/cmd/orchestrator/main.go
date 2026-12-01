@@ -81,13 +81,18 @@ func main() {
 	gid, _ := strconv.Atoi(env("SANDBOX_GID", "1000"))
 	serviceToken := need("CLOISTER_SERVICE_TOKEN")
 	upstreams := gateway.Upstreams{"gatehouse": mustURL("GATEHOUSE_URL"), "cloister": mustURL("CLOISTER_API_URL")}
+	if os.Getenv("CLOISTER_PROJECT_URL") != "" {
+		upstreams["project"] = mustURL("CLOISTER_PROJECT_URL")
+	}
 	sc := &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken}
 	m := orch.New(orch.Config{
 		TaskDir:     env("CLOISTER_TASK_DIR", "/var/lib/cloister/tasks"),
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
 		Args:        strings.Fields(env("SANDBOX_CMD", "/usr/local/bin/node /opt/cloister/runner.js")),
+		ProjectArgs: strings.Fields(env("SANDBOX_PROJECT_CMD", "/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs")),
 		UID:         uint32(uid), GID: uint32(gid),
-		Upstreams: upstreams,
+		Upstreams:   upstreams,
+		CodeWrapper: os.Getenv("CLOISTER_CODE_WRAPPER"),
 	}, st, sc, ex, iss)
 	dm := daily.New(daily.Config{
 		BotDir:      env("CLOISTER_BOT_DIR", "/var/lib/cloister/bots"),

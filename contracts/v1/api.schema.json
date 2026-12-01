@@ -256,8 +256,17 @@
             "device.state",
             "local_task",
             "outbox.settled",
-            "bot.handover"
+            "bot.handover",
+            "bot.project.command",
+            "project.changed"
           ]
+        },
+        "project_id": {
+          "description": "project.changed: refresh this project's board.",
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "project_command": {
+          "$ref": "#/$defs/project_control_event"
         },
         "policy_version": {
           "type": "integer",
@@ -345,7 +354,311 @@
             }
           }
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "project.changed" } } },
+          "then": { "required": ["project_id"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "bot.project.command" } } },
+          "then": { "required": ["project_command"] }
+        }
+      ]
+    },
+    "project_command": {
+      "description": "POST /internal/v1/bot/project. Idempotent service command fenced by Issue generation and its expected Ticket.",
+      "type": "object",
+      "allOf": [
+        {
+          "type": "object",
+          "required": ["event_id", "project_id", "issue_id", "org_user_id", "actor", "generation"],
+          "properties": {
+            "event_id": { "$ref": "common.schema.json#/$defs/id" },
+            "project_id": { "$ref": "common.schema.json#/$defs/id" },
+            "issue_id": { "$ref": "common.schema.json#/$defs/id" },
+            "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
+            "actor": { "$ref": "common.schema.json#/$defs/id" },
+            "generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "at": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "expected_trigger_id": { "$ref": "common.schema.json#/$defs/id" }
+          }
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "title", "text", "deliverable", "review"],
+              "properties": {
+                "expected_ticket_id": {
+                  "type": "null"
+                },
+                "kind": { "const": "issue.assigned" },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "text": {
+                  "type": "string",
+                  "maxLength": 65536
+                },
+                "deliverable": {
+                  "enum": ["file", "code", "answer"]
+                },
+                "review": {
+                  "type": "boolean"
+                },
+                "workspace_id": { "$ref": "common.schema.json#/$defs/id" },
+                "repo": {
+                  "type": "string",
+                  "pattern": "^(?!\\.{1,2}/)(?![^/]+/\\.{1,2}$)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
+                  "maxLength": 255
+                }
+              },
+              "if": {
+                "properties": {
+                  "deliverable": { "const": "code" }
+                }
+              },
+              "then": {
+                "required": ["repo"]
+              }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "text"],
+              "properties": {
+                "expected_ticket_id": { "$ref": "common.schema.json#/$defs/id" },
+                "kind": { "const": "issue.comment" },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                },
+                "human": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "text"],
+              "properties": {
+                "expected_ticket_id": { "$ref": "common.schema.json#/$defs/id" },
+                "kind": { "const": "issue.review" },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                },
+                "human": {
+                  "type": "boolean"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "reason"],
+              "properties": {
+                "expected_ticket_id": {
+                  "anyOf": [
+                    { "$ref": "common.schema.json#/$defs/id" },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": { "const": "thread.stop" },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "outcome"],
+              "properties": {
+                "expected_ticket_id": {
+                  "anyOf": [
+                    { "$ref": "common.schema.json#/$defs/id" },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": { "const": "thread.closed" },
+                "outcome": {
+                  "enum": ["merged", "closed"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "text"],
+              "properties": {
+                "expected_ticket_id": {
+                  "anyOf": [
+                    { "$ref": "common.schema.json#/$defs/id" },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": { "const": "issue.notify" },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 65536
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "project_command_result": {
+      "type": "object",
+      "required": ["event_id"],
+      "properties": {
+        "event_id": { "$ref": "common.schema.json#/$defs/id" },
+        "trigger_id": { "$ref": "common.schema.json#/$defs/id" },
+        "after_seq": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_control_event": {
+      "type": "object",
+      "required": ["turn_id", "event_id", "method", "params"],
+      "properties": {
+        "turn_id": { "$ref": "common.schema.json#/$defs/id" },
+        "event_id": { "$ref": "common.schema.json#/$defs/id" },
+        "method": {
+          "enum": ["thread.stop", "thread.closed"]
+        },
+        "params": {
+          "type": "object",
+          "required": ["thread", "eventId", "expectedTriggerId", "expectedTicketId", "generation", "at"],
+          "properties": {
+            "thread": {
+              "type": "object",
+              "required": ["source", "id"],
+              "properties": {
+                "source": { "const": "org" },
+                "id": {
+                  "type": "string",
+                  "pattern": "^issue:"
+                }
+              },
+              "additionalProperties": false
+            },
+            "eventId": { "$ref": "common.schema.json#/$defs/id" },
+            "expectedTriggerId": { "$ref": "common.schema.json#/$defs/id" },
+            "expectedTicketId": {
+              "anyOf": [
+                { "$ref": "common.schema.json#/$defs/id" },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "at": { "$ref": "common.schema.json#/$defs/timestamp" },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 65536
+            },
+            "outcome": {
+              "enum": ["merged", "closed"]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_control_ack": {
+      "type": "object",
+      "required": ["turn_id"],
+      "properties": {
+        "turn_id": { "$ref": "common.schema.json#/$defs/id" }
+      },
+      "additionalProperties": false
+    },
+    "project_task_launch": {
+      "type": "object",
+      "required": ["taskId", "ticketId", "assignmentId", "triggerId", "prompt", "title"],
+      "properties": {
+        "taskId": { "$ref": "common.schema.json#/$defs/id" },
+        "ticketId": { "$ref": "common.schema.json#/$defs/id" },
+        "assignmentId": { "$ref": "common.schema.json#/$defs/id" },
+        "triggerId": { "$ref": "common.schema.json#/$defs/id" },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1048576
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "policyVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "origin": {
+          "enum": ["project", "daily", "schedule"]
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_task_input": {
+      "type": "object",
+      "required": ["taskId", "inputId", "text"],
+      "properties": {
+        "taskId": { "$ref": "common.schema.json#/$defs/id" },
+        "inputId": { "$ref": "common.schema.json#/$defs/id" },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1048576
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_task_stop": {
+      "type": "object",
+      "required": ["taskId"],
+      "properties": {
+        "taskId": { "$ref": "common.schema.json#/$defs/id" },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536
+        }
+      },
+      "additionalProperties": false
+    },
+    "project_task_update_ack": {
+      "type": "object",
+      "required": ["seq"],
+      "properties": { "seq": { "type": "integer", "minimum": 1 } },
+      "additionalProperties": false
     },
     "task_request": {
       "description": "POST /v1/tasks. Cloud task dispatch from platform-core (task.launch cloud) or the cloister plugin. Cloister fills tokens, executor, dsh_version and lease to build the TaskSpec.",

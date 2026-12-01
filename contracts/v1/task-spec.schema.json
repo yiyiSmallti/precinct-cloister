@@ -6,13 +6,39 @@
   "x-version": "1.0.0",
   "type": "object",
   "required": ["task_id", "org_id", "org_user_id", "workspace_id", "lease_token", "executor", "profile", "dsh_version", "workspace_source", "prompt", "mandate_ref", "env_policy", "tokens", "limits", "data_class"],
+  "if": { "required": ["project"] },
+  "then": {
+    "required": ["ticket_id"],
+    "properties": {
+      "lease_token": { "const": "" },
+      "profile": { "const": "worker" },
+      "executor": { "type": "object", "properties": { "kind": { "const": "cloud" } } },
+      "workspace_source": { "type": "object", "properties": { "kind": { "const": "sync" } } }
+    }
+  },
+  "else": { "properties": { "lease_token": { "type": "string", "minLength": 1 } } },
   "properties": {
     "task_id": { "$ref": "common.schema.json#/$defs/id" },
     "ticket_id": { "$ref": "common.schema.json#/$defs/id" },
     "org_id": { "$ref": "common.schema.json#/$defs/id" },
     "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
     "workspace_id": { "description": "Must be an organization workspace (or the user's bot workspace for profile daily).", "$ref": "common.schema.json#/$defs/id" },
-    "lease_token": { "description": "Lease held for workspace_id; see lease.schema.json.", "type": "string", "minLength": 1 },
+    "lease_token": { "description": "Lease held for workspace_id. Project workers read an isolated project snapshot and pass an empty string.", "type": "string" },
+    "project": {
+      "type": "object",
+      "required": ["project_id", "issue_id", "generation", "assignment_id", "kind"],
+      "properties": {
+        "project_id": { "$ref": "common.schema.json#/$defs/id" },
+        "issue_id": { "$ref": "common.schema.json#/$defs/id" },
+        "generation": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "assignment_id": { "$ref": "common.schema.json#/$defs/id" },
+        "kind": { "enum": ["file", "code", "answer"] },
+        "repo": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" }
+      },
+      "if": { "properties": { "kind": { "const": "code" } } },
+      "then": { "required": ["repo"] },
+      "additionalProperties": false
+    },
     "executor": {
       "type": "object",
       "required": ["kind"],

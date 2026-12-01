@@ -1,0 +1,202 @@
+import { tx, type Db } from '@precinct/cloister-access/db'
+import { type Client, Flow, type Issue } from './flow.ts'
+import { deliver, nextRound } from './deliveries.ts'
+
+// SQLite stores aggregate values as JSON text. Older hosts put the decoded object on the wire.
+function value(change: any) {
+  if (change?.op === 'delete') return
+  const raw = change?.row?.value
+  if (typeof raw !== 'string') return raw
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+}
+async function latest(c: Client, user: string, table: string, id: string, seq: string) {
+  const key = table === 'thread' ? 'key' : 'id'
+  const result = await c.query(
+    `SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'=$2 AND
+    (change->'pk'=to_jsonb($3::text) OR change->'pk'=jsonb_build_object($4::text,$3::text))
+    AND seq<=$5 ORDER BY seq DESC LIMIT 1`,
+    [user, table, id, key, seq]
+  )
+  return value(result.rows[0]?.change)
+}
+async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
+  if (
+    typeof t?.id !== 'string' ||
+    t.origin?.triggerId !== i.trigger_id ||
+    (i.ticket_id && i.ticket_id !== t.id)
+  )
+    return
+  if (!i.ticket_id) {
+    i.ticket_id = t.id
+    await c.query('UPDATE issues SET ticket_id=$2,anomaly=NULL WHERE id=$1', [i.id, t.id])
+    await flow.record(c, i, 'assigned', 'accepted', 'project', { ticket_id: t.id })
+  }
+  const a = Array.isArray(t.assignments) && t.assignments.at(-1)
+  if (!a?.id) return
+  const r = a.report
+  if (!r && a.state === 'running' && i.state === 'assigned')
+    await flow.record(c, i, 'running', 'started', 'project')
+  if (!r || typeof r.at !== 'string' || typeof r.state !== 'string') return
+  const sourceEventId = typeof r.sourceEventId === 'string' ? r.sourceEventId : null
+  const key = JSON.stringify([a.id, sourceEventId ?? r.at, r.state])
+  const mark = await c.query('INSERT INTO project_report_marks VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [
+    i.id,
+    i.generation,
+    key
+  ])
+  if (!mark.rowCount) return
+  if (r.state === 'dropped' || r.state === 'failed') {
+    await flow.unassign(c, i, 'project', String(r.summary || r.state))
+    return
+  }
+  if (i.state === 'review') return
+  if (r.state !== 'ready') {
+    const state: Record<string, string> = { progress: 'running', waiting: 'waiting', blocked: 'blocked' }
+    if (state[r.state] && i.state !== state[r.state])
+      await flow.record(c, i, state[r.state], r.state, 'project', { summary: r.summary })
+    return
+  }
+  const d = r.deliverable
+  if (d?.kind !== i.kind) {
+    await flow.record(c, i, 'blocked', 'invalid_delivery', 'project', {
+      reason: 'reported deliverable type did not match Issue'
+    })
+    return
+  }
+  if (i.kind === 'code') return // Only the bound PR can create the delivery.
+  const round = await nextRound(c, i)
+  if (i.kind === 'answer') {
+    if (
+      typeof d.text !== 'string' ||
+      !d.text.trim() ||
+      (d.sources && (!Array.isArray(d.sources) || d.sources.some((s: any) => typeof s !== 'string')))
+    ) {
+      await flow.record(c, i, 'blocked', 'invalid_delivery', 'project', {
+        reason: 'answer has no text or invalid sources'
+      })
+      return
+    }
+    await deliver(c, flow, i, round, key, { kind: 'answer', text: d.text, sources: d.sources ?? [] })
+    return
+  }
+  if (!Array.isArray(d.paths) || d.paths.some((p: any) => typeof p !== 'string')) {
+    await flow.record(c, i, 'blocked', 'invalid_delivery', 'project', { reason: 'file list missing' })
+    return
+  }
+  // Record the first ready for this round. A checkpoint job joins it to a trusted cloud task,
+  // whichever arrives first. A report can never select a task, revision, or round for approval.
+  await c.query(
+    `INSERT INTO project_checkpoints(issue_id,generation,round,assignment_id,report_key,paths,source_event_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+    [i.id, i.generation, round, a.id, key, JSON.stringify(d.paths), sourceEventId]
+  )
+}
+
+async function apply(c: Client, flow: Flow, user: string, seq: string, change: any) {
+  const v = value(change)
+  if (!v) return
+  if (change.table === 'decision') {
+    if (
+      !Array.isArray(v.triggerIds) ||
+      typeof v.threadKey !== 'string' ||
+      !v.threadKey.startsWith('org:issue:')
+    )
+      return
+    const i = (
+      await c.query(
+        `SELECT * FROM issues WHERE id=$1 AND assignee=$2 AND trigger_id=ANY($3::text[])
+      AND ticket_id IS NULL AND state='pending' FOR UPDATE`,
+        [v.threadKey.slice(10), user, v.triggerIds]
+      )
+    ).rows[0]
+    if (!i) return
+    if (v.kind === 'accept')
+      await c.query('UPDATE issues SET accepted_at=coalesce(accepted_at,now()) WHERE id=$1', [i.id])
+    if (['ignore', 'unavailable'].includes(v.kind) && !v.requeued?.includes(i.trigger_id))
+      await flow.unassign(c, i, 'project', JSON.stringify(v.reason ?? v.kind))
+    return
+  }
+  if (change.table !== 'thread' && change.table !== 'ticket') return
+  if (change.table === 'thread') {
+    if (typeof v.key !== 'string' || !v.key.startsWith('org:issue:') || !Array.isArray(v.subscriptions))
+      return
+    const i = (
+      await c.query(
+        `SELECT * FROM issues WHERE id=$1 AND assignee=$2 AND trigger_id IS NOT NULL
+      AND state NOT IN ('completed','closed') FOR UPDATE`,
+        [v.key.slice(10), user]
+      )
+    ).rows[0]
+    if (!i) return
+    for (const id of v.subscriptions) {
+      if (typeof id !== 'string') continue
+      const t = await latest(c, user, 'ticket', id, seq)
+      if (t?.origin?.triggerId === i.trigger_id) {
+        await applyTicket(c, flow, i, t)
+        break
+      }
+    }
+  } else {
+    const trigger = v.origin?.triggerId
+    if (typeof trigger !== 'string') return
+    const i = (
+      await c.query(
+        `SELECT * FROM issues WHERE trigger_id=$1 AND assignee=$2 AND state NOT IN ('completed','closed') FOR UPDATE`,
+        [trigger, user]
+      )
+    ).rows[0]
+    if (!i) return
+    if (
+      !i.ticket_id &&
+      !(await latest(c, user, 'thread', 'org:issue:' + i.id, seq))?.subscriptions?.includes(v.id)
+    )
+      return
+    await applyTicket(c, flow, i, v)
+  }
+}
+
+export async function projectChanges(db: Db, flow: Flow) {
+  const users = (
+    await db.query(`SELECT h.org_user_id FROM bot_change_heads h LEFT JOIN project_bot_cursor c USING(org_user_id)
+    WHERE h.last_seq>coalesce(c.last_seq,0) AND EXISTS (SELECT 1 FROM issues i WHERE i.assignee=h.org_user_id)`)
+  ).rows
+  for (const { org_user_id: user } of users)
+    await tx(db, async (c) => {
+      if (!(await c.query('SELECT pg_try_advisory_xact_lock(727501,hashtext($1)) AS ok', [user])).rows[0].ok)
+        return
+      const head = (
+        await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id=$1 FOR SHARE', [user])
+      ).rows[0]
+      if (!head) return
+      const { rows } = await c.query(
+        `SELECT seq,change FROM bot_changes WHERE org_user_id=$1 AND seq>
+      coalesce((SELECT last_seq FROM project_bot_cursor WHERE org_user_id=$1),0) AND seq<=$2 ORDER BY seq LIMIT 500`,
+        [user, head.last_seq]
+      )
+      for (const { seq, change } of rows) await apply(c, flow, user, seq, change)
+      if (rows.length)
+        await c.query(
+          `INSERT INTO project_bot_cursor VALUES($1,$2) ON CONFLICT(org_user_id)
+      DO UPDATE SET last_seq=excluded.last_seq`,
+          [user, rows.at(-1).seq]
+        )
+    })
+  const alerts =
+    await db.query(`SELECT id FROM issues WHERE state='pending' AND ticket_id IS NULL AND anomaly IS NULL
+    AND accepted_at < now()-interval '10 minutes' LIMIT 100`)
+  for (const { id } of alerts.rows)
+    await tx(db, async (c) => {
+      const i = (
+        await c.query(
+          `UPDATE issues SET anomaly='accepted_without_ticket' WHERE id=$1 AND state='pending'
+      AND ticket_id IS NULL AND accepted_at < now()-interval '10 minutes' AND anomaly IS NULL RETURNING *`,
+          [id]
+        )
+      ).rows[0]
+      if (i) await flow.record(c, i, i.state, 'dispatch_timeout', 'project')
+    })
+}

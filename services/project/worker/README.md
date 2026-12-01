@@ -1,0 +1,51 @@
+# Cloister 项目云 Worker
+
+`project-runner.mjs` 是 Orchestrator 的 `SANDBOX_PROJECT_CMD` 入口。它在沙盒工作区启动真实 DeepSeek Harness，使用 SDK 模板中的 Agent、工具注册、模型适配器、权限预设和 Session 持久化服务。进程用 Orchestrator 分配的 `session_id` 创建或恢复同一个 Session，保持运行以接收复审。
+
+## 安装到 rootfs
+
+rootfs 需要可执行的 Node.js 24、可在目标 Linux 架构运行的 dsh 安装和正常的 dsh workspace-write 沙盒依赖。当前验收使用 `@deepseek-ai/dsh@0.2.1-rc.5`。让 rootfs 的 dsh 版本与任务文件的 `dsh_version` 一致，并保留安装时的原生依赖。Worker 默认从 rootfs 内 `/opt/dsh/node_modules` 加载 dsh。
+
+从空的 Node 层准备 dsh 时，在目标 Linux 镜像构建环境中安装同版本的运行依赖。
+
+```bash
+npm install --prefix /opt/dsh --omit=dev @deepseek-ai/dsh@0.2.1-rc.5 \
+  @deepseek-ai/dsh-launch-environment@0.2.1-rc.5 @deepseek-ai/dsh-llm@0.2.1-rc.5
+```
+
+从仓库根目录将这些适配器文件安装到外置 rootfs。下面的 `ROOTFS` 是镜像制作时的挂载目录。
+
+```bash
+install -d "$ROOTFS/opt/cloister/project-worker"
+install -m 0644 services/project/worker/{project-runner.mjs,project-runtime.mjs,project-worker.patch.yml,report-tool.mjs,snapshot.mjs,gateway.mjs} \
+  "$ROOTFS/opt/cloister/project-worker/"
+```
+
+在 **Orchestrator** 的启动环境中选择项目入口。该命令的路径按沙盒内部路径解释，普通任务仍由各自的 runner 启动。
+
+```text
+SANDBOX_PROJECT_CMD=/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs
+```
+
+若镜像把 dsh 装在其它路径，可在 rootfs 中的启动脚本内设置 `CLOISTER_DSH_NODE_MODULES`，再用 `exec` 调用上面的 Node 命令。选择不同 Gatehouse 模型时同样在这个脚本设置 `CLOISTER_DSH_MODEL`，默认是 `deepseek-v4-flash`。这些变量从沙盒入口读取，Orchestrator 不会转发宿主自定义环境变量。
+
+Orchestrator 将工作区挂载为 `/workspace`，并提供 `CLOISTER_TASK_FILE`、`CLOISTER_GATEWAY_SOCKET` 和 `CLOISTER_SECRETS_DIR`。适配器把 dsh 的 Anthropic Messages 请求流式发送到现有 Unix socket 的 `/gatehouse/v1/messages`。每次请求重新读取沙盒挂载的 `gateway.token`，使用 Bearer 授权，拒绝其他目的地和重定向。代码类任务继续由 Orchestrator 注入已有的 `cloister-cli` 与 Git 工作区配置。dsh 会过滤命名含 `SECRET` 的环境变量，项目 Runner 使用 Bash 启动文件补回凭据挂载目录路径，Git 包装器继续从挂载文件读自己的令牌。
+
+## 输入、交付与恢复
+
+- 首轮使用任务文件的 `prompt`。后续从 stdin 接收 JSONL，每条包含 `type: "message"`、`input_id` 和 `text`。Worker 顺序处理，已接收的 ID 在重复传输时只执行一次。
+- Worker 通过 dsh 注册的 `orchestrator_report` 工具发出 `{"type":"report","report":{"state":"ready","summary":"…","deliverable":{…}}}`。支持 `file`、`code`、`answer`，交付类型以任务为准。代码报告必须带任务绑定的仓库、该 Issue 分支和正整数 PR 编号。普通助手回复不会产生交付。完成一轮后保持 Session 等待复审。
+- 文件类 `ready` 在最外层另带 `capture_ack: true`。Orchestrator 保存本轮文件快照后通过 stdin 回 `{"type":"report_captured","report_seq":1,"report_capture_id":"capture_…"}`。适配器收到回执后才完成 dsh 工具调用和继续后续输入。已确认的序号随输入台账恢复。
+- dsh 使用 `workspace-write` 和原生审批策略。当前项目任务 stdin 只有消息通道，缺少交互审批答复时 dsh 按自身规则拒绝需要批准的动作。复审消息不会授予工具权限。
+- 适配器在已完成的回合后刷盘，再把原生 dsh Session 和附件收进 `$HOME/sessions/project-<session_id>.jsonl`。同目录的 `-inbox.jsonl` 记录已处理和待处理的输入。这样 Orchestrator 现有的 flat JSONL 快照能够采集两者。收到 SIGTERM 后入口用 EOF 通知 dsh 适配器停止，适配器取消当前回合、刷盘并保留未完成的输入。恢复时解包原生记录并按同一 Session ID 恢复，不会把已完成的初始任务再次发送给模型。工作区文件由 Orchestrator 独立快照和恢复。
+
+## 本地可复现验收
+
+从仓库根目录执行。测试用真实 dsh 和原生文件工具，模型响应由本地 Unix socket 固定脚本控制，无需生产模型、容器或服务。
+
+```bash
+CLOISTER_DSH_NODE_MODULES=/opt/dsh/node_modules \
+  node e2e/project-worker.mjs
+```
+
+默认写出 `e2e/project-worker-report.json`。可传一个文件路径作为第一个参数。报告记录实际 dsh 版本、经 Unix socket 的模型请求、三种结构化交付、文件捕获握手，以及沙盒 Bash 通过现有 `cloister-cli` 发出的 PR 请求。测试中的模型、PR 服务和 Orchestrator 捕获回执由本地验收程序提供。

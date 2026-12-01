@@ -10,7 +10,8 @@ RUN CGO_ENABLED=0 go build -trimpath -o /out/orchestrator ./cmd/orchestrator
 FROM alpine:3.22
 COPY --from=build /out/orchestrator /usr/local/bin/orchestrator
 COPY services/orchestrator/migrations /app/migrations
+COPY --chmod=0555 services/project/worker/cloister-cli.mjs /opt/cloister/cloister-cli.mjs
 WORKDIR /app
-ENV PORT=8082 ORCHESTRATOR_MIGRATIONS=/app/migrations
+ENV PORT=8082 ORCHESTRATOR_MIGRATIONS=/app/migrations CLOISTER_CODE_WRAPPER=/opt/cloister/cloister-cli.mjs
 EXPOSE 8082
 CMD ["orchestrator"]

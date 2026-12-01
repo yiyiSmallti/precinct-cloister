@@ -10,76 +10,98 @@ export type JoinRequest = {
   [k: string]: unknown
 }
 /**
- * Discrete (non-streaming) task progress event emitted by the orchestrator to bot host's task-events Source. approval_request and question go to the user's Router first. Architecture 6.1.
+ * One event on GET /v1/access/stream (Server-Sent Events; SSE event name = type, data = this object).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "server_event".
  */
-export type Event = {
+export type ServerEvent = {
   [k: string]: unknown
-} & {
+}
+/**
+ * POST /internal/v1/bot/project. Idempotent service command fenced by Issue generation and its expected Ticket.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_command".
+ */
+export type ProjectCommand = {
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  task_id: string
+  event_id: string
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  ticket_id?: string
+  project_id: string
   /**
-   * Per-task, strictly increasing from 1; consumers dedupe on (task_id, seq).
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  seq: number
+  issue_id: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  org_user_id: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  actor: string
+  generation: number
   /**
    * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
    */
-  ts: string
-  type:
-    | 'started'
-    | 'progress'
-    | 'waiting'
-    | 'approval_request'
-    | 'question'
-    | 'blocked'
-    | 'paused'
-    | 'resumed'
-    | 'finished'
-    | 'failed'
-    | 'dropped'
-  summary: string
-  /**
-   * Pointer for clients to fetch the full dsh events on demand.
-   */
-  dsh_event_ref?: string
-  approval?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    approval_id: string
-    action: string
-    detail?: string
-  }
-  question?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    question_id: string
-    prompt: string
-    options?: string[]
-  }
-  /**
-   * progress: the tool call this progress is about, when the runner reports it. args_hash is a digest of the arguments, never the arguments themselves; the watchdog compares consecutive calls with it.
-   */
-  tool?: {
-    name: string
-    args_hash?: string
-  }
+  at?: string
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  snapshot_id?: string
-  error?: {
-    code: string
-    message: string
-  }
-}
+  expected_trigger_id?: string
+} & (
+  | {
+      expected_ticket_id: null
+      kind: 'issue.assigned'
+      title: string
+      text: string
+      deliverable: 'file' | 'code' | 'answer'
+      review: boolean
+      /**
+       * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+       */
+      workspace_id?: string
+      repo?: string
+    }
+  | {
+      /**
+       * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+       */
+      expected_ticket_id: string
+      kind: 'issue.comment'
+      text: string
+      human?: boolean
+    }
+  | {
+      /**
+       * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+       */
+      expected_ticket_id: string
+      kind: 'issue.review'
+      text: string
+      human?: boolean
+    }
+  | {
+      expected_ticket_id: string | null
+      kind: 'thread.stop'
+      reason: string
+    }
+  | {
+      expected_ticket_id: string | null
+      kind: 'thread.closed'
+      outcome: 'merged' | 'closed'
+    }
+  | {
+      expected_ticket_id: string | null
+      kind: 'issue.notify'
+      text: string
+    }
+)
 
 /**
  * Bodies of the HTTP API in api.md that are not one of the core contracts. Each $def is referenced from api.md.
@@ -202,306 +224,125 @@ export interface RefreshRequest {
   refresh_token: string
 }
 /**
- * One event on GET /v1/access/stream (Server-Sent Events; SSE event name = type, data = this object).
- *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
- * via the `definition` "server_event".
+ * via the `definition` "project_command_result".
  */
-export interface ServerEvent {
-  /**
-   * Resume with Last-Event-ID.
-   */
-  id: string
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  at: string
-  type:
-    | 'policy.updated'
-    | 'wipe'
-    | 'lease.changed'
-    | 'bot.instance'
-    | 'bot.turn'
-    | 'outbox.message'
-    | 'task.event'
-    | 'device.state'
-    | 'local_task'
-    | 'outbox.settled'
-    | 'bot.handover'
-  policy_version?: number
-  lease?: Lease
-  instance?: BotInstance
-  /**
-   * bot.turn: bot host forwards Triggers to the active device instance, which runs a local daily turn and replies via channel.send results (POST /v1/bot/outbox).
-   */
-  turn?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    turn_id: string
-    triggers: Trigger[]
-  }
-  message?: OutboxMessage
-  event?: Event
-  device_state?: 'pending' | 'approved' | 'rejected' | 'revoked'
-  local_task?: LocalTaskEvent
-  /**
-   * bot.handover (1.6.0): the bot is being moved away from this device by a switch made elsewhere (another device, WeCom). The device's bot engine pushes what it changed and exits, then the device answers POST /v1/bot/instances/{instance_id}/handed_over; the switch waits for that up to CLOISTER_BOT_HANDOVER_S.
-   */
-  handover?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    handover_id: string
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    instance_id: string
-  }
-  /**
-   * outbox.settled: one of the user's messages had a confirm / reject / later action settled (here or on WeCom); every device drops its buttons.
-   */
-  settled?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    message_id: string
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    action_id: string
-    kind: 'confirm' | 'reject' | 'later'
-  }
-}
-/**
- * Single-writer lease on an organization workspace or a bot workspace (same mechanism). Writes to sync carry lease_token; sync rejects a token whose generation is not current (fencing). Architecture 4.5, SPEC 3.2.
- */
-export interface Lease {
-  /**
-   * workspace:<workspace_id> or bot:<org_user_id>.
-   */
-  resource: string
-  /**
-   * Opaque; returned only to the holder (acquire, renew, transfer target).
-   */
-  lease_token?: string
-  /**
-   * Increments on every acquire, transfer, or forced reclaim.
-   */
-  generation: number
-  holder: Holder
-  state: 'held' | 'released' | 'expired' | 'reclaimed'
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  acquired_at: string
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  expires_at: string
-  /**
-   * Default 1800; the holder renews by heartbeat.
-   */
-  ttl_s: number
-  /**
-   * Set when state is reclaimed: who forced it (admin or user).
-   */
-  reclaimed_by?: string
-}
-export interface Holder {
-  kind: 'device' | 'task' | 'cloud_bot'
+export interface ProjectCommandResult {
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  id: string
-}
-/**
- * A host instance of a user's daily bot. Exactly one instance per user is active at a time; default cloud. Architecture 4.6.
- */
-export interface BotInstance {
+  event_id: string
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  instance_id: string
-  /**
-   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-   */
-  org_user_id: string
-  kind: 'cloud' | 'device'
-  /**
-   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-   */
-  device_id?: string
-  display_name?: string
-  state: 'active' | 'standby' | 'unreachable'
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  last_seen: string
-  /**
-   * Generation of the bot-workspace lease this instance holds while active.
-   */
-  lease_generation?: number
+  trigger_id?: string
+  after_seq?: number
 }
 /**
- * One immutable inbound event produced by a Source. Field-for-field identical to $defs.Trigger in Dovetail's daily-tools host interface (bundles/daily-tools/protocol/host-interface.schema.json, from dsh-superagent core/model.ts), because bot host delivers it unchanged via source.deliver. text and meta are untrusted external data. When bot host settles an OutboxMessage action for a message with ticketId, it follows up with a Trigger on the same source and thread: human true, text = the button label, meta.action = { messageId, actionId, kind }.
- */
-export interface Trigger {
-  /**
-   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-   */
-  id: string
-  /**
-   * Source instance name. Cloister sources: client, wecom, delivery, task-events, schedule, watchdog (per user) and wecom-group (org bot).
-   */
-  source: string
-  /**
-   * Every thread the trigger belongs to; threads[0] is the primary thread that hosts its evaluation.
-   *
-   * @minItems 1
-   */
-  threads: [ThreadRef, ...ThreadRef[]]
-  actor: ActorRef
-  /**
-   * Source-declared: written by a person, not a bot, CI, or this agent.
-   */
-  human: boolean
-  /**
-   * Source-declared: the sender mentioned the agent or sent a direct message.
-   */
-  addressed?: 'mention' | 'direct'
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  at: string
-  text: string
-  channel?: ChannelRef
-  /**
-   * Files the trigger carries. path is a local path inside the engine's bot workspace (host-interface Attachment).
-   */
-  attachments?: {
-    name: string
-    mime: string
-    path: string
-  }[]
-  url?: string
-  /**
-   * Source-native details; the engine never interprets them.
-   */
-  meta: {
-    [k: string]: unknown
-  }
-}
-/**
- * Thread identity (dsh-superagent ThreadRef). The rule that derives id belongs to the Source.
- */
-export interface ThreadRef {
-  source: string
-  id: string
-}
-/**
- * Actor identity in a Source's own vocabulary (dsh-superagent ActorRef).
- */
-export interface ActorRef {
-  source: string
-  id: string
-  /**
-   * Display name, when the Source knows it.
-   */
-  name?: string
-}
-/**
- * Write-only address on a thread (dsh-superagent ChannelRef). The address format belongs to the Source.
- */
-export interface ChannelRef {
-  source: string
-  thread: string
-  address: {
-    [k: string]: string
-  }
-}
-/**
- * A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly, without waking the engine unless the message asks to hear of it (settlement); channels without buttons degrade to numbered text.
- */
-export interface OutboxMessage {
-  /**
-   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-   */
-  id: string
-  channel: ChannelRef
-  text: string
-  kind: 'acknowledgement' | 'reply' | 'notice'
-  /**
-   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-   */
-  ticketId?: string
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  at: string
-  /**
-   * Architecture 5.2 rate-limit class. Absent means derived from kind: acknowledgement -> acknowledgement, reply -> answer, notice -> attention.
-   */
-  purpose?: 'acknowledgement' | 'answer' | 'result' | 'attention'
-  /**
-   * Quick actions. confirm/reject/later are settled by bot host without waking the engine (PRD F8); deeplink opens Alcove.
-   */
-  actions?: {
-    /**
-     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
-     */
-    id: string
-    kind: 'confirm' | 'reject' | 'later' | 'deeplink'
-    label: string
-    url?: string
-  }[]
-  /**
-   * "report": once the person chose a confirm/reject/later action, the host tells the engine with action.settled { messageId, actionId, kind, at } (the engine is started for it if need be). Only the host can say so; the engine applies a proposed change of its settings or prompts on nothing else.
-   */
-  settlement?: 'report'
-}
-/**
- * local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.
- *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
- * via the `definition` "local_task_event".
+ * via the `definition` "project_control_event".
  */
-export interface LocalTaskEvent {
+export interface ProjectControlEvent {
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  task_id: string
-  op: 'launch' | 'settled' | 'input' | 'stop'
-  title?: string
+  turn_id: string
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  ticket_id?: string
-  /**
-   * launch: the worker's first input (JSON text from the engine, includes the mandate limits).
-   */
-  prompt?: string
-  /**
-   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
-   */
-  expires_at?: string
-  /**
-   * settled: the outcome.
-   */
-  state?: 'accepted' | 'declined' | 'expired'
+  event_id: string
+  method: 'thread.stop' | 'thread.closed'
+  params: {
+    thread: {
+      source: 'org'
+      id: string
+    }
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    eventId: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    expectedTriggerId: string
+    expectedTicketId: string | null
+    generation: number
+    /**
+     * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+     */
+    at: string
+    reason?: string
+    outcome?: 'merged' | 'closed'
+  }
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_control_ack".
+ */
+export interface ProjectControlAck {
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  device_id?: string
+  turn_id: string
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_task_launch".
+ */
+export interface ProjectTaskLaunch {
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  input_id?: string
+  taskId: string
   /**
-   * input: the user's follow-up for the running worker.
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
-  text?: string
+  ticketId: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  assignmentId: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  triggerId: string
+  prompt: string
+  title: string
+  policyVersion?: number
+  origin?: 'project' | 'daily' | 'schedule'
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_task_input".
+ */
+export interface ProjectTaskInput {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  taskId: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  inputId: string
+  text: string
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_task_stop".
+ */
+export interface ProjectTaskStop {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  taskId: string
   reason?: string
+}
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "project_task_update_ack".
+ */
+export interface ProjectTaskUpdateAck {
+  seq: number
 }
 /**
  * POST /v1/tasks. Cloud task dispatch from platform-core (task.launch cloud) or the cloister plugin. Cloister fills tokens, executor, dsh_version and lease to build the TaskSpec.
@@ -646,6 +487,13 @@ export interface TaskAnswer {
 export interface LeaseAcquire {
   holder: Holder
   ttl_s?: number
+}
+export interface Holder {
+  kind: 'device' | 'task' | 'cloud_bot'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  id: string
 }
 /**
  * Body of renew and release.
@@ -962,6 +810,56 @@ export interface OutboxPost {
   messages: OutboxMessage[]
 }
 /**
+ * A message the engine hands to the host via channel.send. All fields are identical to $defs.OutboxMessage in Dovetail's daily-tools host interface. Hosts settle confirm/reject/later actions directly, without waking the engine unless the message asks to hear of it (settlement); channels without buttons degrade to numbered text.
+ */
+export interface OutboxMessage {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  id: string
+  channel: ChannelRef
+  text: string
+  kind: 'acknowledgement' | 'reply' | 'notice'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  ticketId?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  at: string
+  /**
+   * Architecture 5.2 rate-limit class. Absent means derived from kind: acknowledgement -> acknowledgement, reply -> answer, notice -> attention.
+   */
+  purpose?: 'acknowledgement' | 'answer' | 'result' | 'attention'
+  /**
+   * Quick actions. confirm/reject/later are settled by bot host without waking the engine (PRD F8); deeplink opens Alcove.
+   */
+  actions?: {
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    id: string
+    kind: 'confirm' | 'reject' | 'later' | 'deeplink'
+    label: string
+    url?: string
+  }[]
+  /**
+   * "report": once the person chose a confirm/reject/later action, the host tells the engine with action.settled { messageId, actionId, kind, at } (the engine is started for it if need be). Only the host can say so; the engine applies a proposed change of its settings or prompts on nothing else.
+   */
+  settlement?: 'report'
+}
+/**
+ * Write-only address on a thread (dsh-superagent ChannelRef). The address format belongs to the Source.
+ */
+export interface ChannelRef {
+  source: string
+  thread: string
+  address: {
+    [k: string]: string
+  }
+}
+/**
  * POST /v1/deliveries (org-tools): one member's bot delivers an item to another member's daily bot; arrives there as a Trigger of source delivery.
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
@@ -1011,6 +909,7 @@ export interface AuditRecord {
     | 'console'
     | 'watchdog'
     | 'client'
+    | 'project'
   /**
    * Who acted: org_user_id, admin id, bot instance id, or service name.
    */
@@ -1176,6 +1075,49 @@ export interface BotGatewayTokenGrant {
    * Data classification of a workspace or request. confidential is routed to organization-local models only.
    */
   data_class: 'public' | 'internal' | 'confidential'
+}
+/**
+ * local_task (1.3.0): the cloud daily bot asks the user's devices to run a work task locally (daily-tools host interface task.launch / task.input / task.stop). op launch: show a confirmation card; the device that answers runs the worker. settled: another device (or a timeout) settled the request, close the card. input and stop go to the device that accepted.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "local_task_event".
+ */
+export interface LocalTaskEvent {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  task_id: string
+  op: 'launch' | 'settled' | 'input' | 'stop'
+  title?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  ticket_id?: string
+  /**
+   * launch: the worker's first input (JSON text from the engine, includes the mandate limits).
+   */
+  prompt?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at?: string
+  /**
+   * settled: the outcome.
+   */
+  state?: 'accepted' | 'declined' | 'expired'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  device_id?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  input_id?: string
+  /**
+   * input: the user's follow-up for the running worker.
+   */
+  text?: string
+  reason?: string
 }
 /**
  * POST /v1/bot/local-tasks/{task_id}/answer: the user confirmed or declined a local_task launch on this device. The first answer wins (409 conflict afterwards).

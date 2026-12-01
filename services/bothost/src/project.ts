@@ -1,0 +1,357 @@
+// Project commands enter the same per-user queue as client turns. The Issue lock fences its callers
+// separately from the bot's lock, including the worker launches that follow an accepted assignment.
+import { isDeepStrictEqual } from 'node:util'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
+import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
+import { sha256 } from '@precinct/cloister-access/crypto'
+import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTaskLaunch, ProjectTaskStop } from '../../../contracts/generated/ts/api.js'
+import type { BotApi } from './bot.ts'
+import type { Config } from './config.ts'
+import { HttpError } from './app.ts'
+import { toTaskUpdate, type CloudEvent } from './cloudtask.ts'
+import type { Event } from '../../../contracts/generated/ts/event.js'
+import type { TaskSpec } from '../../../contracts/generated/ts/task-spec.js'
+
+type Assignment = Extract<ProjectCommand, { kind: 'issue.assigned' }>
+type Call = (method: string, path: string, body?: unknown) => Promise<any>
+type Caller = { user: string; device?: string }
+type Dispatch = {
+  project_id: string; issue_id: string; generation: number; org_user_id: string; trigger_id: string
+  after_seq: string; ticket_id: string | null; terminal_event_id: string | null; assignment: Assignment
+}
+type ProjectTask = {
+  org_user_id: string; assignment_id: string; ticket_id: string; trigger_id: string; task_id: string
+  spec: TaskSpec & { project: NonNullable<TaskSpec['project']> }; cancel_requested: boolean; launched: boolean
+}
+
+export const projectTriggerId = (eventId: string) => 'trg_project_' + sha256(eventId).slice(0, 32)
+const issueKey = (issue: string) => 'issue:' + issue
+const lockIssue = (q: Queryable, project: string, issue: string) =>
+  q.query('SELECT pg_advisory_xact_lock(727310, hashtext($1))', [JSON.stringify([project, issue])])
+const taskPath = (task: ProjectTask) => '/internal/v1/tasks/' + encodeURIComponent(task.task_id)
+const stale = (message: string) => new HttpError(409, 'project_dispatch_conflict', message)
+const status = (e: unknown) => (e as { status?: number })?.status
+
+export interface ProjectControl {
+  event_id: string
+  method: 'thread.stop' | 'thread.closed'
+  params: {
+    thread: { source: 'org'; id: string }; eventId: string; expectedTriggerId: string; expectedTicketId: string | null
+    generation: number; reason?: string; outcome?: 'merged' | 'closed'; at: string
+  }
+}
+
+interface Deps {
+  cfg: Config; db: Db; bot: BotApi; orch: Call
+  body: <T>(req: FastifyRequest, ref: string) => T
+  deviceAuth: (req: FastifyRequest) => Promise<Caller>
+  serviceAuth: (req: FastifyRequest) => void
+  validateTask: (spec: unknown) => { ok: boolean; errors: string[] }
+}
+
+/** A replicated Ticket must originate in the current dispatch and be subscribed to the issue thread. */
+async function ensureTicket(q: Queryable, dispatch: Dispatch, ticketId: string) {
+  if (dispatch.ticket_id === ticketId) return
+  if (dispatch.ticket_id) throw stale('expected_ticket_id differs from the dispatch Ticket')
+  const thread = 'org:' + issueKey(dispatch.issue_id)
+  const row = (await q.query(`SELECT DISTINCT ON (change->>'table') change FROM bot_changes
+    WHERE org_user_id = $1 AND seq > $2 AND (
+      (change->>'table' = 'thread' AND (change->'pk'->>'key' = $3 OR change->>'pk' = $3)) OR
+      (change->>'table' = 'ticket' AND (change->'pk'->>'id' = $4 OR change->>'pk' = $4)))
+    ORDER BY change->>'table', seq DESC`, [dispatch.org_user_id, dispatch.after_seq, thread, ticketId])).rows
+  const value = (table: string) => {
+    const change = row.find(r => r.change.table === table)?.change
+    if (!change || change.op === 'delete') return undefined
+    const v = change.row?.value
+    try { return typeof v === 'string' ? JSON.parse(v) : v } catch { return undefined }
+  }
+  if (value('ticket')?.origin?.triggerId !== dispatch.trigger_id || !value('thread')?.subscriptions?.includes(ticketId))
+    throw stale('expected_ticket_id has not subscribed for this dispatch')
+  await q.query('UPDATE bot_project_dispatches SET ticket_id = $2 WHERE trigger_id = $1', [dispatch.trigger_id, ticketId])
+}
+
+export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body, deviceAuth, serviceAuth, validateTask }: Deps) {
+  const dispatchByTrigger = async (q: Queryable, triggerId: string): Promise<Dispatch | undefined> =>
+    (await q.query('SELECT * FROM bot_project_dispatches WHERE trigger_id = $1', [triggerId])).rows[0]
+
+  app.post('/internal/v1/bot/project', async (req, reply) => {
+    serviceAuth(req)
+    const b = body<ProjectCommand>(req, 'api#/$defs/project_command')
+    const result = await tx(db, async q => {
+      await q.query('SELECT pg_advisory_xact_lock(727311, hashtext($1))', [b.event_id])
+      const previous = (await q.query('SELECT command,response FROM bot_project_events WHERE event_id = $1', [b.event_id])).rows[0]
+      if (previous) {
+        if (!isDeepStrictEqual(previous.command, b)) throw stale('event_id was already used with another command')
+        return previous.response as ProjectCommandResult
+      }
+
+      await lockIssue(q, b.project_id, b.issue_id)
+      await bot.lockUser(q, b.org_user_id)
+      const time = new Date(b.at ?? Date.now())
+      if (Number.isNaN(time.getTime())) throw new HttpError(400, 'invalid_request', 'at must be a timestamp')
+      const at = time.toISOString()
+      const thread = issueKey(b.issue_id)
+      const result: ProjectCommandResult = { event_id: b.event_id }
+      const current = (await q.query(`SELECT * FROM bot_project_dispatches WHERE project_id = $1 AND issue_id = $2
+        ORDER BY generation DESC LIMIT 1`, [b.project_id, b.issue_id])).rows[0] as Dispatch | undefined
+
+      if (b.kind === 'issue.notify') {
+        const active = (await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [b.org_user_id])).rowCount
+        if (active) await bot.fanOut(q, b.org_user_id, [{
+          id: 'out_project_' + sha256(b.event_id).slice(0, 32), kind: 'notice', purpose: 'attention', at, text: b.text,
+          channel: { source: 'client', thread, address: {} }
+        }])
+      } else if (b.kind === 'issue.assigned') {
+        if (b.generation !== (current?.generation ?? 0) + 1 || (current && !current.terminal_event_id))
+          throw stale('previous generation must stop before assigning the next generation')
+        if ((b.workspace_id ?? b.project_id) !== b.project_id) throw new HttpError(400, 'invalid_request', 'workspace_id must equal project_id')
+        if (!(await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [b.org_user_id])).rowCount)
+          throw new HttpError(404, 'not_found', 'assignee is not an active member')
+        const triggerId = projectTriggerId(b.event_id)
+        const after = Number((await q.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1', [b.org_user_id])).rows[0]?.last_seq ?? 0)
+        await q.query(`INSERT INTO bot_project_dispatches(project_id,issue_id,generation,org_user_id,trigger_id,after_seq,assignment)
+          VALUES ($1,$2,$3,$4,$5,$6,$7)`, [b.project_id, b.issue_id, b.generation, b.org_user_id, triggerId, after, b])
+        await bot.route(q, b.org_user_id, trigger(b, at))
+        Object.assign(result, { trigger_id: triggerId, after_seq: after })
+      } else {
+        if (!current || current.generation !== b.generation || current.org_user_id !== b.org_user_id || current.terminal_event_id ||
+          (b.expected_trigger_id && b.expected_trigger_id !== current.trigger_id))
+          throw stale('the command does not address the active dispatch')
+        if (b.expected_ticket_id) await ensureTicket(q, current, b.expected_ticket_id)
+        if (b.kind === 'thread.stop' || b.kind === 'thread.closed') {
+          // Project may not have consumed the just-accepted Ticket yet. Its generation already fences the target.
+          const ticketId = b.expected_ticket_id ?? current.ticket_id
+          const params = { thread: { source: 'org' as const, id: thread }, eventId: b.event_id, expectedTriggerId: current.trigger_id,
+            expectedTicketId: ticketId, generation: b.generation, at,
+            ...(b.kind === 'thread.stop' ? { reason: b.reason } : { outcome: b.outcome }) }
+          await q.query('UPDATE bot_project_dispatches SET terminal_event_id = $2 WHERE trigger_id = $1', [current.trigger_id, b.event_id])
+          await q.query('UPDATE bot_project_tasks SET cancel_requested = true WHERE trigger_id = $1 AND NOT cancelled', [current.trigger_id])
+          await bot.projectControl(q, b.org_user_id, { event_id: b.event_id, method: b.kind, params })
+        } else {
+          await bot.route(q, b.org_user_id, trigger(b, at, current.trigger_id))
+          result.trigger_id = projectTriggerId(b.event_id)
+        }
+      }
+      await q.query('INSERT INTO bot_project_events(event_id,command,response) VALUES ($1,$2,$3)', [b.event_id, b, result])
+      return result
+    })
+    if (b.kind === 'thread.stop')
+      void cancelPending(b.org_user_id).catch(e => app.log.warn({ status: status(e) }, 'project stop will retry'))
+    return reply.code(202).send(result)
+  })
+
+  const activeInstance = async (q: Queryable, user: string, device?: string) => {
+    const active = (await q.query("SELECT kind,device_id FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0]
+    if (!active || (device ? active.kind !== 'device' || active.device_id !== device : active.kind !== 'cloud'))
+      throw new HttpError(403, 'forbidden', 'project execution requires the active bot instance')
+    if (!(await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [user])).rowCount)
+      throw new HttpError(403, 'forbidden', 'the member left the organization')
+  }
+  const findTask = async (user: string, assignmentId: string): Promise<ProjectTask | undefined> =>
+    (await db.query('SELECT * FROM bot_project_tasks WHERE org_user_id = $1 AND assignment_id = $2', [user, assignmentId])).rows[0]
+
+  async function launch(user: string, p: ProjectTaskLaunch, device?: string) {
+    const known = await dispatchByTrigger(db, p.triggerId)
+    if (p.taskId !== p.assignmentId) throw new HttpError(400, 'invalid_request', 'taskId must equal assignmentId')
+    if (!known || known.org_user_id !== user) throw new HttpError(404, 'not_found', 'project dispatch not found')
+    const prepared = await tx(db, async q => {
+      await lockIssue(q, known.project_id, known.issue_id)
+      const dispatch = (await dispatchByTrigger(q, known.trigger_id))!
+      await activeInstance(q, user, device)
+      if (dispatch.terminal_event_id) return
+      // Launch may beat the engine's replica.push. Retry until the originating Ticket is visible.
+      await ensureTicket(q, dispatch, p.ticketId)
+      const row = (await q.query('SELECT * FROM bot_project_tasks WHERE org_user_id = $1 AND assignment_id = $2', [user, p.assignmentId])).rows[0] as ProjectTask | undefined
+      if (row) {
+        if (row.trigger_id !== p.triggerId || row.ticket_id !== p.ticketId) throw stale('assignment belongs to another project dispatch')
+        return row.task_id
+      }
+      const assignment = dispatch.assignment
+      const policyVersion = Number((await q.query("SELECT version FROM policy_layers WHERE level = 'edition' AND target = 'default'")).rows[0]?.version)
+      const taskId = 'task_project_' + sha256(JSON.stringify([user, p.assignmentId])).slice(0, 32)
+      const spec = {
+        task_id: taskId, ticket_id: p.ticketId, org_id: cfg.orgId, org_user_id: user, workspace_id: dispatch.project_id,
+        project: { project_id: dispatch.project_id, issue_id: dispatch.issue_id, generation: dispatch.generation,
+          assignment_id: p.assignmentId, kind: assignment.deliverable, ...(assignment.repo ? { repo: assignment.repo } : {}) },
+        lease_token: '', executor: { kind: 'cloud', tier: 'standard' }, profile: 'worker', dsh_version: cfg.dshVersion,
+        workspace_source: { kind: 'sync', workspace_id: dispatch.project_id, revision: 0 },
+        prompt: p.prompt, mandate_ref: { mandate_id: p.ticketId, policy_version: policyVersion, strength: 'explicit' },
+        env_policy: 'strip_secrets', tokens: { gateway_key_ref: 'orchestrator:' + taskId, business_tokens: [] },
+        limits: {}, data_class: 'internal'
+      }
+      const v = validateTask(spec)
+      if (!v.ok) throw new HttpError(400, 'invalid_request', v.errors.join(' | '))
+      await q.query(`INSERT INTO bot_project_tasks(org_user_id,assignment_id,ticket_id,trigger_id,task_id,spec)
+        VALUES ($1,$2,$3,$4,$5,$6)`, [user, p.assignmentId, p.ticketId, p.triggerId, taskId, spec])
+      return taskId
+    })
+    if (!prepared) return { accepted: false, reason: 'the project dispatch ended' }
+
+    // Serialize with terminal commands, but commit the task id first. Even if the HTTP response is lost,
+    // a stop can now find the real task, and another launch uses that same id.
+    return tx(db, async q => {
+      await lockIssue(q, known.project_id, known.issue_id)
+      await activeInstance(q, user, device)
+      const task = (await q.query('SELECT * FROM bot_project_tasks WHERE task_id = $1 FOR UPDATE', [prepared])).rows[0] as ProjectTask
+      if (task.cancel_requested) return { accepted: false, reason: 'the project task ended' }
+      if (task.launched) return { accepted: true }
+      const spec = task.spec
+      let state
+      try {
+        state = await orch('POST', '/internal/v1/tasks', { spec, return_to: null })
+      } catch (e) {
+        if (status(e) !== 409) throw e
+        state = await orch('GET', taskPath(task))
+        if (!isDeepStrictEqual(state?.project, spec.project) || state.ticket_id !== p.ticketId) throw e
+      }
+      await q.query('UPDATE bot_project_tasks SET launched = true WHERE task_id = $1', [task.task_id])
+      if (state?.state === 'failed') return { accepted: false, reason: 'the orchestrator could not start the project worker' }
+      return { accepted: true }
+    })
+  }
+
+  async function input(user: string, p: ProjectTaskInput, device?: string) {
+    const task = await findTask(user, p.taskId)
+    if (!task) return { delivered: false }
+    return tx(db, async q => {
+      const identity = task.spec.project
+      await lockIssue(q, identity.project_id, identity.issue_id)
+      await activeInstance(q, user, device)
+      const current = (await q.query('SELECT cancel_requested, launched FROM bot_project_tasks WHERE task_id = $1 FOR UPDATE', [task.task_id])).rows[0]
+      if (!current?.launched || current.cancel_requested) return { delivered: false }
+      const path = taskPath(task)
+      const message = { type: 'message', input_id: p.inputId, text: p.text }
+      try {
+        await orch('POST', path + '/input', message)
+      } catch (e) {
+        if (status(e) !== 409) throw e
+        const worker = await orch('GET', path)
+        if (worker?.state !== 'paused' && worker?.state !== 'finished') throw e
+        await orch('POST', path + '/project/resume', {
+          project_id: identity.project_id, issue_id: identity.issue_id, assignment_id: identity.assignment_id, expected_run: worker.run
+        })
+        await orch('POST', path + '/input', message)
+      }
+      return { delivered: true }
+    })
+  }
+
+  async function stop(user: string, p: ProjectTaskStop, device?: string) {
+    await activeInstance(db, user, device)
+    await db.query('UPDATE bot_project_tasks SET cancel_requested = true WHERE org_user_id = $1 AND assignment_id = $2 AND NOT cancelled', [user, p.taskId])
+    return { ok: true }
+  }
+
+  async function cancelPending(user?: string) {
+    const tasks = (await db.query(`SELECT task_id FROM bot_project_tasks
+      WHERE cancel_requested AND NOT cancelled AND cancel_retry_at <= now() AND ($1::text IS NULL OR org_user_id = $1)
+      ORDER BY cancel_retry_at LIMIT 100`, [user ?? null])).rows
+    for (const task of tasks) {
+      await tx(db, async q => {
+        const current = (await q.query(`SELECT * FROM bot_project_tasks
+          WHERE task_id = $1 AND NOT cancelled AND cancel_retry_at <= now() FOR UPDATE SKIP LOCKED`, [task.task_id])).rows[0]
+        if (!current) return
+        try {
+          try {
+            await orch('POST', taskPath(current) + '/cancel')
+          } catch (e) {
+            if (status(e) === 409) {
+              const worker = await orch('GET', taskPath(current))
+              if (!['finished', 'failed', 'dropped', 'cancelled'].includes(worker?.state)) throw e
+            } else if (status(e) !== 404 || !current.launched && Date.now() - new Date(current.created_at).getTime() < 60000) throw e
+          }
+          await q.query('UPDATE bot_project_tasks SET cancelled = true WHERE task_id = $1', [task.task_id])
+        } catch (e) {
+          await q.query(`UPDATE bot_project_tasks SET cancel_retry_at = now() + interval '5 seconds' WHERE task_id = $1`, [task.task_id])
+          app.log.warn({ status: status(e), task_id: task.task_id }, 'project task cancellation will retry')
+        }
+      })
+    }
+  }
+
+  async function updates(user: string) {
+    return (await db.query(`SELECT seq, assignment_id AS "taskId", ticket_id AS "ticketId", event
+      FROM bot_project_task_updates_pending WHERE org_user_id = $1 ORDER BY seq LIMIT 50`, [user])).rows
+      .map(row => ({ ...row, seq: Number(row.seq) }))
+  }
+
+  async function ackUpdate(q: Queryable, user: string, seq: number) {
+    await q.query('UPDATE bot_project_task_updates SET acked = true WHERE org_user_id = $1 AND seq = $2', [user, seq])
+  }
+
+  app.get('/v1/bot/project/tasks/updates', async req => {
+    const caller = await deviceAuth(req)
+    await activeInstance(db, caller.user, caller.device)
+    return { updates: await updates(caller.user) }
+  })
+  app.post('/v1/bot/project/tasks/updates/ack', async (req, reply) => {
+    const caller = await deviceAuth(req)
+    const { seq } = body<{ seq: number }>(req, 'api#/$defs/project_task_update_ack')
+    await tx(db, async q => {
+      await bot.lockUser(q, caller.user)
+      await activeInstance(q, caller.user, caller.device)
+      await ackUpdate(q, caller.user, seq)
+    })
+    return reply.code(204).send()
+  })
+  app.post('/v1/bot/project/tasks', async req => {
+    const caller = await deviceAuth(req)
+    return launch(caller.user, body<ProjectTaskLaunch>(req, 'api#/$defs/project_task_launch'), caller.device)
+  })
+  app.post('/v1/bot/project/tasks/input', async req => {
+    const caller = await deviceAuth(req)
+    return input(caller.user, body<ProjectTaskInput>(req, 'api#/$defs/project_task_input'), caller.device)
+  })
+  app.post('/v1/bot/project/tasks/stop', async req => {
+    const caller = await deviceAuth(req)
+    return stop(caller.user, body<ProjectTaskStop>(req, 'api#/$defs/project_task_stop'), caller.device)
+  })
+  return { launch, input, stop, findTask, cancelPending, updates, ackUpdate }
+}
+
+function trigger(b: Extract<ProjectCommand, { kind: 'issue.assigned' | 'issue.comment' | 'issue.review' }>, at: string, expectedTriggerId?: string) {
+  const thread = issueKey(b.issue_id)
+  const assignment = b.kind === 'issue.assigned'
+  return {
+    id: projectTriggerId(b.event_id), source: 'project', threads: [{ source: 'project', id: thread }],
+    actor: { source: 'project', id: b.actor }, human: assignment || (b.actor !== 'project' && b.human !== false), addressed: 'direct', at,
+    channel: { source: 'project', thread, address: {} },
+    text: assignment ? [b.title, b.text].filter(Boolean).join('\n\n') : b.text,
+    ...(assignment ? { deliverable: b.deliverable, ...(b.review || b.deliverable !== 'answer' ? { review: true } : {}) } : {}),
+    meta: {
+      kind: b.kind, event_id: b.event_id, project_id: b.project_id, issue_id: b.issue_id, generation: b.generation,
+      expected_ticket_id: b.expected_ticket_id, ...(expectedTriggerId ? { expected_trigger_id: expectedTriggerId } : {}), ...(assignment ? { title: b.title, workspace_id: b.project_id, ...(b.repo ? { repo: b.repo } : {}) } : {})
+    }
+  }
+}
+
+// The task-event pusher calls this in the transaction that advances its durable orchestrator cursor.
+export async function queueProjectUpdates(q: Queryable, taskId: string, events: Event[]) {
+  const task = (await q.query(`SELECT t.org_user_id, t.spec, t.cancel_requested, e.command->>'kind' AS terminal_kind
+    FROM bot_project_tasks t JOIN bot_project_dispatches d ON d.trigger_id = t.trigger_id
+    LEFT JOIN bot_project_events e ON e.event_id = d.terminal_event_id WHERE t.task_id = $1`, [taskId])).rows[0]
+  if (!task) return
+  let added = false
+  for (const e of events) {
+    if (task.cancel_requested && (task.terminal_kind !== 'thread.closed' || e.type !== 'dropped')) continue
+    let update
+    if (e.type === 'report') {
+      const r = e.report
+      if (!r || (r.state === 'ready' && r.deliverable?.kind !== task.spec.project.kind)) continue
+      update = { kind: 'report', text: r.summary, state: r.state, final: ['ready', 'failed', 'dropped'].includes(r.state),
+        ...(r.question !== undefined ? { question: r.question } : {}), ...(r.deliverable ? { deliverable: r.deliverable } : {}) }
+    } else if (e.type === 'finished') {
+      const ready = (await q.query(`SELECT 1 FROM task_events WHERE task_id = $1 AND seq < $2
+         AND event->>'run' = $3 AND event->'report'->>'state' = 'ready' LIMIT 1`, [taskId, e.seq, e.run])).rowCount
+      if (!ready) update = { kind: 'failed', reason: 'the project worker exited without reporting a deliverable' }
+    } else if (e.type === 'paused') {
+      update = { kind: 'report', state: 'waiting', final: false, text: e.summary }
+    } else update = toTaskUpdate(e as CloudEvent)
+    if (!update) continue
+    const event = { id: e.task_id + ':' + e.seq, ...update }
+    const inserted = await q.query(`INSERT INTO bot_project_task_updates(org_user_id,task_id,event_id,event)
+      VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [task.org_user_id, taskId, event.id, event])
+    added ||= !!inserted.rowCount
+  }
+  if (added) await q.query("SELECT pg_notify('cloister_bot_wake', $1)", [task.org_user_id])
+}

@@ -53,9 +53,14 @@ func Start(socketPath, taskID string, up Upstreams) (*Gateway, error) {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)
 		p, ok := proxies[parts[0]]
-		if !ok || len(parts) < 2 {
+		if !ok || len(parts) < 2 || parts[0] == "project" {
 			http.Error(w, `{"error":"forbidden","message":"only /gatehouse/ and /cloister/ are reachable from a sandbox"}`, http.StatusForbidden)
 			return
+		}
+		if parts[0] == "cloister" && (strings.HasPrefix(parts[1], "cloister/git/") || strings.HasPrefix(parts[1], "v1/projects/")) {
+			if project := proxies["project"]; project != nil {
+				p = project
+			}
 		}
 		p.ServeHTTP(w, r)
 	})

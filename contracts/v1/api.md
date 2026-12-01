@@ -151,3 +151,33 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 | 方法 | 路径 | 令牌 | 响应 |
 | --- | --- | --- | --- |
 | GET | `/v1/health` | none | `{"status":"ok","version":"<api 版本>"}` |
+
+## M7 项目 Source（内部）
+
+`POST /internal/v1/bot/project` 由项目服务使用服务 Bearer 调用。请求见 `api#/$defs/project_command`，响应为 HTTP 202 和 `api#/$defs/project_command_result`。
+
+| 命令 `kind` | 额外字段 |
+| --- | --- |
+| `issue.assigned` | `title`、`text`、`deliverable: file \| code \| answer`、`review`。`workspace_id` 缺省为项目 ID。代码类还带 `repo: owner/name`。 |
+| `issue.comment` / `issue.review` | `text`，可选 `human`。CI 失败用 `issue.review`、`actor: "project"`。 |
+| `thread.stop` | `reason`。用于取消本轮和改派。 |
+| `thread.closed` | `outcome: "merged" \| "closed"`。用于交付采纳与 Issue 关闭。 |
+| `issue.notify` | `text`。`org_user_id` 指收件人；走现有设备和企微 Outbox。 |
+
+公共字段为 `event_id`、`project_id`、`issue_id`、`generation`、`expected_ticket_id`（显式字符串或 null）、`org_user_id`、`actor` 和 `kind`。可传 RFC 3339 的 `at` 和本代的 `expected_trigger_id`。同一个事件重试须保留完整正文。HTTP 202 表示已持久化。同 ID 不同正文、旧代次、错误 Trigger 或 Ticket 返回 409。首派从第 1 代起，改派先提交旧代 `thread.stop`，再提交下一代 `issue.assigned`。分派时 Ticket 为 null；评论和评审带当前 Ticket。终止命令可在项目投影尚未读到 Ticket 时传 null，bothost 按当前代次补上已经确认的 Ticket。
+
+分派结果含 `trigger_id` 和 `after_seq`，其中 Trigger ID 是 `trg_project_` 加 `sha256(event_id)` 的前 32 个小写十六进制字符。Trigger 的引擎 Source 是 `org`、主 Thread 是 `{source:"org",id:"issue:<issue_id>"}`，原 Source 在 `meta.cloisterSource`，代次在 `meta.generation`。文件、代码及需评审的答复在起始 Trigger 带 `review: true`。
+
+项目服务按负责人持久化 Sync 游标。用服务 Bearer 和 `X-Cloister-On-Behalf-Of: <org_user_id>` 读取 `GET /v1/sync/bot/changes?after=<seq>&limit=500`。每页按 `seq` 处理成功再持久化 `last_seq`。项目 Issue 的 Thread key 为 `org:issue:<issue_id>`。解析 `row.value`（SQLite 通常为 JSON 字符串），用当前分派的 Trigger ID 与下列信息关联，`after_seq` 之前的行不能建立新代关联。
+
+- `thread` 的 `row.key` 和 `value.subscriptions` 给出 Thread 及其订阅 Ticket。
+- `decision` 的 `row.thread` 与 `value.triggerIds` 给出决策关联，`value.kind` 和 `value.reason` 给出结论与理由。
+- `ticket` 的 `value.origin.triggerId` 确认 Ticket 属于本代分派，最新 `value.assignments[].report` 提供状态及 `deliverable`。
+
+### 引擎通道
+
+云端 DailyHost 依序发送 `source.deliver`、`thread.stop`、`thread.closed`。端侧 Trigger 仍经 `bot.turn`，生命周期命令经 `bot.project.command`。设备主力的 `thread.stop` 可在普通回合未回执时发出，下一普通回合等停止命令确认后再发。命令的 `params.thread` 使用引擎 ThreadRef，`eventId`、`expectedTriggerId`、`expectedTicketId`、`generation` 在重试时保持一致；合法结果为 `{ended: string[]}`。设备成功处理后以 org_token 调用 `POST /v1/bot/project/commands/{event_id}/ack`，正文 `{turn_id}`。切换主实例时，未确认命令随普通回合重新投递。
+
+项目 Worker 由 bothost 派到编排器。云端引擎的 `host.hello` 声明 `task.project` 后，可在 `task.launch` 传 `origin:"project"`、`triggerId` 和 `{taskId,assignmentId,ticketId,title,prompt}`。`taskId` 等于 `assignmentId`。端侧使用同一正文调用 `POST /v1/bot/project/tasks`，再以 `POST /v1/bot/project/tasks/input` 发送 `{taskId,inputId,text}`，或用 `POST /v1/bot/project/tasks/stop` 发送 `{taskId,reason?}`。三个端点用当前主力设备的 org_token。
+
+编排器的结构化 `report` 事件进同一 Assignment 的 `task.update`，`ready` 带 `deliverable`。云端引擎通过 RPC 回执，端侧用 `GET /v1/bot/project/tasks/updates` 取得 `{updates:[{seq,taskId,ticketId,event}]}`，逐条传给引擎，成功后 `POST /v1/bot/project/tasks/updates/ack`，正文 `{seq}`。设备接到 `task.event` 时可拉取，重连和成为主力时也应补拉。评审意见继续投递到同一 Assignment。Worker 已暂停或正常退出时，bothost 按当前 run 恢复同一编排器 task，再用原 input ID 投递。

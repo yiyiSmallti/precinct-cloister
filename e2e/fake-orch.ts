@@ -5,7 +5,7 @@
 // With `forward` (a real orchestrator's URL) it stands in for the daily runners only, so that a scenario can run its
 // own daily engine next to real task sandboxes: every other request goes to the real one, which owns the tables.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage } from 'node:http'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connect, migrate, tx, type Queryable } from '@precinct/cloister-access/db'
@@ -26,6 +26,8 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   const cancelled: string[] = []
   /** Tasks created through the API (POST /internal/v1/tasks). */
   const created: string[] = []
+  /** Messages the scenario's replacement worker received through the task API. */
+  const inputs: { task: string; run: number; input_id: string; text: string }[] = []
   /** Bot workspaces "on the orchestrator's disk" (gzipped tar bytes), for the export on leave. */
   const workspaces = new Map<string, Buffer>()
   const now = () => new Date().toISOString()
@@ -40,6 +42,12 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   const view = async (taskId: string) => {
     const t = (await db.query('SELECT task_id, org_user_id, workspace_id, state, session_id, run, snapshot_id, last_event_seq FROM tasks WHERE task_id = $1', [taskId])).rows[0]
     return t && { task_id: t.task_id, org_user_id: t.org_user_id, workspace_id: t.workspace_id, state: t.state, session_id: t.session_id, run: t.run, ...(t.snapshot_id ? { snapshot_id: t.snapshot_id } : {}), last_event_seq: t.last_event_seq }
+  }
+
+  async function readJson(req: IncomingMessage) {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    return JSON.parse(raw)
   }
 
   const token = Buffer.from(serviceToken)
@@ -84,12 +92,62 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
         cancelled.push(cm[1])
         return json(200, await view(cm[1]))
       }
-      const m = /^\/internal\/v1\/tasks\/([^/]+)(\/events|\/pause)?$/.exec(u.pathname)
+      const project = /^\/internal\/v1\/tasks\/([^/]+)\/project\/(propose|rebase)$/.exec(u.pathname)
+      if (project && req.method === 'POST') {
+        const [ , id, op ] = project
+        const command = await readJson(req)
+        const out = await tx(db, async q => {
+          const task = (await q.query('SELECT * FROM tasks WHERE task_id = $1 FOR UPDATE', [id])).rows[0]
+          const context = task?.spec?.project
+          if (context?.kind !== 'file' || command.project_id !== context.project_id ||
+              command.issue_id !== context.issue_id || command.assignment_id !== context.assignment_id) {
+            return { status: 404, body: { error: 'not_found', message: 'project task does not match checkpoint' } }
+          }
+          const active = ['running', 'finished', 'paused'].includes(task.state)
+          const scoped = { ticket_id: task.spec.ticket_id, project: context }
+          if (op === 'rebase' && active && task.run === command.expected_run + 1 && task.project_rebase_from === command.expected_run) {
+            return { status: 200, body: { ...scoped, run: task.run, base_revision: task.base_revision } }
+          }
+          if (task.run !== command.expected_run || !active) {
+            return { status: 409, body: { error: 'run_changed', message: 'project task is no longer in the expected run' } }
+          }
+          if (op === 'propose') {
+            // The harness uploads bytes and the manifest through real Sync when its Worker reaches this checkpoint.
+            const proposal = (await q.query(`SELECT proposal_id, project_id, workspace_id, issue_id, task_id,
+                assignment_id, run, round, parent, state, revision FROM project_revision_proposals
+              WHERE project_id = $1 AND issue_id = $2 AND assignment_id = $3 AND task_id = $4 AND run = $5 AND round = $6`,
+            [context.project_id, context.issue_id, context.assignment_id, id, task.run, command.round])).rows[0]
+            return proposal
+              ? { status: 200, body: proposal }
+              : { status: 409, body: { error: 'proposal_not_ready', message: 'waiting for the stand-in Worker checkpoint' } }
+          }
+          const base = Number((await q.query(`SELECT coalesce(max(revision), 0) AS revision FROM revisions
+            WHERE org_user_id = $1 AND workspace_id = $2`, ['project:' + context.project_id, task.workspace_id])).rows[0].revision)
+          const run = task.run + 1
+          await q.query(`UPDATE tasks SET base_revision = $2, run = $3, project_rebase_from = $4,
+            state = 'running', snapshot_id = NULL, project_archive = NULL,
+            spec = jsonb_set(spec, '{workspace_source,revision}', to_jsonb($2::integer)) WHERE task_id = $1`, [id, base, run, task.run])
+          await append(q, id, { type: 'resumed', summary: 'project task rebased' })
+          return { status: 200, body: { ...scoped, run, base_revision: base } }
+        })
+        if (op === 'rebase' && out.status === 200) return json(200, { ...(await view(id)), ...out.body })
+        return json(out.status, out.body)
+      }
+      const m = /^\/internal\/v1\/tasks\/([^/]+)(\/events|\/pause|\/input)?$/.exec(u.pathname)
       if (!m) return json(404, { error: 'not_found', message: 'not served by the stand-in orchestrator' })
       const t = await view(m[1])
       if (!t) return json(404, { error: 'not_found', message: 'task not found' })
       if (!m[2] && req.method === 'GET') return json(200, t)
       if (m[2] === '/events' && req.method === 'GET') return json(200, (await db.query('SELECT event FROM task_events WHERE task_id = $1 ORDER BY seq', [m[1]])).rows.map(r => r.event))
+      if (m[2] === '/input' && req.method === 'POST') {
+        if (t.state !== 'running') return json(409, { error: 'invalid_state', message: 'task is not running' })
+        const msg = await readJson(req)
+        if (msg.type !== 'message' || typeof msg.input_id !== 'string' || typeof msg.text !== 'string')
+          return json(400, { error: 'invalid_request', message: 'expected a task message with input_id and text' })
+        inputs.push({ task: t.task_id, run: t.run, input_id: msg.input_id, text: msg.text })
+        res.writeHead(204)
+        return res.end()
+      }
       if (m[2] === '/pause' && req.method === 'POST') {
         let raw = ''; for await (const ch of req) raw += ch
         const expectedRun = raw ? Number(JSON.parse(raw).expected_run ?? 0) : 0
@@ -117,7 +175,7 @@ export async function startFakeOrch(databaseUrl: string, port: number, serviceTo
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r))
 
   return {
-    pauses, faults, dailyAsked, dailyStopped, cancelled, created, workspaces,
+    pauses, faults, dailyAsked, dailyStopped, cancelled, created, inputs, workspaces,
     /** A running task of the user (run 1), with its started event. */
     async addTask(user: string, workspace: string, ticket?: string) {
       const taskId = `task_${randomBytes(10).toString('hex')}`

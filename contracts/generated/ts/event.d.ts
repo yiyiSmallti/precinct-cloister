@@ -34,7 +34,18 @@ export type Event = {
     | 'finished'
     | 'failed'
     | 'dropped'
+    | 'report'
   summary: string
+  run?: number
+  /**
+   * A project Worker report. Ready leaves its Worker available for review and rework.
+   */
+  report?: {
+    state: 'progress' | 'waiting' | 'ready' | 'blocked' | 'failed' | 'dropped'
+    summary: string
+    question?: string | null
+    deliverable?: Deliverable
+  }
   /**
    * Pointer for clients to fetch the full dsh events on demand.
    */
@@ -71,3 +82,24 @@ export type Event = {
     message: string
   }
 }
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema
+ * via the `definition` "deliverable".
+ */
+export type Deliverable =
+  | {
+      kind: 'file'
+      paths: string[]
+      note?: string
+    }
+  | {
+      kind: 'code'
+      repo: string
+      branch: string
+      pr: number
+    }
+  | {
+      kind: 'answer'
+      text: string
+      sources?: string[]
+    }

@@ -14,6 +14,7 @@ import type { EventHub } from '@precinct/cloister-access/events'
 import { ORG_BOT, registerBot } from './bot.ts'
 import type { Config } from './config.ts'
 import { WecomChannel } from './wecom.ts'
+import { registerProject } from './project.ts'
 
 const HANDOVER_LOCK = 727005
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
@@ -71,6 +72,11 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   const leasePath = (ws: string) => `/v1/leases/${encodeURIComponent(`workspace:${ws}`)}`
 
   const serviceToken = Buffer.from(cfg.serviceToken)
+  function serviceAuth(req: FastifyRequest) {
+    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+    if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken))
+      throw new HttpError(401, 'unauthorized', 'service token required')
+  }
   async function deviceAuth(req: FastifyRequest): Promise<Caller> {
     const bearer = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const claims = verifyOrgToken(tokenKey, bearer)
@@ -256,13 +262,14 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
   })
 
+  const project = registerProject(app, { cfg, db, bot, orch, body, serviceAuth, deviceAuth, validateTask: spec => contracts.validate('task-spec', spec) })
+
   // ---------- watchdog (internal: service token) ----------
   // The watchdog paused one of the user's cloud tasks (task_id), or found one of their bot's tickets going nowhere
   // (ticket_id without task_id: nothing was stopped). Their Router hears it as a `watchdog` Trigger, and the person is
   // told directly (client, and WeCom as a push): it must not depend on a model turn to be noticed.
   app.post('/internal/v1/bot/watchdog', async (req, reply) => {
-    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
-    if (bearer.length !== serviceToken.length || !timingSafeEqual(bearer, serviceToken)) throw new HttpError(401, 'unauthorized', 'service token required')
+    serviceAuth(req)
     const b = (req.body ?? {}) as Record<string, any>
     const task = typeof b.task_id === 'string' && b.task_id !== ''
     for (const k of ['org_user_id', 'rule', 'detail', ...(task ? ['task_id'] : ['ticket_id', 'spell'])]) if (typeof b[k] !== 'string' || !b[k]) throw new HttpError(400, 'invalid_request', `${k} is required`)
@@ -317,7 +324,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return { app, bot, orch, wecom, syncAs, hooks }
+  return { app, bot, orch, wecom, syncAs, hooks, project }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

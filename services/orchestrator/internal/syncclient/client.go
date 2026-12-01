@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
 )
 
 type Client struct {
@@ -34,7 +36,7 @@ type Entry struct {
 	Path   string `json:"path"`
 	Sha256 string `json:"sha256"`
 	Size   int64  `json:"size"`
-	Mode   int    `json:"mode,omitempty"`
+	Mode   *int   `json:"mode,omitempty"`
 }
 
 type Revision struct {
@@ -170,4 +172,51 @@ func (c *Client) Renew(ctx context.Context, user, resource, leaseToken string) (
 	var l Lease
 	err := c.json(ctx, user, "POST", fmt.Sprintf("/v1/leases/%s/renew", url.PathEscape(resource)), map[string]any{"lease_token": leaseToken}, &l)
 	return &l, err
+}
+
+func projectPath(project string) string {
+	id := url.PathEscape(project)
+	return "/internal/v1/sync/projects/" + id + "/workspaces/" + id
+}
+
+func (c *Client) ProjectHead(ctx context.Context, project string) (int, string, error) {
+	var head struct {
+		Revision int    `json:"revision"`
+		Class    string `json:"data_class"`
+	}
+	err := c.json(ctx, "", "GET", projectPath(project)+"/head", nil, &head)
+	return head.Revision, head.Class, err
+}
+
+func proposalQuery(p *spec.ProjectProposal) string {
+	return url.Values{
+		"issue_id": {p.IssueID}, "task_id": {p.TaskID}, "assignment_id": {p.AssignmentID},
+		"run": {strconv.Itoa(p.Run)}, "round": {strconv.Itoa(p.Round)},
+	}.Encode()
+}
+
+func (c *Client) FindProjectProposal(ctx context.Context, p *spec.ProjectProposal) (*spec.ProjectProposal, error) {
+	var out spec.ProjectProposal
+	err := c.json(ctx, "", "GET", projectPath(p.ProjectID)+"/proposals?"+proposalQuery(p), nil, &out)
+	return &out, err
+}
+
+func (c *Client) Propose(ctx context.Context, p *spec.ProjectProposal, entries []Entry) (*spec.ProjectProposal, error) {
+	body := map[string]any{"issue_id": p.IssueID, "task_id": p.TaskID, "assignment_id": p.AssignmentID,
+		"run": p.Run, "round": p.Round, "parent": p.Parent}
+	if entries != nil {
+		body["entries"] = entries
+	}
+	if p.ReportSeq > 0 {
+		body["report_seq"] = p.ReportSeq
+	}
+	var out spec.ProjectProposal
+	err := c.json(ctx, "", "POST", projectPath(p.ProjectID)+"/proposals", body, &out)
+	return &out, err
+}
+
+func (c *Client) ProjectManifest(ctx context.Context, p *spec.ProjectProposal) ([]Entry, error) {
+	var entries []Entry
+	err := c.json(ctx, "", "GET", projectPath(p.ProjectID)+"/proposals/"+url.PathEscape(p.ProposalID)+"/manifest?"+proposalQuery(p), nil, &entries)
+	return entries, err
 }

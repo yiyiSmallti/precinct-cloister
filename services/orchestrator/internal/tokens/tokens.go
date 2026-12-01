@@ -27,14 +27,19 @@ import (
 const MaxTTL = time.Hour
 
 type Claims struct {
-	Iss    string `json:"iss"`
-	Sub    string `json:"sub"` // org_user_id
-	OrgID  string `json:"org_id"`
-	TaskID string `json:"task_id"`
-	Scope  string `json:"scope"`
-	Iat    int64  `json:"iat"`
-	Exp    int64  `json:"exp"`
-	Jti    string `json:"jti"`
+	Iss          string `json:"iss"`
+	Sub          string `json:"sub"` // org_user_id
+	OrgID        string `json:"org_id"`
+	TaskID       string `json:"task_id"`
+	ProjectID    string `json:"project_id,omitempty"`
+	IssueID      string `json:"issue_id,omitempty"`
+	AssignmentID string `json:"assignment_id,omitempty"`
+	Generation   int    `json:"generation,omitempty"`
+	Run          int    `json:"run,omitempty"`
+	Scope        string `json:"scope"`
+	Iat          int64  `json:"iat"`
+	Exp          int64  `json:"exp"`
+	Jti          string `json:"jti"`
 }
 
 type Issuer struct {

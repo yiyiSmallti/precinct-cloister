@@ -34,11 +34,11 @@ try {
   for (let i = 0; i < 300 && !existsSync(file) && p.exitCode === null; i++) await sleep(100)
   step('the variables file appears once the services are up', existsSync(file), log.slice(-2000))
   const vars = Object.fromEntries([...readFileSync(file, 'utf8').matchAll(/^export (\w+)='(.*)'$/gm)].map(m => [m[1], m[2]]))
-  const want = ['CLOISTER_E2E_ACCESS', 'CLOISTER_E2E_BOT', 'CLOISTER_E2E_SYNC', 'CLOISTER_E2E_ADMIN', 'CLOISTER_E2E_USER', 'CLOISTER_E2E_GATEWAY_SECRET',
+  const want = ['CLOISTER_E2E_PROJECT', 'CLOISTER_E2E_ACCESS', 'CLOISTER_E2E_BOT', 'CLOISTER_E2E_SYNC', 'CLOISTER_E2E_ADMIN', 'CLOISTER_E2E_USER', 'CLOISTER_E2E_GATEWAY_SECRET',
     'CLOISTER_E2E_DAILY_HOST', 'CLOISTER_E2E_SERVICE_TOKEN', 'CLOISTER_E2E_ORG']
   step('it has every variable the drivers read, none empty', want.every(k => vars[k]), Object.keys(vars))
-  const health = await Promise.all(['ACCESS', 'BOT', 'SYNC'].map(async k => (await fetch(`${vars[`CLOISTER_E2E_${k}`]}/v1/health`).catch(() => undefined))?.status))
-  step('access, bothost and sync answer at the addresses in it', health.every(s => s === 200), health)
+  const health = await Promise.all(['ACCESS', 'BOT', 'SYNC', 'PROJECT'].map(async k => (await fetch(`${vars[`CLOISTER_E2E_${k}`]}/v1/health`).catch(() => undefined))?.status))
+  step('access, bothost, sync and project answer at the addresses in it', health.every(s => s === 200), health)
   const devices = await fetch(`${vars.CLOISTER_E2E_ACCESS}/v1/admin/devices`, { headers: { authorization: `Bearer ${vars.CLOISTER_E2E_ADMIN}` } })
   step('the admin token in it is accepted', devices.status === 200, devices.status)
   // What a device is told when it asks for a gateway token: join, get approved, register a workspace, ask.

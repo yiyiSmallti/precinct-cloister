@@ -1,0 +1,3713 @@
+{
+  "boards": {
+    "assigned": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "assigned",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:31.091Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 1
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        }
+      ],
+      "repos": []
+    },
+    "running": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "running",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:31.442Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 1
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.442Z"
+        }
+      ],
+      "repos": []
+    },
+    "firstReview": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "review",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:36.470Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c05e61f4-c099-4652-9816-74b3d813adc6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8"
+          },
+          "state": "open",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"2026-12-01T07:56:32.927Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:36.470Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.442Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "waiting",
+          "actor": "project",
+          "state": "waiting",
+          "detail": {
+            "summary": "等待项目负责人补充范围"
+          },
+          "at": "2026-12-01T07:56:31.793Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "comment",
+          "actor": "zhangsan",
+          "state": "waiting",
+          "detail": {
+            "text": "请只修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.827Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "已按评论缩小文件范围"
+          },
+          "at": "2026-12-01T07:56:32.144Z"
+        },
+        {
+          "id": "7",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "blocked",
+          "actor": "project",
+          "state": "blocked",
+          "detail": {
+            "summary": "暂缺文件内容"
+          },
+          "at": "2026-12-01T07:56:32.493Z"
+        },
+        {
+          "id": "8",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "文件内容已补齐"
+          },
+          "at": "2026-12-01T07:56:32.844Z"
+        },
+        {
+          "id": "9",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c05e61f4-c099-4652-9816-74b3d813adc6"
+          },
+          "at": "2026-12-01T07:56:36.470Z"
+        }
+      ],
+      "repos": []
+    },
+    "secondReview": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "review",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:37.706Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c05e61f4-c099-4652-9816-74b3d813adc6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"2026-12-01T07:56:32.927Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 2,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "proposal_id": "b480cd3a-083f-40b0-9028-f383403878c0",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+            "source_event_id": "task_project_1858f4585a8acb4013471b374c4c0c96:2"
+          },
+          "state": "open",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"task_project_1858f4585a8acb4013471b374c4c0c96:2\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:37.706Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.442Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "waiting",
+          "actor": "project",
+          "state": "waiting",
+          "detail": {
+            "summary": "等待项目负责人补充范围"
+          },
+          "at": "2026-12-01T07:56:31.793Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "comment",
+          "actor": "zhangsan",
+          "state": "waiting",
+          "detail": {
+            "text": "请只修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.827Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "已按评论缩小文件范围"
+          },
+          "at": "2026-12-01T07:56:32.144Z"
+        },
+        {
+          "id": "7",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "blocked",
+          "actor": "project",
+          "state": "blocked",
+          "detail": {
+            "summary": "暂缺文件内容"
+          },
+          "at": "2026-12-01T07:56:32.493Z"
+        },
+        {
+          "id": "8",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "文件内容已补齐"
+          },
+          "at": "2026-12-01T07:56:32.844Z"
+        },
+        {
+          "id": "9",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c05e61f4-c099-4652-9816-74b3d813adc6"
+          },
+          "at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "10",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "changes_requested",
+          "actor": "zhangsan",
+          "state": "running",
+          "detail": {
+            "text": "请将内容改为定稿"
+          },
+          "at": "2026-12-01T07:56:36.818Z"
+        },
+        {
+          "id": "11",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 2,
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:37.706Z"
+        }
+      ],
+      "repos": []
+    },
+    "reviewCompleted": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:38.364Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c05e61f4-c099-4652-9816-74b3d813adc6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"2026-12-01T07:56:32.927Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 2,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "revision": 1,
+            "proposal_id": "b480cd3a-083f-40b0-9028-f383403878c0",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+            "source_event_id": "task_project_1858f4585a8acb4013471b374c4c0c96:2"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"task_project_1858f4585a8acb4013471b374c4c0c96:2\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:37.706Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.442Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "waiting",
+          "actor": "project",
+          "state": "waiting",
+          "detail": {
+            "summary": "等待项目负责人补充范围"
+          },
+          "at": "2026-12-01T07:56:31.793Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "comment",
+          "actor": "zhangsan",
+          "state": "waiting",
+          "detail": {
+            "text": "请只修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.827Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "已按评论缩小文件范围"
+          },
+          "at": "2026-12-01T07:56:32.144Z"
+        },
+        {
+          "id": "7",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "blocked",
+          "actor": "project",
+          "state": "blocked",
+          "detail": {
+            "summary": "暂缺文件内容"
+          },
+          "at": "2026-12-01T07:56:32.493Z"
+        },
+        {
+          "id": "8",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "文件内容已补齐"
+          },
+          "at": "2026-12-01T07:56:32.844Z"
+        },
+        {
+          "id": "9",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c05e61f4-c099-4652-9816-74b3d813adc6"
+          },
+          "at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "10",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "changes_requested",
+          "actor": "zhangsan",
+          "state": "running",
+          "detail": {
+            "text": "请将内容改为定稿"
+          },
+          "at": "2026-12-01T07:56:36.818Z"
+        },
+        {
+          "id": "11",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 2,
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:37.706Z"
+        },
+        {
+          "id": "12",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "批准写回",
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:38.364Z"
+        },
+        {
+          "id": "13",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "merged",
+          "actor": "zhangsan",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:38.364Z"
+        }
+      ],
+      "repos": []
+    },
+    "declined": {
+      "issues": [
+        {
+          "id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "project_id": "f5c82d8d-f555-417b-bccb-e45cde67dcfe",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "Router 不接",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "closed",
+          "generation": 2,
+          "ticket_id": null,
+          "trigger_id": null,
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:39.014Z",
+          "updated_at": "2026-12-01T07:56:39.677Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "14",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:39.014Z"
+        },
+        {
+          "id": "15",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 2,
+          "event": "unassigned",
+          "actor": "project",
+          "state": "pending",
+          "detail": {
+            "reason": "[\"not_supported\"]"
+          },
+          "at": "2026-12-01T07:56:39.532Z"
+        },
+        {
+          "id": "16",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 2,
+          "event": "withdrawn",
+          "actor": "zhangsan",
+          "state": "closed",
+          "detail": {
+            "reason": "人工确认不再处理"
+          },
+          "at": "2026-12-01T07:56:39.677Z"
+        }
+      ],
+      "repos": []
+    },
+    "proposed": {
+      "issues": [
+        {
+          "id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "project_id": "2574fe79-8dfa-42c8-8e3a-af9c6b752b54",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "请跟进项目文件整理",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "proposed",
+          "generation": 1,
+          "ticket_id": null,
+          "trigger_id": null,
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": "dcs_c9_would_accept",
+          "created_at": "2026-12-01T07:56:39.932Z",
+          "updated_at": "2026-12-01T07:56:39.932Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "17",
+          "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "generation": 1,
+          "event": "proposed",
+          "actor": "zhangsan",
+          "state": "proposed",
+          "detail": {},
+          "at": "2026-12-01T07:56:39.932Z"
+        }
+      ],
+      "repos": []
+    },
+    "confirmedProposal": {
+      "issues": [
+        {
+          "id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "project_id": "2574fe79-8dfa-42c8-8e3a-af9c6b752b54",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "请跟进项目文件整理",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "pending",
+          "generation": 1,
+          "ticket_id": null,
+          "trigger_id": "trg_project_7b37abccb38b84676fed88ffa76304be",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": "dcs_c9_would_accept",
+          "created_at": "2026-12-01T07:56:39.932Z",
+          "updated_at": "2026-12-01T07:56:40.043Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "17",
+          "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "generation": 1,
+          "event": "proposed",
+          "actor": "zhangsan",
+          "state": "proposed",
+          "detail": {},
+          "at": "2026-12-01T07:56:39.932Z"
+        },
+        {
+          "id": "18",
+          "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "generation": 1,
+          "event": "confirmed",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.043Z"
+        }
+      ],
+      "repos": []
+    },
+    "noReviewCompleted": {
+      "issues": [
+        {
+          "id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "旧基线上返回的交付",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "review",
+          "generation": 1,
+          "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+          "trigger_id": "trg_project_c823bb1337c1b9fd651077ffcf498491",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:40.329Z",
+          "updated_at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "免评审写回当前基线",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": false,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+          "trigger_id": "trg_project_b859b066f54468ff8272a72d557853ec",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:41.788Z",
+          "updated_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "proposal_id": "672d2ff6-62c6-458f-b7ec-a79ed1a3981d",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "open",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:41.518Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "817752ac-f1ab-44aa-943e-516211daa13b",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_822f5323e058a16c44c2555ba22fc700",
+            "revision": 1,
+            "proposal_id": "1d618be6-db97-453a-b0db-019426b3e376",
+            "assignment_id": "asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236\",\"2026-12-01T07:56:42.484Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "19",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.329Z"
+        },
+        {
+          "id": "20",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c"
+          },
+          "at": "2026-12-01T07:56:41.000Z"
+        },
+        {
+          "id": "21",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:41.300Z"
+        },
+        {
+          "id": "22",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "23",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:41.788Z"
+        },
+        {
+          "id": "24",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "25",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "26",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "27",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "merged",
+          "actor": "project",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "repos": []
+    },
+    "baseConflict": {
+      "issues": [
+        {
+          "id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "旧基线上返回的交付",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "running",
+          "generation": 1,
+          "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+          "trigger_id": "trg_project_c823bb1337c1b9fd651077ffcf498491",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:40.329Z",
+          "updated_at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "免评审写回当前基线",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": false,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+          "trigger_id": "trg_project_b859b066f54468ff8272a72d557853ec",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:41.788Z",
+          "updated_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 1
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "proposal_id": "672d2ff6-62c6-458f-b7ec-a79ed1a3981d",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:41.518Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "817752ac-f1ab-44aa-943e-516211daa13b",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_822f5323e058a16c44c2555ba22fc700",
+            "revision": 1,
+            "proposal_id": "1d618be6-db97-453a-b0db-019426b3e376",
+            "assignment_id": "asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236\",\"2026-12-01T07:56:42.484Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "19",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.329Z"
+        },
+        {
+          "id": "20",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c"
+          },
+          "at": "2026-12-01T07:56:41.000Z"
+        },
+        {
+          "id": "21",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:41.300Z"
+        },
+        {
+          "id": "22",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "23",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:41.788Z"
+        },
+        {
+          "id": "24",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "25",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "26",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "27",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "merged",
+          "actor": "project",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "28",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "尝试批准已过时版本",
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "29",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "revision_conflict",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "text": "项目工作区基线已变，请基于最新版本 1 重新交付。"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        }
+      ],
+      "repos": []
+    },
+    "rebasedCompleted": {
+      "issues": [
+        {
+          "id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "旧基线上返回的交付",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+          "trigger_id": "trg_project_c823bb1337c1b9fd651077ffcf498491",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:40.329Z",
+          "updated_at": "2026-12-01T07:56:44.385Z"
+        },
+        {
+          "id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "免评审写回当前基线",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": false,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+          "trigger_id": "trg_project_b859b066f54468ff8272a72d557853ec",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:41.788Z",
+          "updated_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "proposal_id": "672d2ff6-62c6-458f-b7ec-a79ed1a3981d",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:41.518Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "817752ac-f1ab-44aa-943e-516211daa13b",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_822f5323e058a16c44c2555ba22fc700",
+            "revision": 1,
+            "proposal_id": "1d618be6-db97-453a-b0db-019426b3e376",
+            "assignment_id": "asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236\",\"2026-12-01T07:56:42.484Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "3a831741-d301-4e85-9b87-1d52c5e2d52e",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 2,
+          "kind": "file",
+          "reference": {
+            "run": 2,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 1,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "revision": 2,
+            "proposal_id": "3798d891-f2fb-4185-84ad-ca2403483412",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:43.506Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:44.190Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "19",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.329Z"
+        },
+        {
+          "id": "20",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c"
+          },
+          "at": "2026-12-01T07:56:41.000Z"
+        },
+        {
+          "id": "21",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:41.300Z"
+        },
+        {
+          "id": "22",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "23",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:41.788Z"
+        },
+        {
+          "id": "24",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "25",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "26",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "27",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "merged",
+          "actor": "project",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "28",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "尝试批准已过时版本",
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "29",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "revision_conflict",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "text": "项目工作区基线已变，请基于最新版本 1 重新交付。"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "30",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 2,
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.190Z"
+        },
+        {
+          "id": "31",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "批准新基线上的第 2 轮",
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.385Z"
+        },
+        {
+          "id": "32",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "merged",
+          "actor": "zhangsan",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.385Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 文件评审": {
+      "issues": [
+        {
+          "id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "文件评审与同 Ticket 返工",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+          "trigger_id": "trg_project_1de631349c15466a5675a81da50c35c0",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:30.643Z",
+          "updated_at": "2026-12-01T07:56:38.364Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "c05e61f4-c099-4652-9816-74b3d813adc6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"2026-12-01T07:56:32.927Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "round": 2,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+            "revision": 1,
+            "proposal_id": "b480cd3a-083f-40b0-9028-f383403878c0",
+            "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+            "source_event_id": "task_project_1858f4585a8acb4013471b374c4c0c96:2"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_3aee9f50-e080-4799-8e07-5757fd4a35a8\",\"task_project_1858f4585a8acb4013471b374c4c0c96:2\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:37.706Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "1",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:30.643Z"
+        },
+        {
+          "id": "2",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+          },
+          "at": "2026-12-01T07:56:31.091Z"
+        },
+        {
+          "id": "3",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.442Z"
+        },
+        {
+          "id": "4",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "waiting",
+          "actor": "project",
+          "state": "waiting",
+          "detail": {
+            "summary": "等待项目负责人补充范围"
+          },
+          "at": "2026-12-01T07:56:31.793Z"
+        },
+        {
+          "id": "5",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "comment",
+          "actor": "zhangsan",
+          "state": "waiting",
+          "detail": {
+            "text": "请只修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:31.827Z"
+        },
+        {
+          "id": "6",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "已按评论缩小文件范围"
+          },
+          "at": "2026-12-01T07:56:32.144Z"
+        },
+        {
+          "id": "7",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "blocked",
+          "actor": "project",
+          "state": "blocked",
+          "detail": {
+            "summary": "暂缺文件内容"
+          },
+          "at": "2026-12-01T07:56:32.493Z"
+        },
+        {
+          "id": "8",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "文件内容已补齐"
+          },
+          "at": "2026-12-01T07:56:32.844Z"
+        },
+        {
+          "id": "9",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "c05e61f4-c099-4652-9816-74b3d813adc6"
+          },
+          "at": "2026-12-01T07:56:36.470Z"
+        },
+        {
+          "id": "10",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "changes_requested",
+          "actor": "zhangsan",
+          "state": "running",
+          "detail": {
+            "text": "请将内容改为定稿"
+          },
+          "at": "2026-12-01T07:56:36.818Z"
+        },
+        {
+          "id": "11",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 2,
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:37.706Z"
+        },
+        {
+          "id": "12",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "批准写回",
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:38.364Z"
+        },
+        {
+          "id": "13",
+          "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+          "generation": 1,
+          "event": "merged",
+          "actor": "zhangsan",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+          },
+          "at": "2026-12-01T07:56:38.364Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 拒接": {
+      "issues": [
+        {
+          "id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "project_id": "f5c82d8d-f555-417b-bccb-e45cde67dcfe",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "Router 不接",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "closed",
+          "generation": 2,
+          "ticket_id": null,
+          "trigger_id": null,
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:39.014Z",
+          "updated_at": "2026-12-01T07:56:39.677Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "14",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:39.014Z"
+        },
+        {
+          "id": "15",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 2,
+          "event": "unassigned",
+          "actor": "project",
+          "state": "pending",
+          "detail": {
+            "reason": "[\"not_supported\"]"
+          },
+          "at": "2026-12-01T07:56:39.532Z"
+        },
+        {
+          "id": "16",
+          "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+          "generation": 2,
+          "event": "withdrawn",
+          "actor": "zhangsan",
+          "state": "closed",
+          "detail": {
+            "reason": "人工确认不再处理"
+          },
+          "at": "2026-12-01T07:56:39.677Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 总 Bot 提议": {
+      "issues": [
+        {
+          "id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "project_id": "2574fe79-8dfa-42c8-8e3a-af9c6b752b54",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "请跟进项目文件整理",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "pending",
+          "generation": 1,
+          "ticket_id": null,
+          "trigger_id": "trg_project_7b37abccb38b84676fed88ffa76304be",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": "dcs_c9_would_accept",
+          "created_at": "2026-12-01T07:56:39.932Z",
+          "updated_at": "2026-12-01T07:56:40.043Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "17",
+          "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "generation": 1,
+          "event": "proposed",
+          "actor": "zhangsan",
+          "state": "proposed",
+          "detail": {},
+          "at": "2026-12-01T07:56:39.932Z"
+        },
+        {
+          "id": "18",
+          "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+          "generation": 1,
+          "event": "confirmed",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.043Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 基线冲突与免评审": {
+      "issues": [
+        {
+          "id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "旧基线上返回的交付",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+          "trigger_id": "trg_project_c823bb1337c1b9fd651077ffcf498491",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:40.329Z",
+          "updated_at": "2026-12-01T07:56:44.385Z"
+        },
+        {
+          "id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "免评审写回当前基线",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": false,
+          "repo": null,
+          "state": "completed",
+          "generation": 1,
+          "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+          "trigger_id": "trg_project_b859b066f54468ff8272a72d557853ec",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:41.788Z",
+          "updated_at": "2026-12-01T07:56:42.959Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "proposal_id": "672d2ff6-62c6-458f-b7ec-a79ed1a3981d",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "changes_requested",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:41.518Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "817752ac-f1ab-44aa-943e-516211daa13b",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_822f5323e058a16c44c2555ba22fc700",
+            "revision": 1,
+            "proposal_id": "1d618be6-db97-453a-b0db-019426b3e376",
+            "assignment_id": "asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236\",\"2026-12-01T07:56:42.484Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "3a831741-d301-4e85-9b87-1d52c5e2d52e",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "round": 2,
+          "kind": "file",
+          "reference": {
+            "run": 2,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 1,
+            "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+            "revision": 2,
+            "proposal_id": "3798d891-f2fb-4185-84ad-ca2403483412",
+            "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87"
+          },
+          "state": "merged",
+          "ci": null,
+          "report_key": "[\"asg_2c444600-b13a-4fc6-9ef6-697778e6ac87\",\"2026-12-01T07:56:43.506Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:44.190Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "19",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:40.329Z"
+        },
+        {
+          "id": "20",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c"
+          },
+          "at": "2026-12-01T07:56:41.000Z"
+        },
+        {
+          "id": "21",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:41.300Z"
+        },
+        {
+          "id": "22",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:41.738Z"
+        },
+        {
+          "id": "23",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:41.788Z"
+        },
+        {
+          "id": "24",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "25",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:42.359Z"
+        },
+        {
+          "id": "26",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "27",
+          "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+          "generation": 1,
+          "event": "merged",
+          "actor": "project",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+          },
+          "at": "2026-12-01T07:56:42.959Z"
+        },
+        {
+          "id": "28",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "尝试批准已过时版本",
+            "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "29",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "revision_conflict",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "text": "项目工作区基线已变，请基于最新版本 1 重新交付。"
+          },
+          "at": "2026-12-01T07:56:43.247Z"
+        },
+        {
+          "id": "30",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 2,
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.190Z"
+        },
+        {
+          "id": "31",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "approved",
+          "actor": "zhangsan",
+          "state": "review",
+          "detail": {
+            "text": "批准新基线上的第 2 轮",
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.385Z"
+        },
+        {
+          "id": "32",
+          "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+          "generation": 1,
+          "event": "merged",
+          "actor": "zhangsan",
+          "state": "completed",
+          "detail": {
+            "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+          },
+          "at": "2026-12-01T07:56:44.385Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 拒绝交付": {
+      "issues": [
+        {
+          "id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "project_id": "c5501a8f-84a9-42fc-82f5-d771e873e0ff",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "人工拒绝交付",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "closed",
+          "generation": 1,
+          "ticket_id": "tkt_c426c450-9379-49c0-8feb-8edb562d8e75",
+          "trigger_id": "trg_project_f7f23a7c12552839c845e0bdc6301704",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:44.505Z",
+          "updated_at": "2026-12-01T07:56:46.363Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 0
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [
+        {
+          "id": "1e188ef6-80c9-4f0d-af7a-bac26f15fdd3",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "round": 1,
+          "kind": "file",
+          "reference": {
+            "run": 1,
+            "kind": "file",
+            "paths": [
+              "status.txt"
+            ],
+            "parent": 0,
+            "task_id": "task_project_f8de1b72a4ef302aa5815b3c050fac05",
+            "proposal_id": "3707b770-55d1-4324-8ff3-c5158052d062",
+            "assignment_id": "asg_75402729-6b8b-4cc9-bfc5-899c741123c1"
+          },
+          "state": "closed",
+          "ci": null,
+          "report_key": "[\"asg_75402729-6b8b-4cc9-bfc5-899c741123c1\",\"2026-12-01T07:56:45.652Z\",\"ready\"]",
+          "created_at": "2026-12-01T07:56:46.214Z"
+        }
+      ],
+      "events": [
+        {
+          "id": "33",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:44.505Z"
+        },
+        {
+          "id": "34",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_c426c450-9379-49c0-8feb-8edb562d8e75"
+          },
+          "at": "2026-12-01T07:56:44.828Z"
+        },
+        {
+          "id": "35",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:45.183Z"
+        },
+        {
+          "id": "36",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "event": "delivered",
+          "actor": "project",
+          "state": "review",
+          "detail": {
+            "round": 1,
+            "delivery_id": "1e188ef6-80c9-4f0d-af7a-bac26f15fdd3"
+          },
+          "at": "2026-12-01T07:56:46.214Z"
+        },
+        {
+          "id": "37",
+          "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+          "generation": 1,
+          "event": "closed",
+          "actor": "zhangsan",
+          "state": "closed",
+          "detail": {
+            "text": "文档超出范围",
+            "delivery_id": "1e188ef6-80c9-4f0d-af7a-bac26f15fdd3"
+          },
+          "at": "2026-12-01T07:56:46.363Z"
+        }
+      ],
+      "repos": []
+    },
+    "C9 指派代次": {
+      "issues": [
+        {
+          "id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "project_id": "086c5bb2-d922-4537-bf73-0c428e84f93a",
+          "creator": "zhangsan",
+          "assignee": "lisi",
+          "title": "重新指派隔离旧 Ticket",
+          "body": "更新项目工作区中的 status.txt",
+          "kind": "file",
+          "review": true,
+          "repo": null,
+          "state": "assigned",
+          "generation": 2,
+          "ticket_id": "tkt_b1227b96-8db3-4f26-b05e-e7a31066c171",
+          "trigger_id": "trg_project_eafa5f6aa96d3108ea3291d8881452dd",
+          "accepted_at": null,
+          "anomaly": null,
+          "decision_id": null,
+          "created_at": "2026-12-01T07:56:46.833Z",
+          "updated_at": "2026-12-01T07:56:48.347Z"
+        }
+      ],
+      "members": [
+        {
+          "user_id": "lisi",
+          "role": "member",
+          "display_name": "李四"
+        },
+        {
+          "user_id": "zhangsan",
+          "role": "owner",
+          "display_name": "张三"
+        }
+      ],
+      "load": [
+        {
+          "user_id": "lisi",
+          "count": 1
+        },
+        {
+          "user_id": "zhangsan",
+          "count": 0
+        }
+      ],
+      "deliveries": [],
+      "events": [
+        {
+          "id": "38",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 1,
+          "event": "created",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {},
+          "at": "2026-12-01T07:56:46.833Z"
+        },
+        {
+          "id": "39",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 1,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_b9be7497-91cc-479b-b686-64b3491b7c0b"
+          },
+          "at": "2026-12-01T07:56:47.284Z"
+        },
+        {
+          "id": "40",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 1,
+          "event": "progress",
+          "actor": "project",
+          "state": "running",
+          "detail": {
+            "summary": "开始修改 status.txt"
+          },
+          "at": "2026-12-01T07:56:47.634Z"
+        },
+        {
+          "id": "41",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 2,
+          "event": "unassigned",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {
+            "reason": "reassigned"
+          },
+          "at": "2026-12-01T07:56:47.804Z"
+        },
+        {
+          "id": "42",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 2,
+          "event": "reassigned",
+          "actor": "zhangsan",
+          "state": "pending",
+          "detail": {
+            "assignee": "lisi"
+          },
+          "at": "2026-12-01T07:56:47.804Z"
+        },
+        {
+          "id": "43",
+          "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+          "generation": 2,
+          "event": "accepted",
+          "actor": "project",
+          "state": "assigned",
+          "detail": {
+            "ticket_id": "tkt_b1227b96-8db3-4f26-b05e-e7a31066c171"
+          },
+          "at": "2026-12-01T07:56:48.347Z"
+        }
+      ],
+      "repos": []
+    }
+  },
+  "timeline": {
+    "C9 文件评审": [
+      {
+        "id": "1",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:30.643Z"
+      },
+      {
+        "id": "2",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1"
+        },
+        "at": "2026-12-01T07:56:31.091Z"
+      },
+      {
+        "id": "3",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "开始修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:31.442Z"
+      },
+      {
+        "id": "4",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "waiting",
+        "actor": "project",
+        "state": "waiting",
+        "detail": {
+          "summary": "等待项目负责人补充范围"
+        },
+        "at": "2026-12-01T07:56:31.793Z"
+      },
+      {
+        "id": "5",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "comment",
+        "actor": "zhangsan",
+        "state": "waiting",
+        "detail": {
+          "text": "请只修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:31.827Z"
+      },
+      {
+        "id": "6",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "已按评论缩小文件范围"
+        },
+        "at": "2026-12-01T07:56:32.144Z"
+      },
+      {
+        "id": "7",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "blocked",
+        "actor": "project",
+        "state": "blocked",
+        "detail": {
+          "summary": "暂缺文件内容"
+        },
+        "at": "2026-12-01T07:56:32.493Z"
+      },
+      {
+        "id": "8",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "文件内容已补齐"
+        },
+        "at": "2026-12-01T07:56:32.844Z"
+      },
+      {
+        "id": "9",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 1,
+          "delivery_id": "c05e61f4-c099-4652-9816-74b3d813adc6"
+        },
+        "at": "2026-12-01T07:56:36.470Z"
+      },
+      {
+        "id": "10",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "changes_requested",
+        "actor": "zhangsan",
+        "state": "running",
+        "detail": {
+          "text": "请将内容改为定稿"
+        },
+        "at": "2026-12-01T07:56:36.818Z"
+      },
+      {
+        "id": "11",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 2,
+          "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+        },
+        "at": "2026-12-01T07:56:37.706Z"
+      },
+      {
+        "id": "12",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "approved",
+        "actor": "zhangsan",
+        "state": "review",
+        "detail": {
+          "text": "批准写回",
+          "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+        },
+        "at": "2026-12-01T07:56:38.364Z"
+      },
+      {
+        "id": "13",
+        "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "generation": 1,
+        "event": "merged",
+        "actor": "zhangsan",
+        "state": "completed",
+        "detail": {
+          "delivery_id": "d13ed3ae-be0f-46ef-ab06-94211ed6a98a"
+        },
+        "at": "2026-12-01T07:56:38.364Z"
+      }
+    ],
+    "C9 拒接": [
+      {
+        "id": "14",
+        "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:39.014Z"
+      },
+      {
+        "id": "15",
+        "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+        "generation": 2,
+        "event": "unassigned",
+        "actor": "project",
+        "state": "pending",
+        "detail": {
+          "reason": "[\"not_supported\"]"
+        },
+        "at": "2026-12-01T07:56:39.532Z"
+      },
+      {
+        "id": "16",
+        "issue_id": "91675b86-7ce0-4913-9e52-ff3d9a37ec8f",
+        "generation": 2,
+        "event": "withdrawn",
+        "actor": "zhangsan",
+        "state": "closed",
+        "detail": {
+          "reason": "人工确认不再处理"
+        },
+        "at": "2026-12-01T07:56:39.677Z"
+      }
+    ],
+    "C9 总 Bot 提议": [
+      {
+        "id": "17",
+        "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+        "generation": 1,
+        "event": "proposed",
+        "actor": "zhangsan",
+        "state": "proposed",
+        "detail": {},
+        "at": "2026-12-01T07:56:39.932Z"
+      },
+      {
+        "id": "18",
+        "issue_id": "1b5fd8d6-449a-4539-a281-54caa4fd88eb",
+        "generation": 1,
+        "event": "confirmed",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:40.043Z"
+      }
+    ],
+    "C9 基线冲突与免评审": [
+      {
+        "id": "19",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:40.329Z"
+      },
+      {
+        "id": "20",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c"
+        },
+        "at": "2026-12-01T07:56:41.000Z"
+      },
+      {
+        "id": "21",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "开始修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:41.300Z"
+      },
+      {
+        "id": "22",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 1,
+          "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+        },
+        "at": "2026-12-01T07:56:41.738Z"
+      },
+      {
+        "id": "23",
+        "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:41.788Z"
+      },
+      {
+        "id": "24",
+        "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "generation": 1,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54"
+        },
+        "at": "2026-12-01T07:56:42.359Z"
+      },
+      {
+        "id": "25",
+        "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "开始修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:42.359Z"
+      },
+      {
+        "id": "26",
+        "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 1,
+          "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+        },
+        "at": "2026-12-01T07:56:42.959Z"
+      },
+      {
+        "id": "27",
+        "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "generation": 1,
+        "event": "merged",
+        "actor": "project",
+        "state": "completed",
+        "detail": {
+          "delivery_id": "817752ac-f1ab-44aa-943e-516211daa13b"
+        },
+        "at": "2026-12-01T07:56:42.959Z"
+      },
+      {
+        "id": "28",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "approved",
+        "actor": "zhangsan",
+        "state": "review",
+        "detail": {
+          "text": "尝试批准已过时版本",
+          "delivery_id": "a00f1f1b-cf94-437b-b99c-6de1f6224dd1"
+        },
+        "at": "2026-12-01T07:56:43.247Z"
+      },
+      {
+        "id": "29",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "revision_conflict",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "text": "项目工作区基线已变，请基于最新版本 1 重新交付。"
+        },
+        "at": "2026-12-01T07:56:43.247Z"
+      },
+      {
+        "id": "30",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 2,
+          "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+        },
+        "at": "2026-12-01T07:56:44.190Z"
+      },
+      {
+        "id": "31",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "approved",
+        "actor": "zhangsan",
+        "state": "review",
+        "detail": {
+          "text": "批准新基线上的第 2 轮",
+          "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+        },
+        "at": "2026-12-01T07:56:44.385Z"
+      },
+      {
+        "id": "32",
+        "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+        "generation": 1,
+        "event": "merged",
+        "actor": "zhangsan",
+        "state": "completed",
+        "detail": {
+          "delivery_id": "3a831741-d301-4e85-9b87-1d52c5e2d52e"
+        },
+        "at": "2026-12-01T07:56:44.385Z"
+      }
+    ],
+    "C9 拒绝交付": [
+      {
+        "id": "33",
+        "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:44.505Z"
+      },
+      {
+        "id": "34",
+        "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+        "generation": 1,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_c426c450-9379-49c0-8feb-8edb562d8e75"
+        },
+        "at": "2026-12-01T07:56:44.828Z"
+      },
+      {
+        "id": "35",
+        "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "开始修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:45.183Z"
+      },
+      {
+        "id": "36",
+        "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+        "generation": 1,
+        "event": "delivered",
+        "actor": "project",
+        "state": "review",
+        "detail": {
+          "round": 1,
+          "delivery_id": "1e188ef6-80c9-4f0d-af7a-bac26f15fdd3"
+        },
+        "at": "2026-12-01T07:56:46.214Z"
+      },
+      {
+        "id": "37",
+        "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+        "generation": 1,
+        "event": "closed",
+        "actor": "zhangsan",
+        "state": "closed",
+        "detail": {
+          "text": "文档超出范围",
+          "delivery_id": "1e188ef6-80c9-4f0d-af7a-bac26f15fdd3"
+        },
+        "at": "2026-12-01T07:56:46.363Z"
+      }
+    ],
+    "C9 指派代次": [
+      {
+        "id": "38",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 1,
+        "event": "created",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {},
+        "at": "2026-12-01T07:56:46.833Z"
+      },
+      {
+        "id": "39",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 1,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_b9be7497-91cc-479b-b686-64b3491b7c0b"
+        },
+        "at": "2026-12-01T07:56:47.284Z"
+      },
+      {
+        "id": "40",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 1,
+        "event": "progress",
+        "actor": "project",
+        "state": "running",
+        "detail": {
+          "summary": "开始修改 status.txt"
+        },
+        "at": "2026-12-01T07:56:47.634Z"
+      },
+      {
+        "id": "41",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 2,
+        "event": "unassigned",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {
+          "reason": "reassigned"
+        },
+        "at": "2026-12-01T07:56:47.804Z"
+      },
+      {
+        "id": "42",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 2,
+        "event": "reassigned",
+        "actor": "zhangsan",
+        "state": "pending",
+        "detail": {
+          "assignee": "lisi"
+        },
+        "at": "2026-12-01T07:56:47.804Z"
+      },
+      {
+        "id": "43",
+        "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "generation": 2,
+        "event": "accepted",
+        "actor": "project",
+        "state": "assigned",
+        "detail": {
+          "ticket_id": "tkt_b1227b96-8db3-4f26-b05e-e7a31066c171"
+        },
+        "at": "2026-12-01T07:56:48.347Z"
+      }
+    ]
+  },
+  "revisions": [
+    {
+      "org_user_id": "project:190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "revision": 1,
+      "parent": 0,
+      "created_at": "2026-12-01T07:56:42.959Z",
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 16,
+          "sha256": "f09f3fb155000cb2a8e620b8d0476dc71e4408637e31b9fac3405c6378277240"
+        }
+      ]
+    },
+    {
+      "org_user_id": "project:190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "revision": 2,
+      "parent": 1,
+      "created_at": "2026-12-01T07:56:44.385Z",
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 16,
+          "sha256": "775344122364fa8321eeafb5aa94b87f970585d02f6de6511b8e49c3a58f1d82"
+        }
+      ]
+    },
+    {
+      "org_user_id": "project:f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "workspace_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "revision": 1,
+      "parent": 0,
+      "created_at": "2026-12-01T07:56:38.364Z",
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 23,
+          "sha256": "1318b8382b0535d702232e6b7e36c087c207439703e2d679d8c4b63234db912f"
+        }
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "proposal_id": "99175223-0d05-4be7-99ce-079b7b139be0",
+      "project_id": "086c5bb2-d922-4537-bf73-0c428e84f93a",
+      "workspace_id": "086c5bb2-d922-4537-bf73-0c428e84f93a",
+      "issue_id": "3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+      "task_id": "task_project_6f07c3dd29d14d4ad34e61fa55024296",
+      "assignment_id": "asg_6dfe8651-b7be-479d-91a3-14b532676ea3",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_b9be7497-91cc-479b-b686-64b3491b7c0b",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "proposed",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 30,
+          "sha256": "d9299ef3b4a3490c397dccefd95459fc49aa3ea42d524af0d5f9eb5e2da27dd8"
+        }
+      ],
+      "created_at": "2026-12-01T07:56:47.788Z"
+    },
+    {
+      "proposal_id": "672d2ff6-62c6-458f-b7ec-a79ed1a3981d",
+      "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+      "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "discarded",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [],
+      "created_at": "2026-12-01T07:56:41.502Z"
+    },
+    {
+      "proposal_id": "3798d891-f2fb-4185-84ad-ca2403483412",
+      "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+      "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87",
+      "run": 2,
+      "round": 2,
+      "generation": 1,
+      "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+      "org_user_id": "lisi",
+      "parent": 1,
+      "state": "promoted",
+      "revision": 2,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 16,
+          "sha256": "775344122364fa8321eeafb5aa94b87f970585d02f6de6511b8e49c3a58f1d82"
+        }
+      ],
+      "created_at": "2026-12-01T07:56:43.491Z"
+    },
+    {
+      "proposal_id": "1d618be6-db97-453a-b0db-019426b3e376",
+      "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "issue_id": "e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+      "task_id": "task_project_822f5323e058a16c44c2555ba22fc700",
+      "assignment_id": "asg_0e568b8d-afbc-4098-9e6c-8ea8232c5236",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "promoted",
+      "revision": 1,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 16,
+          "sha256": "f09f3fb155000cb2a8e620b8d0476dc71e4408637e31b9fac3405c6378277240"
+        }
+      ],
+      "created_at": "2026-12-01T07:56:42.474Z"
+    },
+    {
+      "proposal_id": "3707b770-55d1-4324-8ff3-c5158052d062",
+      "project_id": "c5501a8f-84a9-42fc-82f5-d771e873e0ff",
+      "workspace_id": "c5501a8f-84a9-42fc-82f5-d771e873e0ff",
+      "issue_id": "b110f772-f1a5-4da0-945d-ef07913f0997",
+      "task_id": "task_project_f8de1b72a4ef302aa5815b3c050fac05",
+      "assignment_id": "asg_75402729-6b8b-4cc9-bfc5-899c741123c1",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_c426c450-9379-49c0-8feb-8edb562d8e75",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "discarded",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [],
+      "created_at": "2026-12-01T07:56:45.562Z"
+    },
+    {
+      "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+      "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "workspace_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+      "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+      "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "discarded",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "entries": [],
+      "created_at": "2026-12-01T07:56:33.271Z"
+    },
+    {
+      "proposal_id": "b480cd3a-083f-40b0-9028-f383403878c0",
+      "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "workspace_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+      "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+      "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+      "run": 1,
+      "round": 2,
+      "generation": 1,
+      "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "promoted",
+      "revision": 1,
+      "report_seq": 2,
+      "report_capture_id": "fe349102-9271-4286-bf5f-0a92907a619b",
+      "entries": [
+        {
+          "path": "status.txt",
+          "size": 23,
+          "sha256": "1318b8382b0535d702232e6b7e36c087c207439703e2d679d8c4b63234db912f"
+        }
+      ],
+      "created_at": "2026-12-01T07:56:37.055Z"
+    }
+  ],
+  "diffs": {
+    "firstDraft": {
+      "proposal_id": "3df885a8-4082-4151-a3d1-f4fa23a6ef8d",
+      "project_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "workspace_id": "f9da30e4-c4b5-4b8a-9a7a-c32c84360ab0",
+      "issue_id": "180e5775-c50b-4b64-92df-e5b93c8df0ff",
+      "task_id": "task_project_1858f4585a8acb4013471b374c4c0c96",
+      "assignment_id": "asg_3aee9f50-e080-4799-8e07-5757fd4a35a8",
+      "run": 1,
+      "round": 1,
+      "generation": 1,
+      "ticket_id": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+      "org_user_id": "lisi",
+      "parent": 0,
+      "state": "proposed",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "created_at": "2026-12-01T07:56:33.271Z",
+      "files": [
+        {
+          "path": "status.txt",
+          "change": "added",
+          "before": null,
+          "after": {
+            "path": "status.txt",
+            "size": 15,
+            "sha256": "4fd56f49be88910d3037b31d3914841ab712dcd5840652a7e1e5fd38aad3a7e8"
+          },
+          "lines": [
+            {
+              "op": "add",
+              "line": "C9 first draft\n"
+            }
+          ]
+        }
+      ]
+    },
+    "rebased": {
+      "proposal_id": "3798d891-f2fb-4185-84ad-ca2403483412",
+      "project_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "workspace_id": "190eaad7-3c7f-4bc5-b505-f0da8f9379a4",
+      "issue_id": "3a09c502-7959-4847-93f4-d65d774be6be",
+      "task_id": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "assignment_id": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87",
+      "run": 2,
+      "round": 2,
+      "generation": 1,
+      "ticket_id": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+      "org_user_id": "lisi",
+      "parent": 1,
+      "state": "proposed",
+      "revision": null,
+      "report_seq": null,
+      "report_capture_id": null,
+      "created_at": "2026-12-01T07:56:43.491Z",
+      "files": [
+        {
+          "path": "status.txt",
+          "change": "modified",
+          "before": {
+            "path": "status.txt",
+            "size": 16,
+            "sha256": "f09f3fb155000cb2a8e620b8d0476dc71e4408637e31b9fac3405c6378277240"
+          },
+          "after": {
+            "path": "status.txt",
+            "size": 16,
+            "sha256": "775344122364fa8321eeafb5aa94b87f970585d02f6de6511b8e49c3a58f1d82"
+          },
+          "lines": [
+            {
+              "op": "remove",
+              "line": "C9 current base\n"
+            },
+            {
+              "op": "add",
+              "line": "C9 rebased text\n"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "lifecycle": {
+    "approved": {
+      "at": "2026-12-01T07:56:38.765Z",
+      "thread": {
+        "id": "issue:180e5775-c50b-4b64-92df-e5b93c8df0ff",
+        "source": "org"
+      },
+      "eventId": "acadd9ec-433a-4706-8184-0c66bc1d29e6",
+      "outcome": "merged",
+      "generation": 1,
+      "expectedTicketId": "tkt_70dda25a-42ba-4859-bee3-b216c983baa1",
+      "expectedTriggerId": "trg_project_1de631349c15466a5675a81da50c35c0"
+    },
+    "noReview": {
+      "at": "2026-12-01T07:56:43.180Z",
+      "thread": {
+        "id": "issue:e7100ee6-fadc-4cba-b0c9-4aa207b8c3e5",
+        "source": "org"
+      },
+      "eventId": "93d4cc56-de8b-4adb-8ed4-bcdad56d49f5",
+      "outcome": "merged",
+      "generation": 1,
+      "expectedTicketId": "tkt_eff56048-433f-4373-a73e-ccf026aecc54",
+      "expectedTriggerId": "trg_project_b859b066f54468ff8272a72d557853ec"
+    },
+    "rejected": {
+      "at": "2026-12-01T07:56:46.708Z",
+      "thread": {
+        "id": "issue:b110f772-f1a5-4da0-945d-ef07913f0997",
+        "source": "org"
+      },
+      "eventId": "2c098410-8919-4c42-88b9-2a2fb8853932",
+      "outcome": "closed",
+      "generation": 1,
+      "expectedTicketId": "tkt_c426c450-9379-49c0-8feb-8edb562d8e75",
+      "expectedTriggerId": "trg_project_f7f23a7c12552839c845e0bdc6301704"
+    },
+    "reassigned": {
+      "at": "2026-12-01T07:56:47.860Z",
+      "reason": "reassigned",
+      "thread": {
+        "id": "issue:3cd503a7-17bb-4a5c-b67b-9df90f1a6f05",
+        "source": "org"
+      },
+      "eventId": "95a009e7-aecc-4538-bca7-2d9cb9c7d1fb",
+      "generation": 1,
+      "expectedTicketId": "tkt_b9be7497-91cc-479b-b686-64b3491b7c0b",
+      "expectedTriggerId": "trg_project_70cf28bb0b29845c6f0b7a2b8a4ecc99"
+    }
+  },
+  "decisions": [
+    {
+      "decision_id": "dcs_c9_would_accept",
+      "trigger_id": "trg_wgroup_2634252df1ee6673872db4d0b4ff6075",
+      "would_accept": true,
+      "reason": "建议由项目负责人确认"
+    }
+  ],
+  "observed": {
+    "commentInput": {
+      "task": "task_project_1858f4585a8acb4013471b374c4c0c96",
+      "run": 1,
+      "input_id": "trg_project_d044c0e30ab8dd5c494fe7997c82234b",
+      "text": "请只修改 status.txt"
+    },
+    "membershipStatuses": [
+      401,
+      404,
+      404,
+      404,
+      404,
+      404,
+      404
+    ],
+    "reviewInput": {
+      "task": "task_project_1858f4585a8acb4013471b374c4c0c96",
+      "run": 1,
+      "input_id": "trg_project_5215f2a04f31ec3a5953327c8fec9300",
+      "text": "请将内容改为定稿"
+    },
+    "文件评审与同 Ticket 返工：请评审": {
+      "user": "zhangsan",
+      "text": "文件评审与同 Ticket 返工：请评审",
+      "deviceEvent": "outbox.message",
+      "boardEvent": "project.changed"
+    },
+    "文件评审与同 Ticket 返工：需要修改": {
+      "user": "lisi",
+      "text": "文件评审与同 Ticket 返工：需要修改",
+      "deviceEvent": "outbox.message",
+      "boardEvent": "project.changed"
+    },
+    "文件评审与同 Ticket 返工：已完成": {
+      "user": "zhangsan",
+      "text": "文件评审与同 Ticket 返工：已完成",
+      "deviceEvent": "outbox.message",
+      "boardEvent": "project.changed"
+    },
+    "rebase": {
+      "task": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "ticket": "tkt_d787988f-5f90-42f3-b1b8-d8d87a52cd7c",
+      "assignment": "asg_2c444600-b13a-4fc6-9ef6-697778e6ac87",
+      "session": "sess_task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "run": 2,
+      "parent": 1
+    },
+    "rebaseInput": {
+      "task": "task_project_c383d20bbaa44b3cabaa05e365053be6",
+      "run": 2,
+      "input_id": "trg_project_84294d59fe9f26749b8739dced544ca4",
+      "text": "项目工作区基线已变，请基于最新版本 1 重新交付。"
+    }
+  }
+}

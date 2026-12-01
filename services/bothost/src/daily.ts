@@ -37,6 +37,8 @@ import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import { latestDue, nextAfter, validate, type Sched } from './rrule.ts'
 
+type ProjectApi = ReturnType<typeof import('./project.ts').registerProject>
+
 export const PROTOCOL = 'daily-tools-host/1'
 const HOST = { name: 'cloister-bothost', version: '0.1.0' }
 const E = { parse: -32700, invalid: -32600, method: -32601, params: -32602, attached: -32010, protocol: -32011, unauthorized: -32012, notReady: -32013, retry: -32020, unsupported: -32021 }
@@ -165,6 +167,7 @@ export interface DailyDeps {
   cfg: Config
   db: Db
   bot: BotApi
+  project?: ProjectApi
   orch: (method: string, path: string, body?: unknown) => Promise<any>
   /** Sync, acting for a member with the service token: the bot-workspace change stream. */
   syncAs: (user: string, method: string, path: string, b?: unknown) => Promise<any>
@@ -275,13 +278,16 @@ export class DailyHost {
     return (await this.d.db.query(`SELECT EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
       OR EXISTS (SELECT 1 FROM bot_local_task_updates WHERE org_user_id = $1 AND NOT acked)
       OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)
+      OR EXISTS (SELECT 1 FROM bot_project_task_updates_pending WHERE org_user_id = $1)
       OR EXISTS (SELECT 1 FROM bot_daily_runners WHERE org_user_id = $1 AND catch_up) AS p`, [user])).rows[0].p as boolean
   }
   /** Users with pending work on the cloud instance that no engine here is taking. */
   private async rescan() {
     await this.expireLocalTasks()
+    await this.d.project?.cancelPending()
     const r = await this.d.db.query(`SELECT DISTINCT p.org_user_id FROM (
         SELECT org_user_id FROM bot_triggers WHERE NOT done UNION SELECT org_user_id FROM bot_local_task_updates WHERE NOT acked
+        UNION SELECT org_user_id FROM bot_project_task_updates_pending
         UNION SELECT org_user_id FROM bot_actions WHERE report AND NOT acked UNION SELECT org_user_id FROM bot_daily_runners WHERE catch_up) p
       JOIN bot_instances i ON i.org_user_id = p.org_user_id AND i.state = 'active' AND i.kind = 'cloud'`)
     for (const row of r.rows) this.wake(row.org_user_id)
@@ -323,6 +329,22 @@ export class DailyHost {
         await db.query('UPDATE bot_local_task_updates SET acked = true WHERE seq = $1', [u.seq])
       }
     }
+    const project = this.d.project
+    if (project) for (;;) {
+      if (!this.live(user) || !(await this.cloudActive(user))) return
+      const updates = await project.updates(user)
+      if (!updates.length) break
+      for (const { seq, ...update } of updates) {
+        const conn = this.live(user); if (!conn || !(await this.cloudActive(user))) return
+        const result = await conn.request('task.update', update)
+        if (result?.ok !== true) throw new Error('task.update was not acknowledged by the project engine')
+        await tx(db, async q => {
+          await this.d.bot.lockUser(q, user)
+          const active = (await q.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [user])).rows[0]
+          if (active?.kind === 'cloud' && this.live(user) === conn) await project.ackUpdate(q, user, seq)
+        })
+      }
+    }
     // Clicks the engine asked to hear of. Its answer is what settles a proposal, so a click stays until answered: an
     // engine that left first leaves it for the next one, which is told the same thing (it answers by message).
     const clicks = (await db.query('SELECT message_id, action_id, kind, settled_at FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked ORDER BY settled_at', [user])).rows
@@ -337,10 +359,19 @@ export class DailyHost {
     }
     for (;;) {
       if (!this.live(user) || !(await this.cloudActive(user))) return
-      const pending = (await db.query('SELECT trigger_id, trigger FROM bot_triggers WHERE org_user_id = $1 AND NOT done ORDER BY seq LIMIT 50', [user])).rows
+      const pending = (await db.query('SELECT trigger_id, trigger, project_control FROM bot_triggers WHERE org_user_id = $1 AND NOT done ORDER BY seq LIMIT 50', [user])).rows
       if (!pending.length) return
       for (const p of pending) {
-        const conn = this.live(user); if (!conn) return
+        const conn = this.live(user); if (!conn || !(await this.cloudActive(user))) return
+        if (p.project_control) {
+          const control = p.project_control
+          const settled = await conn.request(control.method, control.params)
+          if (!Array.isArray(settled?.ended)) throw new Error(control.method + ' did not acknowledge the lifecycle command')
+          await this.d.project?.cancelPending(user)
+          await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2 AND turn_id IS NULL', [user, p.trigger_id])
+          if (control.method === 'thread.closed') this.again.add(user)
+          continue
+        }
         // The answer means the engine stored it (accepted or refused by its Source rules); either way it is done here.
         const res = await conn.request('source.deliver', { trigger: toEngine(p.trigger) })
         // Unless a switch meanwhile handed it to a device turn: then that turn (or its requeue) owns it.
@@ -572,7 +603,7 @@ export class DailyHost {
     // The org bot: group content is untrusted (no trusted sources) but is what it is there to look at (observed), it has
     // no schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
     if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], observedSources: OBSERVED_SOURCES, acceptMode, now: new Date().toISOString() }
-    return { host: HOST, mode: 'org', capabilities: local ? ['schedule', 'task.local'] : ['schedule'], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
+    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
       replica: { origin: cloudId(c.user) } }
   }
 
@@ -616,9 +647,27 @@ export class DailyHost {
         if (!Array.isArray(page?.events) || !Number.isInteger(page?.length)) throw new RpcError(E.retry, 'sync gave no conversation log page')
         return { events: page.events, length: page.length }
       }
-      case 'task.launch': return this.launch(c, p)
-      case 'task.input': return this.taskInput(c.user, p)
-      case 'task.stop': return this.taskStop(c.user, p)
+      case 'task.launch': {
+        if (!this.d.project || (p.origin !== 'project' && !p.triggerId)) return this.launch(c, p)
+        const validated = this.contracts.validate('api#/$defs/project_task_launch', p)
+        if (!validated.ok) throw new RpcError(E.params, validated.errors.join(' | '))
+        try { return await this.d.project.launch(c.user, p) } catch (e) {
+          if ([400, 403, 404].includes((e as any)?.status)) throw new RpcError(E.params, (e as Error).message)
+          throw e
+        }
+      }
+      case 'task.input': {
+        if (this.d.project && await this.d.project.findTask(c.user, p.taskId)) {
+          const validated = this.contracts.validate('api#/$defs/project_task_input', p)
+          if (!validated.ok) throw new RpcError(E.params, validated.errors.join(' | '))
+          return this.d.project.input(c.user, p)
+        }
+        return this.taskInput(c.user, p)
+      }
+      case 'task.stop': {
+        if (this.d.project && await this.d.project.findTask(c.user, p.taskId)) return this.d.project.stop(c.user, p)
+        return this.taskStop(c.user, p)
+      }
       default: throw new RpcError(E.method, `method ${method} not found`)
     }
   }

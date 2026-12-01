@@ -85,25 +85,33 @@ func Materialize(ctx context.Context, c *syncclient.Client, user, ws string, n i
 	if err != nil {
 		return nil, err
 	}
+	return rev, MaterializeEntries(ctx, c, user, rev.Entries, dir)
+}
+
+// MaterializeEntries restores a full manifest into an empty directory.
+func MaterializeEntries(ctx context.Context, c *syncclient.Client, user string, entries []syncclient.Entry, dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
 	sd, done, err := stage(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer done()
-	for _, e := range rev.Entries {
+	for _, e := range entries {
 		dest, err := safeJoin(dir, e.Path)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		mode := os.FileMode(0o644)
-		if e.Mode != 0 {
-			mode = os.FileMode(e.Mode) & 0o777
+		if e.Mode != nil {
+			mode = os.FileMode(*e.Mode) & 0o777
 		}
 		if err := fetch(ctx, c, user, e.Sha256, dest, sd, mode); err != nil {
-			return nil, fmt.Errorf("%s: %w", e.Path, err)
+			return fmt.Errorf("%s: %w", e.Path, err)
 		}
 	}
-	return rev, nil
+	return nil
 }
 
 type localFile struct {
@@ -189,6 +197,15 @@ func upload(ctx context.Context, c *syncclient.Client, user string, files []loca
 
 // Commit writes dir back as the revision after parent, holding leaseToken. Unchanged content is not re-sent.
 func Commit(ctx context.Context, c *syncclient.Client, user, ws, leaseToken string, parent int, dir string) (*syncclient.Revision, error) {
+	entries, err := Archive(ctx, c, user, dir)
+	if err != nil {
+		return nil, err
+	}
+	return c.Commit(ctx, user, ws, leaseToken, parent, entries)
+}
+
+// Archive collects the manifest and its blobs without advancing a workspace.
+func Archive(ctx context.Context, c *syncclient.Client, user, dir string) ([]syncclient.Entry, error) {
 	files, err := scan(dir)
 	if err != nil {
 		return nil, err
@@ -198,9 +215,9 @@ func Commit(ctx context.Context, c *syncclient.Client, user, ws, leaseToken stri
 	}
 	entries := make([]syncclient.Entry, 0, len(files))
 	for _, f := range files {
-		entries = append(entries, syncclient.Entry{Path: f.rel, Sha256: f.sha, Size: f.size, Mode: f.mode})
+		entries = append(entries, syncclient.Entry{Path: f.rel, Sha256: f.sha, Size: f.size, Mode: &f.mode})
 	}
-	return c.Commit(ctx, user, ws, leaseToken, parent, entries)
+	return entries, nil
 }
 
 // SaveSessions uploads <home>/sessions/*.jsonl as blobs (for resume) and appends their new bytes to the
@@ -223,6 +240,9 @@ func SaveSessions(ctx context.Context, c *syncclient.Client, user, ws, leaseToke
 	refs := make([]spec.FileRef, 0, len(jsonl))
 	for _, f := range jsonl {
 		refs = append(refs, spec.FileRef{Path: "sessions/" + f.rel, Sha256: f.sha, Size: f.size})
+		if ws == "" {
+			continue // project sessions belong to the worker and have no shared workspace stream
+		}
 		if err := appendStream(ctx, c, user, ws, leaseToken, "sessions/"+f.rel, f.abs, f.size); err != nil {
 			return nil, err
 		}

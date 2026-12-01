@@ -134,7 +134,7 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
 
 const sandbox = process.env.CLOISTER_E2E_SANDBOX === '1'
 env = await startCloud('serve', {
-  bothost: true, sandbox, fakeOrch: true, fastPresence: true,
+  bothost: true, project: true, sandbox, fakeOrch: true, fastPresence: true,
   members: [{ userid: USER, name: '张三', department: [2] }],
   gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
   // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
@@ -147,7 +147,7 @@ try {
   // The fake WeCom signs in this member for every authorize round trip the driver makes.
   env.wecom.setLogin(USER)
   const vars: Record<string, string> = {
-    CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
+    CLOISTER_E2E_PROJECT: env.project!, CLOISTER_E2E_ACCESS: env.access, CLOISTER_E2E_BOT: env.bothost!, CLOISTER_E2E_SYNC: env.sync, CLOISTER_E2E_ADMIN: env.adminToken,
     CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
     CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url,
     ...bot ? { CLOISTER_E2E_MODEL: bot.model.url } : {},

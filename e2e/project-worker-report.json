@@ -1,0 +1,506 @@
+{
+  "result": "passed",
+  "dsh": "0.2.1-rc.5",
+  "snapshotFiles": [
+    "project-sess_file-inbox.jsonl",
+    "project-sess_file.jsonl"
+  ],
+  "requests": [
+    {
+      "turn": "INITIAL_WORK",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "write",
+      "toolResults": [],
+      "prior": [
+        "INITIAL_WORK"
+      ]
+    },
+    {
+      "turn": "INITIAL_WORK",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK"
+      ]
+    },
+    {
+      "turn": "INITIAL_WORK",
+      "call": 2,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false,
+        true
+      ],
+      "prior": [
+        "INITIAL_WORK"
+      ]
+    },
+    {
+      "turn": "INITIAL_WORK",
+      "call": 3,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "toolResults": [
+        false,
+        true,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK"
+      ]
+    },
+    {
+      "turn": "REVIEW_ONE",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "read",
+      "toolResults": [
+        false,
+        true,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE"
+      ]
+    },
+    {
+      "turn": "REVIEW_ONE",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "write",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE"
+      ]
+    },
+    {
+      "turn": "REVIEW_ONE",
+      "call": 2,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE"
+      ]
+    },
+    {
+      "turn": "REVIEW_ONE",
+      "call": 3,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE"
+      ]
+    },
+    {
+      "turn": "REVIEW_AFTER_SNAPSHOT",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "read",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT"
+      ]
+    },
+    {
+      "turn": "REVIEW_AFTER_SNAPSHOT",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "write",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT"
+      ]
+    },
+    {
+      "turn": "REVIEW_AFTER_SNAPSHOT",
+      "call": 2,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT"
+      ]
+    },
+    {
+      "turn": "REVIEW_AFTER_SNAPSHOT",
+      "call": 3,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT"
+      ]
+    },
+    {
+      "turn": "PLAIN_ONLY",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT",
+        "PLAIN_ONLY"
+      ]
+    },
+    {
+      "turn": "APPROVAL_PROBE",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "write",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT",
+        "APPROVAL_PROBE",
+        "PLAIN_ONLY"
+      ]
+    },
+    {
+      "turn": "APPROVAL_PROBE",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "approvalResult": [
+        {
+          "type": "text",
+          "text": "Error: sandbox escalation to \"danger-full-access\" requires approval, but no approval channel is available"
+        }
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT",
+        "APPROVAL_PROBE",
+        "PLAIN_ONLY"
+      ]
+    },
+    {
+      "turn": "APPROVAL_PROBE",
+      "call": 2,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_file",
+      "toolResults": [
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false
+      ],
+      "prior": [
+        "INITIAL_WORK",
+        "REVIEW_ONE",
+        "REVIEW_AFTER_SNAPSHOT",
+        "APPROVAL_PROBE",
+        "PLAIN_ONLY"
+      ]
+    },
+    {
+      "turn": "CODE_WORK",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_code",
+      "tool": "bash",
+      "toolResults": [],
+      "prior": [
+        "CODE_WORK"
+      ]
+    },
+    {
+      "turn": "CODE_WORK",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_code",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false
+      ],
+      "prior": [
+        "CODE_WORK"
+      ]
+    },
+    {
+      "turn": "CODE_WORK",
+      "call": 2,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_code",
+      "tool": "orchestrator_report",
+      "toolResults": [
+        false,
+        true
+      ],
+      "prior": [
+        "CODE_WORK"
+      ]
+    },
+    {
+      "turn": "CODE_WORK",
+      "call": 3,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_code",
+      "toolResults": [
+        false,
+        true,
+        false
+      ],
+      "prior": [
+        "CODE_WORK"
+      ]
+    },
+    {
+      "turn": "ANSWER_WORK",
+      "call": 0,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_answer",
+      "tool": "orchestrator_report",
+      "toolResults": [],
+      "prior": [
+        "ANSWER_WORK"
+      ]
+    },
+    {
+      "turn": "ANSWER_WORK",
+      "call": 1,
+      "path": "/gatehouse/v1/messages",
+      "session": "sess_answer",
+      "toolResults": [
+        false
+      ],
+      "prior": [
+        "ANSWER_WORK"
+      ]
+    }
+  ],
+  "captures": [
+    {
+      "report_seq": 1,
+      "report_capture_id": "capture_1",
+      "report": "First delivery",
+      "bytes": "round one"
+    },
+    {
+      "report_seq": 2,
+      "report_capture_id": "capture_2",
+      "report": "Revised before snapshot",
+      "bytes": "round two"
+    },
+    {
+      "report_seq": 3,
+      "report_capture_id": "capture_3",
+      "report": "Revised after snapshot",
+      "bytes": "round three"
+    }
+  ],
+  "prCalls": 1,
+  "reports": [
+    {
+      "type": "report",
+      "capture_ack": true,
+      "report": {
+        "state": "ready",
+        "summary": "First delivery",
+        "deliverable": {
+          "kind": "file",
+          "paths": [
+            "deliverable.txt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "report",
+      "capture_ack": true,
+      "report": {
+        "state": "ready",
+        "summary": "Revised before snapshot",
+        "deliverable": {
+          "kind": "file",
+          "paths": [
+            "deliverable.txt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "report",
+      "capture_ack": true,
+      "report": {
+        "state": "ready",
+        "summary": "Revised after snapshot",
+        "deliverable": {
+          "kind": "file",
+          "paths": [
+            "deliverable.txt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "report",
+      "report": {
+        "state": "blocked",
+        "summary": "Approval unavailable"
+      }
+    },
+    {
+      "type": "report",
+      "report": {
+        "state": "ready",
+        "summary": "Code delivery",
+        "deliverable": {
+          "kind": "code",
+          "repo": "team/repo",
+          "branch": "issue-iss_code",
+          "pr": 17
+        }
+      }
+    },
+    {
+      "type": "report",
+      "report": {
+        "state": "ready",
+        "summary": "Answer delivery",
+        "deliverable": {
+          "kind": "answer",
+          "text": "The requested analysis",
+          "sources": [
+            "deliverable.txt"
+          ]
+        }
+      }
+    }
+  ],
+  "checks": {
+    "workspaceChanged": true,
+    "restoredNativeTranscript": true,
+    "duplicateIgnored": true,
+    "approvalDenied": true,
+    "unstructuredReplyIgnored": true,
+    "gatewayUnixSocket": true,
+    "gatewayTokenRotated": true,
+    "captureAckFencesNextInput": true
+  }
+}
