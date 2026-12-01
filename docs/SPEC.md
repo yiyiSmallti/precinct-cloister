@@ -147,10 +147,10 @@ Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliv
 **代码类：Gitea。**
 
 - 凭据：组织在 Gitea 里建一个 bot 账号，登记一个 OAuth2 应用，管理员在控制台授权一次。刷新令牌加密存在 `services/project`，访问令牌一小时过期（Gitea 默认 `ACCESS_TOKEN_EXPIRATION_TIME`），用时现换。Gitea 的令牌不进沙盒，也不下发到设备。
-- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `issue-<id>` 前缀的分支，再用 bot 账号的访问令牌转发给 Gitea。首期代码类 Issue 只派云端执行；设备上的本机任务以后走同一个代理，用 org_token 换的短期令牌。
+- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `cloister-cli branch` 返回的本代分支，由代理用 bot 账号的访问令牌转发给 Gitea。首代使用 `issue-<id>`，重新分派时为新代分配独立分支。已登记的 PR 沿用其分支。首期代码类 Issue 只派云端执行；设备上的本机任务以后走同一个代理，用 org_token 换的短期令牌。
 - 开 PR：Worker 用包装器 `cloister-cli pr open`（范围 `repo.pr:<project>/<repo>`），由 `services/project` 调 Gitea 的建 PR 接口，同时带上评审人（默认 Issue 创建人，项目可配固定评审人），正文写 Issue 链接。
 - 保护：`main` 设为保护分支，要求 PR 和至少一个批准，并开启必需的状态检查、配上 CI 的检查名（Gitea 里要单独开，只要求批准不会挡住 CI 未过或还在跑的合并）；bot 账号不在直推名单里。所以代码类不能免评审，开 Issue 时这一项固定为要评审；自动合并也就只会在 CI 通过后发生。项目绑定仓库时 `services/project` 检查这几项，包括状态检查至少配了一个检查名，不满足就拒绝绑定并说明缺哪项。
-- webhook：`POST /v1/project/gitea/webhook`，用 Gitea 的签名头校验；按 `X-Gitea-Event-Type` 分发，PR 靠分支名 `issue-<id>` 对回 Issue：
+- webhook：`POST /v1/project/gitea/webhook`，用 Gitea 的签名头校验；按 `X-Gitea-Event-Type` 分发，按项目仓库、派单代次及已登记的分支和 PR 关联 Issue：
 
 | 事件 | 动作 |
 |---|---|

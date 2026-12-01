@@ -34,7 +34,7 @@ Orchestrator 将工作区挂载为 `/workspace`，并提供 `CLOISTER_TASK_FILE`
 ## 输入、交付与恢复
 
 - 首轮使用任务文件的 `prompt`。后续从 stdin 接收 JSONL，每条包含 `type: "message"`、`input_id` 和 `text`。Worker 顺序处理，已接收的 ID 在重复传输时只执行一次。
-- Worker 通过 dsh 注册的 `orchestrator_report` 工具发出 `{"type":"report","report":{"state":"ready","summary":"…","deliverable":{…}}}`。支持 `file`、`code`、`answer`，交付类型以任务为准。代码报告必须带任务绑定的仓库、该 Issue 分支和正整数 PR 编号。普通助手回复不会产生交付。完成一轮后保持 Session 等待复审。
+- Worker 通过 dsh 注册的 `orchestrator_report` 工具发出 `{"type":"report","report":{"state":"ready","summary":"…","deliverable":{…}}}`。支持 `file`、`code`、`answer`，交付类型以任务为准。代码任务先运行 `cloister-cli branch` 取得本次派单的分支，在该分支提交并推送。重新派单后分支可能变化。代码报告采用 `cloister-cli pr open` 返回的仓库、分支和 PR 编号。普通助手回复不会产生交付。完成一轮后保持 Session 等待复审。
 - 文件类 `ready` 在最外层另带 `capture_ack: true`。Orchestrator 保存本轮文件快照后通过 stdin 回 `{"type":"report_captured","report_seq":1,"report_capture_id":"capture_…"}`。适配器收到回执后才完成 dsh 工具调用和继续后续输入。已确认的序号随输入台账恢复。
 - dsh 使用 `workspace-write` 和原生审批策略。当前项目任务 stdin 只有消息通道，缺少交互审批答复时 dsh 按自身规则拒绝需要批准的动作。复审消息不会授予工具权限。
 - 适配器在已完成的回合后刷盘，再把原生 dsh Session 和附件收进 `$HOME/sessions/project-<session_id>.jsonl`。同目录的 `-inbox.jsonl` 记录已处理和待处理的输入。这样 Orchestrator 现有的 flat JSONL 快照能够采集两者。收到 SIGTERM 后入口用 EOF 通知 dsh 适配器停止，适配器取消当前回合、刷盘并保留未完成的输入。恢复时解包原生记录并按同一 Session ID 恢复，不会把已完成的初始任务再次发送给模型。工作区文件由 Orchestrator 独立快照和恢复。

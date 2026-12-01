@@ -25,6 +25,7 @@ cp services/orchestrator/go.mod "$temp_dir/go.mod"
 arch=$(docker exec "$driver" node -p "process.arch === 'x64' ? 'amd64' : process.arch")
 (cd "$temp_dir" && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -o gateway ./cmd/c10)
 docker cp "$temp_dir/gateway" "$driver:/tmp/c10-gateway"
+docker cp services/project/worker/report-tool.mjs "$worker:/report-tool.mjs"
 docker cp e2e/c10/worker.mjs "$worker:/c10-worker.mjs"
 docker cp e2e/c10/runner.mjs "$runner:/runner.mjs"
 docker exec "$worker" touch /go

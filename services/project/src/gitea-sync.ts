@@ -17,6 +17,19 @@ export function ours(pr: any, row: any, client: GiteaClient) {
     pr.body?.includes(marker(row))
   )
 }
+// The caller holds the Issue lock, so reassignment cannot race remote closure.
+export async function retirePrevious(
+  q: pg.PoolClient,
+  client: GiteaClient,
+  callback: GiteaCallback,
+  issue: { id: string; generation: number }
+) {
+  const previous = await q.query(
+    'SELECT generation FROM gitea_pulls WHERE issue_id=$1 AND generation<$2 AND terminal IS NULL ORDER BY generation',
+    [issue.id, issue.generation]
+  )
+  for (const old of previous.rows) await snapshot(q, client, callback, issue.id, old.generation)
+}
 export async function snapshot(
   q: pg.PoolClient,
   client: GiteaClient,
@@ -24,26 +37,50 @@ export async function snapshot(
   issue: string,
   generation: number
 ) {
+  // Use the same Issue -> PR lock order as worker pushes and PR creation.
+  await q.query('SELECT id FROM issues WHERE id=$1 FOR UPDATE', [issue])
   const row = (
     await q.query(
-      `SELECT p.*,r.upstream_id,i.assignee,i.creator,i.title,i.state AS issue_state,j.auto_merge
+      `SELECT p.*,r.upstream_id,i.assignee,i.creator,i.title,i.generation AS current_generation,i.ticket_id AS current_ticket,i.state AS issue_state,j.auto_merge
     FROM gitea_pulls p JOIN project_repos r USING(project_id,repo) JOIN issues i ON i.id=p.issue_id
-    JOIN projects j ON j.id=p.project_id WHERE p.issue_id=$1 AND p.generation=$2 AND p.generation=i.generation
-    AND i.ticket_id=p.ticket_id AND i.repo=p.repo AND i.state NOT IN ('completed','closed') AND p.terminal IS NULL FOR UPDATE OF i,p`,
+    JOIN projects j ON j.id=p.project_id WHERE p.issue_id=$1 AND p.generation=$2 AND p.terminal IS NULL FOR UPDATE OF p`,
       [issue, generation]
     )
   ).rows[0]
   if (!row) return
+  const superseded = row.generation !== row.current_generation || row.ticket_id !== row.current_ticket
+  if (!superseded && ['completed', 'closed'].includes(row.issue_state)) return
   const base = '/repos/' + row.repo,
     pullPath = base + '/pulls/'
   let pr
   if (row.pr) pr = await client.request(pullPath + row.pr)
   else pr = (await client.pages(base + '/pulls?state=all&sort=recentupdate')).find((x) => ours(x, row, client))
-  if (!pr || !ours(pr, row, client)) return
+  if (pr && !ours(pr, row, client)) throw new Problem(409, 'Gitea PR assignment identity changed')
+  if (superseded) {
+    if (pr?.state === 'open') await client.request(pullPath + pr.number, json('PATCH', { state: 'closed' }))
+    // A legacy in-flight generation may have inherited the same branch on upgrade.
+    // Keep the ref in that case. The old PR identity is still retired permanently.
+    await q.query(
+      `UPDATE gitea_pulls p SET terminal='superseded',pr=$3,sha=$4,
+      cleanup_pending=($4::text IS NOT NULL AND NOT EXISTS (
+        SELECT FROM gitea_pulls newer WHERE newer.issue_id=p.issue_id AND newer.generation>p.generation
+        AND newer.branch=p.branch AND newer.project_id=p.project_id AND newer.repo=p.repo))
+      WHERE issue_id=$1 AND generation=$2`,
+      [issue, generation, pr?.number ?? null, pr?.head?.sha ?? null]
+    )
+    return
+  }
+  if (!pr) return
   const sha = pr.head.sha
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Problem(502, 'invalid upstream PR head')
+  const moved = row.sha !== sha
+  const epoch = row.head_epoch + (moved ? 1 : 0)
   const emit = async (type: GiteaEvent['type'], key: string, extra: Partial<GiteaEvent> = {}) => {
-    const id = 'gitea:' + digest(JSON.stringify([issue, generation, pr.number, type, key]))
+    // Comments are PR-wide. CI, reviews and transitions belong to this visit
+    // to a head; the same upstream IDs may be valid again after a force push.
+    const identity = [issue, generation, pr.number, type, key]
+    if (type !== 'comment' && epoch > 0) identity.push(epoch)
+    const id = 'gitea:' + digest(JSON.stringify(identity))
     if (!(await q.query('INSERT INTO gitea_effects(id) VALUES ($1) ON CONFLICT DO NOTHING', [id])).rowCount) return
     await callback(q, {
       id,
@@ -61,11 +98,11 @@ export async function snapshot(
       ...extra
     })
   }
-  if (!row.sha || row.sha !== sha) {
+  if (moved) {
     await emit(row.sha ? 'sync' : 'opened', sha)
     await q.query(
-      'UPDATE gitea_pulls SET pr=$3,sha=$4,ci=NULL,approval_key=NULL WHERE issue_id=$1 AND generation=$2',
-      [issue, generation, pr.number, sha]
+      'UPDATE gitea_pulls SET pr=$3,sha=$4,head_epoch=$5,ci=NULL,approval_key=NULL WHERE issue_id=$1 AND generation=$2',
+      [issue, generation, pr.number, sha, epoch]
     )
     row.ci = null
     row.approval_key = null
@@ -150,7 +187,9 @@ export async function snapshot(
     })
   }
   const policy = (
-    await q.query("SELECT rules#>'{projects,code,auto_merge}' AS allowed FROM policy_layers WHERE level='edition' AND rules#>>'{projects,enabled}' IS DISTINCT FROM 'false'")
+    await q.query(
+      "SELECT rules#>'{projects,code,auto_merge}' AS allowed FROM policy_layers WHERE level='edition' AND rules#>>'{projects,enabled}' IS DISTINCT FROM 'false'"
+    )
   ).rows[0]?.allowed
   if (row.auto_merge && policy === true && ci !== 'failure' && !objections.length && decisions.length) {
     const key = sha + ':' + decisions.map((r) => r.id).join(',')
@@ -170,49 +209,53 @@ export async function snapshot(
   }
 }
 export async function cleanup(client: GiteaClient) {
-  const pending = (
-    await client.db.query(
-      'SELECT p.*,r.upstream_id FROM gitea_pulls p JOIN project_repos r USING(project_id,repo) WHERE cleanup_pending'
-    )
-  ).rows
-  for (const row of pending) {
-    // A reassigned worker can reuse the name. Never delete a replacement branch.
-    const identity = await client.request('/repos/' + row.repo)
-    if (String(identity.id) !== row.upstream_id) throw new Problem(409, 'repository identity changed')
-    const path = '/repos/' + row.repo + '/branches/' + row.branch
-    const res = await client.response(path)
-    if (res.status !== 404) {
-      if (!res.ok) throw new Problem(502, 'Gitea branch lookup failed')
-      const b = (await res.json()) as any
-      if (b.commit.id === row.sha) {
-        // receive-pack compares old SHA and updates the ref under Git's lock. Gitea's
-        // DELETE branch API accepts only a name and could delete a concurrent push.
-        const ref = 'refs/heads/' + row.branch
-        const line = row.sha + ' ' + '0'.repeat(40) + ' ' + ref + '\0report-status\n'
-        const packet = (Buffer.byteLength(line) + 4).toString(16).padStart(4, '0') + line + '0000'
-        const auth = Buffer.from(client.config.bot + ':' + (await client.token())).toString('base64')
-        const deleted = await fetch(client.config.url + '/' + row.repo + '.git/git-receive-pack', {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000),
-          body: packet,
-          headers: { authorization: 'Basic ' + auth, 'content-type': 'application/x-git-receive-pack-request' }
-        })
-        if (!deleted.ok || !(await deleted.text()).includes('ok ' + ref + '\n'))
-          throw new Problem(502, 'merged branch cleanup pending')
+  const pending = (await client.db.query('SELECT issue_id,generation FROM gitea_pulls WHERE cleanup_pending')).rows
+  for (const item of pending)
+    await tx(client.db, async (q) => {
+      // Webhook and sweep can both finish the same PR. Only one deletes the ref.
+      const row = (
+        await q.query(
+          `SELECT p.*,r.upstream_id FROM gitea_pulls p JOIN project_repos r USING(project_id,repo)
+      WHERE p.issue_id=$1 AND p.generation=$2 AND p.cleanup_pending FOR UPDATE OF p`,
+          [item.issue_id, item.generation]
+        )
+      ).rows[0]
+      if (!row) return
+      // A reassigned worker can reuse the name. Never delete a replacement branch.
+      const identity = await client.request('/repos/' + row.repo)
+      if (String(identity.id) !== row.upstream_id) throw new Problem(409, 'repository identity changed')
+      const path = '/repos/' + row.repo + '/branches/' + row.branch
+      const res = await client.response(path)
+      if (res.status !== 404) {
+        if (!res.ok) throw new Problem(502, 'Gitea branch lookup failed')
+        const b = (await res.json()) as any
+        if (b.commit.id === row.sha) {
+          // receive-pack compares old SHA and updates the ref under Git's lock. Gitea's
+          // DELETE branch API accepts only a name and could delete a concurrent push.
+          const ref = 'refs/heads/' + row.branch
+          const line = row.sha + ' ' + '0'.repeat(40) + ' ' + ref + '\0report-status\n'
+          const packet = (Buffer.byteLength(line) + 4).toString(16).padStart(4, '0') + line + '0000'
+          const auth = Buffer.from(client.config.bot + ':' + (await client.token())).toString('base64')
+          const deleted = await fetch(client.config.url + '/' + row.repo + '.git/git-receive-pack', {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(15000),
+            body: packet,
+            headers: { authorization: 'Basic ' + auth, 'content-type': 'application/x-git-receive-pack-request' }
+          })
+          if (!deleted.ok || !(await deleted.text()).includes('ok ' + ref + '\n'))
+            throw new Problem(502, 'merged branch cleanup pending')
+        }
       }
-    }
-    await client.db.query('UPDATE gitea_pulls SET cleanup_pending=false WHERE issue_id=$1 AND generation=$2', [
-      row.issue_id,
-      row.generation
-    ])
-  }
+      await q.query('UPDATE gitea_pulls SET cleanup_pending=false WHERE issue_id=$1 AND generation=$2', [
+        row.issue_id,
+        row.generation
+      ])
+    })
 }
 export async function reconcile(client: GiteaClient, callback: GiteaCallback) {
   const active = (
-    await client.db.query(
-      'SELECT p.issue_id,p.generation FROM gitea_pulls p JOIN issues i ON i.id=p.issue_id AND i.generation=p.generation AND i.ticket_id=p.ticket_id WHERE p.terminal IS NULL'
-    )
+    await client.db.query('SELECT p.issue_id,p.generation FROM gitea_pulls p WHERE p.terminal IS NULL')
   ).rows
   if (
     !active.length &&

@@ -30,24 +30,26 @@ const token = (op) =>
     ),
     'utf8'
   ).trim()
-if (args[0] === 'pr' && args[1] === 'open' && args.length === 2) {
+const branchQuery = args.length === 1 && args[0] === 'branch'
+if (branchQuery || (args[0] === 'pr' && args[1] === 'open' && args.length === 2)) {
   const req = request(
     {
       socketPath,
-      path: '/cloister/v1/projects/' + project + '/repos/' + repo + '/pulls',
-      method: 'POST',
-      headers: { authorization: 'Bearer ' + token('pr') }
+      path: '/cloister/v1/projects/' + project + '/repos/' + repo + (branchQuery ? '/branch' : '/pulls'),
+      method: branchQuery ? 'GET' : 'POST',
+      headers: { authorization: 'Bearer ' + token(branchQuery ? 'push' : 'pr') }
     },
     (res) => {
       let out = ''
       res.on('data', (b) => (out += b))
       res.on('end', () => {
         if (res.statusCode !== 200) {
-          console.error('PR request failed (' + res.statusCode + ')')
+          console.error('Cloister request failed (' + res.statusCode + ')')
           process.exitCode = 1
           return
         }
-        console.log(JSON.stringify(JSON.parse(out)))
+        const result = JSON.parse(out)
+        console.log(branchQuery ? result.branch : JSON.stringify(result))
       })
     }
   )

@@ -36,7 +36,7 @@ export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent) {
         "UPDATE deliveries SET state='changes_requested' WHERE id=$1 AND state IN ('approved','open')",
         [d.id]
       )
-    await deliver(c, flow, i, await nextRound(c, i), 'gitea:' + e.pr + ':' + e.sha, ref)
+    await deliver(c, flow, i, await nextRound(c, i), e.id, ref)
     d = (
       await c.query(
         'SELECT * FROM deliveries WHERE issue_id=$1 AND generation=$2 ORDER BY round DESC LIMIT 1',

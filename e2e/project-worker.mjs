@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -16,21 +16,27 @@ const root = mkdtempSync('/tmp/cloister-worker.')
 const socket = join(root, 'gate.sock')
 const workspace = join(root, 'workspace')
 const secrets = join(root, 'secrets')
+const bin = join(root, 'bin')
+mkdirSync(bin)
+symlinkSync(gitWrapper, join(bin, 'cloister-cli'))
 mkdirSync(workspace); mkdirSync(secrets)
 let fixtureToken = ['d6', 'gateway', 'fixture'].join('-')
 const tokenPath = join(secrets, 'gateway.token')
 writeFileSync(tokenPath, fixtureToken)
 const prFixture = ['local', 'pr', 'fixture'].join('-')
+const pushFixture = ['local', 'push', 'fixture'].join('-')
+const assignedBranch = 'issue-iss_code-g2'
 mkdirSync(join(secrets, 'business'))
 writeFileSync(join(secrets, 'business', 'repo.pr_proj_e2e_team_repo.token'), prFixture)
+writeFileSync(join(secrets, 'business', 'repo.push_proj_e2e_team_repo.token'), pushFixture)
 const requests = [], errors = [], running = new Set()
 const captures = []
 let sequence = 0, captureSeq = 0, prCalls = 0
 
 const file = (summary, paths = ['deliverable.txt']) => ({ name: 'orchestrator_report',
   arguments: { state: 'ready', summary, deliverable: { kind: 'file', paths } } })
-const code = (summary, repo = 'team/repo') => ({ name: 'orchestrator_report',
-  arguments: { state: 'ready', summary, deliverable: { kind: 'code', repo, branch: 'issue-iss_code', pr: 17 } } })
+const code = (summary, repo = 'team/repo', branch = assignedBranch) => ({ name: 'orchestrator_report',
+  arguments: { state: 'ready', summary, deliverable: { kind: 'code', repo, branch, pr: 17 } } })
 const plans = {
   INITIAL_WORK: [
     { name: 'write', arguments: { file_path: join(workspace, 'deliverable.txt'), content: 'round one' } },
@@ -54,7 +60,7 @@ const plans = {
   CODE_WORK: [
     { name: 'bash', arguments: { description: 'Open the assigned project pull request',
       command: `${JSON.stringify(process.execPath)} ${JSON.stringify(gitWrapper)} pr open` } },
-    code('Wrong repository', 'other/repo'), code('Code delivery'),
+    code('Wrong repository', 'other/repo'), code('Superseded branch', 'team/repo', 'issue-iss_code'), code('Code delivery'),
   ],
   ANSWER_WORK: [{ name: 'orchestrator_report', arguments: { state: 'ready', summary: 'Answer delivery',
     deliverable: { kind: 'answer', text: 'The requested analysis', sources: ['deliverable.txt'] } } }],
@@ -62,11 +68,17 @@ const plans = {
 }
 const gateway = createServer(async (req, res) => {
   try {
+    if (req.url === '/cloister/v1/projects/proj_e2e/repos/team/repo/branch') {
+      assert.equal(req.method, 'GET')
+      assert.equal(req.headers.authorization, 'Bearer ' + pushFixture)
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({branch: assignedBranch}))
+      return
+    }
     if (req.url === '/cloister/v1/projects/proj_e2e/repos/team/repo/pulls') {
       assert.equal(req.headers.authorization, 'Bearer ' + prFixture)
       assert.equal(req.method, 'POST')
       prCalls++
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{"number":17}')
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({kind:'code', repo:'team/repo', branch:assignedBranch, pr:17}))
       return
     }
     assert.equal(req.headers.authorization, 'Bearer ' + fixtureToken)
@@ -89,7 +101,7 @@ const gateway = createServer(async (req, res) => {
     const lastResult = messages.filter(block => block.type === 'tool_result').at(-1)
     if (turn === 'CODE_WORK' && call === 1) {
       assert(!lastResult?.is_error)
-      assert.match(JSON.stringify(lastResult?.content), /number.*17/)
+      assert.match(JSON.stringify(lastResult?.content), /"pr".*17|\\"pr\\".*17/)
     }
     requests.push({ turn, call, path: req.url, session: req.headers['x-deepseek-harness-session-id'],
       ...(next ? { tool: next.name } : {}), toolResults: messages.filter(block => block.type === 'tool_result').map(block => !!block.is_error),
@@ -123,7 +135,7 @@ function worker(home, task) {
   const taskFile = join(home, 'task.json')
   writeFileSync(taskFile, JSON.stringify(task))
   const child = spawn(process.execPath, [entry], { cwd: workspace,
-    env: { PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', DSH_VERSION: version, DSH_PROFILE: 'worker',
+    env: { PATH: bin + ':' + process.env.PATH, HOME: home, LANG: 'C.UTF-8', DSH_VERSION: version, DSH_PROFILE: 'worker',
       DSH_PERMISSION_MODE: 'danger-full-access', CLOISTER_DSH_NODE_MODULES: modules, CLOISTER_TASK_FILE: taskFile,
       CLOISTER_SECRETS_DIR: secrets, CLOISTER_GATEWAY_SOCKET: socket, CLOISTER_PROJECT_ID: task.project.project_id,
       ...(task.project.repo ? { CLOISTER_REPO: task.project.repo } : {}) } })
@@ -172,7 +184,7 @@ async function waitForCheckpoint(worker, inputId) {
 }
 
 const task = (kind, prompt) => ({ task_id: 'task_' + kind, ticket_id: 'ticket_' + kind, session_id: 'sess_' + kind,
-  project: { project_id: 'proj_e2e', issue_id: 'iss_' + kind, generation: 1, assignment_id: 'asg_' + kind, kind,
+  project: { project_id: 'proj_e2e', issue_id: 'iss_' + kind, generation: kind === 'code' ? 2 : 1, assignment_id: 'asg_' + kind, kind,
     ...(kind === 'code' ? { repo: 'team/repo' } : {}) }, profile: 'worker', dsh_version: version, prompt, run: 1,
   base_revision: 0, resumed: false })
 
@@ -232,10 +244,12 @@ try {
   const codeWork = worker(join(root, 'code-home'), task('code', 'CODE_WORK'))
   const codeReady = await codeWork.ready('Code delivery')
   assert.deepEqual(codeReady.report.deliverable,
-    { kind: 'code', repo: 'team/repo', branch: 'issue-iss_code', pr: 17 })
+    { kind: 'code', repo: 'team/repo', branch: assignedBranch, pr: 17 })
   assert.equal(codeReady.capture_ack, undefined)
   assert(!codeWork.events.some(e => e.report?.summary === 'Wrong repository'))
+  assert(!codeWork.events.some(e => e.report?.summary === 'Superseded branch'))
   assert.equal(requests.find(r => r.turn === 'CODE_WORK' && r.call === 2)?.toolResults.at(-1), true)
+  assert.equal(requests.find(r => r.turn === 'CODE_WORK' && r.call === 3)?.toolResults.at(-1), true)
   assert.equal(prCalls, 1)
   await codeWork.stop()
 

@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const cli = promisify(execFile)
 const text = { type: 'string' }
 const textArray = { type: 'array', items: text }
 const states = ['progress', 'waiting', 'ready', 'blocked', 'failed', 'dropped']
@@ -6,7 +10,7 @@ const object = (properties, required = Object.keys(properties)) => ({
 })
 
 export function reportTool(task, captureFile) {
-  const { kind, repo, issue_id } = task.project
+  const { kind, repo } = task.project
   const properties = {
     file: { paths: textArray, note: text },
     code: { repo: text, branch: text, pr: { type: 'integer' } },
@@ -30,9 +34,11 @@ export function reportTool(task, captureFile) {
         !path.trim() || path === '.' || /^(?:[/\\]|[a-z]:)/i.test(path) || path.split(/[/\\]/).includes('..')))) {
         throw new Error('List changed paths relative to the project workspace')
       }
-      if (delivery?.kind === 'code' && (delivery.repo !== repo || delivery.branch !== `issue-${issue_id}`
-        || !Number.isSafeInteger(delivery.pr) || delivery.pr < 1)) {
-        throw new Error(`Report a positive PR number on ${repo}:issue-${issue_id}`)
+      if (delivery?.kind === 'code') {
+        const { stdout } = await cli('cloister-cli', ['branch'], { signal: execution.signal })
+        const branch = stdout.trim()
+        if (delivery.repo !== repo || delivery.branch !== branch || !Number.isSafeInteger(delivery.pr) || delivery.pr < 1)
+          throw new Error(`Report a positive PR number on ${repo}:${branch}`)
       }
       if (delivery?.kind === 'answer' && (!delivery.text.trim() || delivery.sources?.some(source => !source.trim()))) {
         throw new Error('Provide the answer text and non-empty sources, if any')

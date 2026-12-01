@@ -6,7 +6,7 @@ import { member, obj, Problem } from './access.ts'
 import { digest, GiteaClient, json, protection, slug } from './gitea-client.ts'
 import type { GiteaConfig } from './gitea-client.ts'
 import { gitRoutes, worker } from './gitea-git.ts'
-import { cleanup, marker, ours, reconcile, snapshot } from './gitea-sync.ts'
+import { cleanup, marker, ours, reconcile, retirePrevious, snapshot } from './gitea-sync.ts'
 import type { GiteaCallback } from './gitea-events.ts'
 export { giteaConfigFromEnv } from './gitea-client.ts'
 export type { GiteaEvent } from './gitea-events.ts'
@@ -126,10 +126,14 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     })
     return reply.code(201).send({ project_id: project, repo, reviewer })
   })
-  gitRoutes(app, client)
+  gitRoutes(app, client, onEvent)
+  app.get('/v1/projects/:project/repos/:owner/:name/branch', async (req) => {
+    const issue = await worker(client, req, 'push')
+    return { branch: issue.branch }
+  })
   app.post('/v1/projects/:project/repos/:owner/:name/pulls', async (req) => {
     const issue = await worker(client, req, 'pr'),
-      branch = 'issue-' + issue.id,
+      branch = issue.branch,
       path = '/repos/' + issue.repo
     const api = await client.authorized()
     if (String((await api.request(path)).id) !== issue.upstream_id)
@@ -153,6 +157,7 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     return tx(db, async (q) => {
       await q.query('SELECT id FROM issues WHERE id=$1 FOR UPDATE', [issue.id])
       await worker(api, req, 'pr', q)
+      await retirePrevious(q, api, onEvent, issue)
       const find = async () =>
         (await api.pages(path + '/pulls?state=open')).find((p) =>
           ours(p, { ...claim, upstream_id: issue.upstream_id }, api)
@@ -176,6 +181,8 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
         pr = res.ok ? await res.json() : res.status === 409 || res.status === 422 ? await find() : null
         if (!pr) throw new Problem(409, 'cannot open PR for the current branch and generation')
       }
+      if (!ours(pr, { ...claim, upstream_id: issue.upstream_id }, api))
+        throw new Problem(409, 'pull request does not belong to the current assignment')
       const reviewer = api.login(issue.reviewer ?? issue.creator)
       if (!pr.requested_reviewers?.some((u: any) => u.login === reviewer)) {
         const reviews = await api.pages(path + '/pulls/' + pr.number + '/reviews')

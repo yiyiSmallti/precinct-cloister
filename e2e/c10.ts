@@ -1,7 +1,7 @@
 // Run through e2e/c10/run.sh in a private compose project. All identifiers are per run.
 import assert from 'node:assert/strict'
-import { randomUUID, generateKeyPairSync } from 'node:crypto'
-import { writeFileSync, mkdirSync } from 'node:fs'
+import { randomUUID, generateKeyPairSync, createHash } from 'node:crypto'
+import { writeFileSync, mkdirSync, mkdtempSync, copyFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { request } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -69,7 +69,8 @@ async function post(path: string, payload: object) {
 }
 const timeline: any[] = [],
   hooks: any[] = []
-let dropComment = false,
+let upgrading = true,
+  dropComment = false,
   dropped = false,
   replay: { headers: Record<string, string>; payload: Buffer } | undefined
 app.addHook('preHandler', async (req, reply) => {
@@ -87,6 +88,7 @@ app.addHook('preHandler', async (req, reply) => {
       },
       payload: Buffer.from(req.body as Buffer)
     }
+  if (upgrading) return reply.code(503).send()
   if (dropComment && ['issue_comment', 'pull_request_comment'].includes(String(event))) {
     dropped = true
     return reply.code(204).send()
@@ -113,8 +115,13 @@ async function command(path: string, data: unknown = {}) {
 }
 const control = await setupGitea()
 try {
-  for (const service of ['access', 'sync', 'orchestrator', 'bothost', 'project'])
+  for (const service of ['access', 'sync', 'orchestrator', 'bothost'])
     await migrate(db, root + '/services/' + service + '/migrations')
+  const migrationDir = root + '/services/project/migrations'
+  const baseline = mkdtempSync('/tmp/c10-510-')
+  for (const file of ['500_projects.sql', '510_gitea.sql'])
+    copyFileSync(migrationDir + '/' + file, baseline + '/' + file)
+  await migrate(db, baseline)
   await db.query("INSERT INTO users(org_user_id,display_name) VALUES ('reviewer','owner'),('worker','assignee')")
   for (const u of ['reviewer', 'worker'])
     await db.query(
@@ -219,15 +226,19 @@ try {
     "INSERT INTO tasks(task_id,org_user_id,workspace_id,spec,state,session_id,run) VALUES ($1,'worker',$2,$3,'running','session',1)",
     [task, project, { ticket_id: ticket, org_id: 'org', project: context, executor: { kind: 'cloud' } }]
   )
-  const workerTokens: Record<string, string> = {}
-  for (const op of ['push', 'pr']) {
-    const scope = 'repo.' + op + ':' + project + '/' + repo
-    const claims = { sub: 'worker', org_id: 'org', task_id: task, scope, run: 1, ...context }
-    workerTokens[scope] = execFileSync('/tmp/c10-gateway', [], {
-      input: JSON.stringify({ PEM: privateKey.export({ format: 'pem', type: 'pkcs8' }), Claims: claims }),
-      encoding: 'utf8'
-    })
+  function issueTokens(taskId: string, sub: string, context: Record<string, unknown>) {
+    const workerTokens: Record<string, string> = {}
+    for (const op of ['push', 'pr']) {
+      const scope = 'repo.' + op + ':' + project + '/' + repo
+      const claims = { sub, org_id: 'org', task_id: taskId, scope, run: 1, ...context }
+      workerTokens[scope] = execFileSync('/tmp/c10-gateway', [], {
+        input: JSON.stringify({ PEM: privateKey.export({ format: 'pem', type: 'pkcs8' }), Claims: claims }),
+        encoding: 'utf8'
+      })
+    }
+    return workerTokens
   }
+  const workerTokens = issueTokens(task, 'worker', context)
   const gitUrl = '/cloister/git/' + project + '/' + repo + '.git/info/refs?service=git-upload-pack'
   const probe = (token: string, url = gitUrl) =>
     app.inject({ method: 'GET', url, headers: { authorization: 'Bearer ' + token } })
@@ -249,18 +260,129 @@ try {
       .sort()
   )
   assert.deepEqual(inventory.interfaces, ['lo'])
-  await command('/commit', { branch, contents: '{' })
+  assert.equal((await command('/branch')).branch, branch)
+  const initial = await command('/commit', { branch, contents: '{' })
   assert.match((await command('/deny', { ref: 'main' })).error, /403|denied|forbidden/i)
   assert.match((await command('/deny', { ref: 'issue-' + randomUUID() })).error, /403|denied|forbidden/i)
   await command('/push', { branch })
+  // Rehearse an upgrade with a real open PR and a 510 projection whose latest
+  // delivery still points at a previous head. Another in-flight task has no PR yet.
+  const upstream = await credentials.request('/repos/' + repo + '/pulls', {
+    method: 'POST',
+    body: JSON.stringify({
+      title: 'Pre-upgrade C10',
+      base: 'main',
+      head: branch,
+      body:
+        '<!-- cloister:' +
+        createHash('sha256')
+          .update(JSON.stringify([issue, 1, ticket]))
+          .digest('hex') +
+        ' -->'
+    })
+  })
+  assert.equal(upstream.head.sha, initial.sha)
+  await db.query(
+    'INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,sha,ci) VALUES ($1,1,$2,$3,$4,$5,$6,$7,$8)',
+    [issue, ticket, project, repo, branch, upstream.number, initial.sha, 'failure']
+  )
+  await db.query(
+    "INSERT INTO deliveries(id,issue_id,generation,round,kind,reference,state,report_key) VALUES ($1,$2,1,1,'code',$3,'open',$4)",
+    [
+      randomUUID(),
+      issue,
+      { kind: 'code', repo, branch, pr: upstream.number, sha: upstream.base.sha },
+      'gitea:' + upstream.number + ':' + upstream.base.sha
+    ]
+  )
+  const legacyIssue = randomUUID(),
+    legacyTicket = randomUUID(),
+    legacyTask = randomUUID(),
+    legacyAssignment = randomUUID(),
+    legacyTrigger = randomUUID()
+  const legacyContext = { ...context, issue_id: legacyIssue, generation: 2, assignment_id: legacyAssignment }
+  await db.query(
+    "INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,generation,ticket_id,trigger_id) VALUES ($1,$2,'reviewer','worker','Legacy task','','code',true,$3,'running',2,$4,$5)",
+    [legacyIssue, project, repo, legacyTicket, legacyTrigger]
+  )
+  await db.query(
+    "INSERT INTO tasks(task_id,org_user_id,workspace_id,spec,state,session_id,run) VALUES ($1,'worker',$2,$3,'running','legacy-session',1)",
+    [
+      legacyTask,
+      project,
+      { ticket_id: legacyTicket, org_id: 'org', project: legacyContext, executor: { kind: 'cloud' } }
+    ]
+  )
+  await db.query("INSERT INTO bot_changes VALUES ('worker',3,$1)", [
+    change('ticket', legacyTicket, {
+      id: legacyTicket,
+      origin: { triggerId: legacyTrigger },
+      assignments: [{ id: legacyAssignment, state: 'running' }]
+    })
+  ])
+  await db.query("UPDATE bot_change_heads SET last_seq=3 WHERE org_user_id='worker'")
+  const legacyBranch = 'issue-' + legacyIssue
+  const oldTicket = randomUUID()
+  await credentials.request('/repos/' + repo + '/branches', {
+    method: 'POST',
+    body: JSON.stringify({ new_branch_name: legacyBranch, old_ref_name: initial.sha })
+  })
+  const oldPr = await credentials.request('/repos/' + repo + '/pulls', {
+    method: 'POST',
+    body: JSON.stringify({
+      head: legacyBranch,
+      base: 'main',
+      title: 'Legacy PR before reassignment',
+      body:
+        '<!-- cloister:' +
+        createHash('sha256')
+          .update(JSON.stringify([legacyIssue, 1, oldTicket]))
+          .digest('hex') +
+        ' -->'
+    })
+  })
+  await db.query(
+    'INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,sha) VALUES ($1,1,$2,$3,$4,$5,$6,$7)',
+    [legacyIssue, oldTicket, project, repo, legacyBranch, oldPr.number, oldPr.head.sha]
+  )
+  await migrate(db, migrationDir)
+  const legacyTokens = issueTokens(legacyTask, 'worker', legacyContext)
+  const lookup = await app.inject({
+    method: 'GET',
+    url: '/v1/projects/' + project + '/repos/' + repo + '/branch',
+    headers: { authorization: 'Bearer ' + legacyTokens['repo.push:' + project + '/' + repo] }
+  })
+  assert.equal(lookup.json().branch, legacyBranch)
+  await control.gateway(legacyTask)
+  await command('/rotate', { project, repo, tokens: legacyTokens })
+  const legacyCommit = await command('/commit', { branch: legacyBranch, contents: '{"legacy":true}' })
+  assert.equal((await control.pull(oldPr.number)).state, 'open')
+  await command('/push', { branch: legacyBranch })
+  assert.equal((await control.pull(oldPr.number)).state, 'closed', 'close legacy PR before its ref is reused')
+  upgrading = false
+  const incumbent = await command('/pr')
+  assert.equal(incumbent.branch, legacyBranch)
+  assert.notEqual(incumbent.pr, oldPr.number)
+  assert.equal((await control.pull(incumbent.pr)).head.sha, legacyCommit.sha)
+  await integration.reconcile()
+  assert.equal(await control.branchGone(legacyBranch), false)
+  await credentials.request('/repos/' + repo + '/pulls/' + incumbent.pr, {
+    method: 'PATCH',
+    body: JSON.stringify({ state: 'closed' })
+  })
+  await integration.reconcile()
+  await control.gateway(task)
+  await command('/rotate', { project, repo, tokens: workerTokens })
+  await command('/switch', { branch })
   const pr = await command('/pr')
+  assert.equal(pr.pr, upstream.number)
   assert.equal(pr.branch, branch)
   assert.equal(pr.repo, repo)
   const event = (type: string, extra = (e: any) => true) =>
-    until(async () => timeline.find((e) => e.type === type && extra(e)), type)
+    until(async () => timeline.find((e) => e.issue_id === issue && e.type === type && extra(e)), type)
   await event('opened')
   await event('ci', (e) => e.ci === 'failure')
-  await db.query("INSERT INTO bot_changes VALUES ('worker',3,$1)", [
+  await db.query("INSERT INTO bot_changes VALUES ('worker',4,$1)", [
     change('ticket', ticket, {
       ...ticketValue,
       assignments: [
@@ -272,9 +394,9 @@ try {
       ]
     })
   ])
-  await db.query("UPDATE bot_change_heads SET last_seq=3 WHERE org_user_id='worker'")
+  await db.query("UPDATE bot_change_heads SET last_seq=4 WHERE org_user_id='worker'")
   await projectChanges(db, flow)
-  assert.equal((await db.query('SELECT * FROM deliveries WHERE issue_id=$1', [issue])).rowCount, 1)
+  assert.equal((await db.query('SELECT * FROM deliveries WHERE issue_id=$1', [issue])).rowCount, 2)
   const denied = await control.merge(pr.pr)
   assert(denied >= 400, 'unapproved/failed merge')
   const direct = await control.directPush(branch)
@@ -322,10 +444,121 @@ try {
     401
   )
   assert.equal(timeline.length, before, 'replayed old-head status must have no effect')
-  await control.review(pr.pr, 'APPROVED', 'Reviewed')
-  await event('approved', (e) => e.sha === final.sha)
+  // Reassign a real open PR. Old credentials and late callbacks cannot claim its replacement.
+  const reassigned = await post('/v1/projects/' + project + '/issues/' + issue + '/assign', {
+    assignee: 'reviewer'
+  })
+  assert.equal(reassigned.generation, 2)
+  assert.equal((await probe(push)).statusCode, 403)
+  const nextTicket = randomUUID(),
+    nextTask = randomUUID(),
+    nextAssignment = randomUUID()
+  await db.query("INSERT INTO bot_change_heads VALUES ('reviewer',2)")
+  await db.query("INSERT INTO bot_changes VALUES ('reviewer',1,$1),('reviewer',2,$2)", [
+    change('thread', 'org:issue:' + issue, { key: 'org:issue:' + issue, subscriptions: [nextTicket] }),
+    change('ticket', nextTicket, {
+      id: nextTicket,
+      origin: { triggerId: reassigned.trigger_id },
+      assignments: [{ id: nextAssignment, state: 'running' }]
+    })
+  ])
+  await projectChanges(db, flow)
+  const nextContext = { ...context, generation: 2, assignment_id: nextAssignment }
+  await db.query(
+    "INSERT INTO tasks(task_id,org_user_id,workspace_id,spec,state,session_id,run) VALUES ($1,'reviewer',$2,$3,'running','session',1)",
+    [
+      nextTask,
+      project,
+      { ticket_id: nextTicket, org_id: 'org', project: nextContext, executor: { kind: 'cloud' } }
+    ]
+  )
+  await control.gateway(nextTask)
+  await command('/rotate', { project, repo, tokens: issueTokens(nextTask, 'reviewer', nextContext) })
+  const nextBranch = (await command('/branch')).branch
+  assert.equal(nextBranch, branch + '-g2')
+  const a = await command('/commit', { branch: nextBranch, contents: '{"version":2}', base: 'origin/main' })
+  assert.match((await command('/deny', { ref: branch })).error, /403|denied|forbidden/i)
+  await command('/push', { branch: nextBranch })
+  const nextPr = await command('/pr')
+  assert.equal(nextPr.branch, nextBranch)
+  assert.notEqual(nextPr.pr, pr.pr)
+  assert.deepEqual(await command('/pr'), nextPr)
+  assert.deepEqual((await command('/report', { context: nextContext, delivery: nextPr })).deliverable, nextPr)
+  await assert.rejects(command('/report', { context: nextContext, delivery: pr }), /positive PR number/)
+  assert.equal((await control.pull(pr.pr)).state, 'closed')
+  await integration.reconcile()
+  const retired = await control.pull(pr.pr)
+  assert.equal(retired.state, 'closed')
+  assert.equal(retired.merged, false)
+  assert(await control.branchGone(branch))
+  assert.equal((await control.pull(nextPr.pr)).state, 'open')
+  await event('ci', (e) => e.generation === 2 && e.sha === a.sha && e.ci === 'success')
+
+  const autoMerge = async (enabled: boolean) =>
+    assert.equal(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: '/v1/projects/' + project,
+          headers: { authorization: deviceAuth('reviewer') },
+          payload: { auto_merge: enabled }
+        })
+      ).statusCode,
+      200
+    )
+  await autoMerge(false)
+  await control.review(nextPr.pr, 'APPROVED', 'Reviewed head A')
+  await event('approved', (e) => e.generation === 2 && e.sha === a.sha)
+  const b = await command('/commit', { branch: nextBranch, contents: '{"version":3}' })
+  await command('/push', { branch: nextBranch })
+  const rounds = async () =>
+    (await db.query('SELECT * FROM deliveries WHERE issue_id=$1 AND generation=2 ORDER BY round', [issue])).rows
+  const current = async (sha: string, count: number) => {
+    await until(
+      async () => {
+        const r = await rounds()
+        return r.length === count && r.at(-1).reference.sha === sha && r.at(-1).ci === 'success'
+      },
+      'delivery ' + count + ' with CI for ' + sha
+    )
+  }
+  await current(b.sha, 2)
+  for (const [sha, count] of [
+    [a.sha, 3],
+    [b.sha, 4],
+    [a.sha, 5]
+  ] as const) {
+    await command('/repush', { sha, branch: nextBranch })
+    await current(sha, count)
+  }
+  assert.deepEqual(
+    (await rounds()).map((r) => r.reference.sha),
+    [a.sha, b.sha, a.sha, b.sha, a.sha]
+  )
+  const currentReviews = await control.reviews(nextPr.pr)
+  const originalApproval = currentReviews.find((r: any) => r.state === 'APPROVED' && r.commit_id === a.sha)
+  assert(originalApproval)
+  const approvalStillValid = originalApproval.official && !originalApproval.dismissed && !originalApproval.stale
+  if (approvalStillValid) assert.equal((await rounds()).at(-1).state, 'approved')
+  else assert.equal((await rounds()).at(-1).state, 'open')
+  const checkpoint = timeline.length
+  const duplicate = await app.inject({
+    method: 'POST',
+    url: hookRoute,
+    ...replay,
+    headers: { ...replay.headers, 'x-gitea-delivery': randomUUID() }
+  })
+  assert.equal(duplicate.statusCode, 204)
+  await integration.reconcile()
+  await integration.reconcile()
+  assert.equal(timeline.length, checkpoint)
+  assert.equal((await rounds()).length, 5)
+  await autoMerge(true)
+  if (approvalStillValid) await integration.reconcile()
+  else await control.review(nextPr.pr, 'APPROVED', 'Reviewed again')
+  await event('approved', (e) => e.generation === 2 && e.sha === a.sha)
   await event('merged')
-  await until(async () => await control.branchGone(branch), 'merged branch cleanup')
+  await until(async () => await control.branchGone(nextBranch), 'merged branch cleanup')
   assert.equal((await db.query('SELECT state FROM issues WHERE id=$1', [issue])).rows[0].state, 'completed')
   await integration.reconcile()
   assert.equal(timeline.filter((e) => e.type === 'merged').length, 1)
@@ -334,13 +567,13 @@ try {
     url: '/v1/projects/' + project + '/board',
     headers: { authorization: deviceAuth('reviewer') }
   })
-  assert.equal(board.json().issues[0].state, 'completed')
+  assert.equal(board.json().issues.find((i: any) => i.id === issue).state, 'completed')
   assert.equal(board.json().deliveries.at(-1).state, 'merged')
   assert.equal(
     (
       await db.query(
         "SELECT * FROM project_outbox WHERE issue_id=$1 AND payload->>'kind'='thread.closed' AND payload->>'expected_ticket_id'=$2",
-        [issue, ticket]
+        [issue, nextTicket]
       )
     ).rowCount,
     1
@@ -348,7 +581,13 @@ try {
   const artifact = {
     gitea: await control.version(),
     issue,
-    pr: pr.pr,
+    pr: nextPr.pr,
+    retiredPr: pr.pr,
+    upgradedPr: upstream.number,
+    legacyBranch: lookup.json().branch,
+    legacyRetirement: { retired: oldPr.number, retainedBranchPr: incumbent.pr },
+    repeatedHeadApproval: { id: originalApproval.id, reused: approvalStillValid },
+    generationHeads: (await rounds()).map((r) => r.reference.sha),
     hooks,
     worker: { interfaces: inventory.interfaces, credentialFiles: inventory.files },
     checks: [
@@ -358,9 +597,14 @@ try {
       'CI failure returned to same Ticket',
       'reconciliation restored dropped comment',
       'stale signed delivery replay ignored',
-      'invalid signature rejected'
+      'invalid signature rejected',
+      '510 migration repaired a mismatched latest delivery and preserved an existing upstream PR',
+      'in-flight legacy branch retained, older PR closed before its next push',
+      'new generation opened a distinct PR and rejected the retired branch',
+      'A -> B -> A -> B -> A created five rounds with the upstream CI and review state',
+      'duplicate webhook and reconciliation did not add rounds or timeline events'
     ],
-    deliveries: board.json().deliveries,
+    deliveries: board.json().deliveries.filter((d: any) => d.issue_id === issue),
     timeline: (
       await db.query('SELECT event,state,actor,detail FROM issue_events WHERE issue_id=$1 ORDER BY id', [issue])
     ).rows
@@ -371,7 +615,7 @@ try {
     'C10 PASS',
     artifact.gitea,
     'PR',
-    pr.pr,
+    artifact.pr,
     'webhooks',
     hooks.length,
     'events',

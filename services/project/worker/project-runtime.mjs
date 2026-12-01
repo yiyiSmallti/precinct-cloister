@@ -134,6 +134,7 @@ try {
     text: () => [
       `This is project Issue ${task.project.issue_id}, run ${task.run}, workspace base revision ${task.base_revision}.`,
       `Complete the requested work, verify it, then call orchestrator_report with state ready and the ${task.project.kind} deliverable.`,
+      task.project.kind === 'code' ? 'Run cloister-cli branch to get this assignment’s exact Git branch. Push to that branch, then use the repo, branch and PR returned by cloister-cli pr open in the ready report.' : '',
       'Finish any background work that changes delivery files before reporting ready.',
       'Finish the turn after reporting ready. The project host keeps this session for review and sends requested changes as a follow-up.',
       task.resumed ? 'The workspace may have changed during the pause; check current files and continue from the restored session.' : '',

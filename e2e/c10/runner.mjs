@@ -14,6 +14,7 @@ createServer(async (req, res) => {
     if (
       req.url !== '/push' ||
       p.repository?.full_name !== 'reviewer/product' ||
+      /^0+$/.test(p.after) ||
       !/^refs\/heads\/issue-/.test(p.ref)
     ) {
       res.end()
@@ -21,6 +22,14 @@ createServer(async (req, res) => {
     }
     const base = 'http://gitea:3000/api/v1/repos/reviewer/product'
     const headers = { authorization: 'token ' + credential, 'content-type': 'application/json' }
+    // This check is a function of the commit. Returning to the same commit
+    // must project its existing status ID onto the new delivery round.
+    const list = await fetch(base + '/commits/' + p.after + '/statuses', { headers })
+    if (!list.ok) throw Error('read existing commit checks: ' + list.status)
+    if ((await list.json()).some((s) => s.context === 'manifest-json')) {
+      res.end()
+      return
+    }
     const file = await fetch(base + '/raw/product.json?ref=' + p.after, { headers })
     if (!file.ok) throw Error('read manifest at commit: ' + file.status)
     let state = 'success'

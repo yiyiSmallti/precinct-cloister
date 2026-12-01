@@ -128,6 +128,11 @@ export async function setupGitea() {
     authorize,
     secrets: [admin, botpw, oauth.client_secret],
     gateway: async (task: string) => {
+      if (bridge) {
+        const stopped = once(bridge, 'exit')
+        bridge.kill()
+        await stopped
+      }
       bridge = spawn('/tmp/c10-gateway', ['serve', task], { stdio: ['ignore', 'pipe', 'inherit'] })
       await once(bridge.stdout!, 'data')
     },
@@ -141,11 +146,13 @@ export async function setupGitea() {
         enable_status_check: true,
         status_check_contexts: ['manifest-json'],
         block_on_rejected_reviews: true,
-        dismiss_stale_approvals: true,
+        dismiss_stale_approvals: false,
         block_admin_merge_override: true
       }),
+    pull: async (pr: number) => (await call('GET', base + '/pulls/' + pr)).json(),
     merge: async (pr: number) =>
       (await call('POST', base + '/pulls/' + pr + '/merge', { Do: 'merge' }, botAuth, false)).status,
+    reviews: async (pr: number) => (await call('GET', base + '/pulls/' + pr + '/reviews')).json(),
     review: (pr: number, event: string, body: string) =>
       call('POST', base + '/pulls/' + pr + '/reviews', { event, body }),
     comment: (pr: number, body: string) => call('POST', base + '/issues/' + pr + '/comments', { body }),

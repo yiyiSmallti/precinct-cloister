@@ -2,6 +2,8 @@ import { verify } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { Readable } from 'node:stream'
 import { tx, type Queryable } from '@precinct/cloister-access/db'
+import type { GiteaCallback } from './gitea-events.ts'
+import { retirePrevious } from './gitea-sync.ts'
 import { Problem } from './access.ts'
 import { GiteaClient, slug } from './gitea-client.ts'
 
@@ -46,7 +48,9 @@ export async function worker(
     throw new Problem(403, 'wrong worker scope or context')
   const row = (
     await q.query(
-      `SELECT i.*,r.upstream_id,r.reviewer FROM tasks t JOIN issues i ON i.id=$2 AND i.ticket_id=t.spec->>'ticket_id' AND i.assignee=t.org_user_id
+      `SELECT i.*,r.upstream_id,r.reviewer,
+        (SELECT p.branch FROM gitea_pulls p WHERE p.issue_id=i.id AND p.generation=i.generation) AS branch
+      FROM tasks t JOIN issues i ON i.id=$2 AND i.ticket_id=t.spec->>'ticket_id' AND i.assignee=t.org_user_id
     JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
     JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
     JOIN project_repos r ON r.project_id=i.project_id AND r.repo=i.repo
@@ -89,6 +93,7 @@ export async function worker(
   const ticket = typeof value === 'string' ? JSON.parse(value) : value
   if (ticket?.origin?.triggerId !== row.trigger_id || ticket?.assignments?.at(-1)?.id !== c.assignment_id)
     throw new Problem(403, 'superseded worker assignment')
+  row.branch ??= row.generation === 1 ? 'issue-' + row.id : 'issue-' + row.id + '-g' + row.generation
   return row
 }
 // Accept one create/update command followed by flush and pack. No signed push, options,
@@ -119,7 +124,7 @@ function validatePush(body: Buffer, branch: string) {
   if (body.length > end + 4 && body.subarray(end + 4, end + 8).toString() !== 'PACK')
     throw new Problem(400, 'invalid pack')
 }
-export function gitRoutes(app: FastifyInstance, client: GiteaClient) {
+export function gitRoutes(app: FastifyInstance, client: GiteaClient, onEvent: GiteaCallback) {
   const base = '/cloister/git/:project/:owner/:name.git'
   const types = ['application/x-git-receive-pack-request', 'application/x-git-upload-pack-request']
   app.addContentTypeParser(types, { parseAs: 'buffer', bodyLimit: 64 * 1024 * 1024 }, (_req, body, done) =>
@@ -146,11 +151,19 @@ export function gitRoutes(app: FastifyInstance, client: GiteaClient) {
             (encoding && !(service === 'git-upload-pack' && encoding === 'gzip')))
         )
           throw new Problem(415, 'unsupported git encoding')
-        await worker(client, req, 'push')
+        const assignment = await worker(client, req, 'push')
         const api = await client.authorized()
         const result = await tx(client.db, async (q) => {
+          // On upgrade, two existing generations may share the legacy branch.
+          // Close the older PR before allowing its replacement to mutate that ref.
+          const legacyPush =
+            path === 'git-receive-pack' &&
+            assignment.generation > 1 &&
+            assignment.branch === 'issue-' + assignment.id
+          if (legacyPush) await q.query('SELECT id FROM issues WHERE id=$1 FOR UPDATE', [assignment.id])
           const issue = await worker(api, req, 'push', q)
-          if (!discovery && service === 'git-receive-pack') validatePush(req.body as Buffer, 'issue-' + issue.id)
+          if (path === 'git-receive-pack') validatePush(req.body as Buffer, issue.branch)
+          if (legacyPush) await retirePrevious(q, api, onEvent, issue)
           const identity = await api.request('/repos/' + issue.repo)
           if (String(identity.id) !== issue.upstream_id) throw new Problem(409, 'repository identity changed')
           const auth = Buffer.from(client.config.bot + ':' + (await api.token())).toString('base64')
