@@ -62,7 +62,10 @@ const finished = (issue) => issue.state === 'closed' || issue.state === 'complet
 const latestRound = (issue) => S.board.deliveries.filter((d) => d.issue_id === issue.id).sort((a, b) => b.round - a.round)[0]
 
 // ---------- state ----------
-const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, who: null, busy: false, acted: false, open: {} }
+// q, scope and who narrow the board; shown is how many rows each part shows before 「再显示」.
+const LIMITS = { needs: 8, todo: 8, doing: 8, done: 20 }
+const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, who: null, q: '', scope: 'all', need: null,
+  shown: { ...LIMITS }, busy: false, acted: false, open: {}, loaded: '' }
 const route = () => {
   const m = /^#\/p\/([^/]+)(?:\/i\/([^/]+))?/.exec(location.hash)
   return { project: m && decodeURIComponent(m[1]), issue: m && m[2] && decodeURIComponent(m[2]) }
@@ -121,11 +124,15 @@ async function load() {
   const wanted = route()
   S.projects = (await api('GET', '/v1/projects')).projects
   const project = S.projects.find((p) => p.id === wanted.project) ?? S.projects[0] ?? null
-  if (project?.id !== S.project?.id) S.who = null
+  if (project?.id !== S.project?.id) Object.assign(S, { who: null, q: '', scope: 'all', need: null, shown: { ...LIMITS } })
   S.project = project
   S.board = S.project ? await api('GET', base() + '/board') : null
   S.issue = S.board?.issues.find((i) => i.id === wanted.issue) ?? null
   if (S.diff && (!S.issue || !S.board.deliveries.some((d) => d.id === S.diff.delivery && d.issue_id === S.issue.id))) S.diff = null
+  // The periodic reload redraws only when something changed, so a long board keeps its place and the search its caret.
+  const key = JSON.stringify([S.projects, S.board, location.hash])
+  if (key === S.loaded && !S.acted) return
+  S.loaded = key
   render()
 }
 
@@ -201,6 +208,36 @@ function renderSide() {
 
 // ---------- the project page ----------
 function render() {
+  const focus = document.activeElement?.id
+  const caret = focus && document.activeElement.selectionStart
+  draw()
+  const el = focus && $(focus)
+  if (el) {
+    el.focus()
+    if (caret != null) el.setSelectionRange(caret, caret)
+  }
+}
+
+const updated = (i) => i.updated_at || i.created_at || ''
+const newest = (a, b) => updated(b).localeCompare(updated(a))
+/** What the search, the scope and the chosen member leave of the board. */
+function narrowed() {
+  const q = S.q.trim().toLowerCase()
+  return S.board.issues.filter((i) =>
+    (!S.who || i.assignee === S.who) &&
+    (S.scope !== 'mine' || i.assignee === S.me.user_id) &&
+    (S.scope !== 'created' || i.creator === S.me.user_id) &&
+    (!q || [i.title, i.body, name(i.assignee), i.assignee, i.repo].some((t) => (t ?? '').toLowerCase().includes(q))))
+}
+/** The first rows of a part, and a 「再显示」 for the rest. */
+function capped(part, items, draw, wrap = 'div') {
+  const shown = items.slice(0, S.shown[part])
+  const rest = items.length - shown.length
+  return [shown.map(draw), rest > 0 && h(wrap, { class: 'more-rows' }, h('button', { class: 'btn quiet small',
+    onclick: () => { S.shown[part] += LIMITS[part] * 3; render() }, text: `再显示 ${Math.min(rest, LIMITS[part] * 3)} 条，还有 ${rest} 条` }))]
+}
+
+function draw() {
   renderSide()
   const main = $('main')
   if (!S.project) {
@@ -211,11 +248,15 @@ function render() {
   }
   if (S.issue) return renderIssue()
   delete main.dataset.issue
-  const mine = (i) => !S.who || i.assignee === S.who
-  const issues = S.board.issues.filter(mine)
-  const needs = issues.filter((i) => NEEDS[i.state]).sort((a, b) => NEEDS[a.state].rank - NEEDS[b.state].rank)
+  const issues = narrowed().sort(newest)
+  const waiting = issues.filter((i) => NEEDS[i.state]).sort((a, b) => NEEDS[a.state].rank - NEEDS[b.state].rank)
+  // With many, the queue splits by kind of wait; a chip shows only that kind.
+  const kinds = Object.keys(NEEDS).map((k) => [k, waiting.filter((i) => i.state === k).length]).filter(([, n]) => n)
+  if (!kinds.some(([k]) => k === S.need)) S.need = null
+  const needs = waiting.filter((i) => !S.need || i.state === S.need)
   const active = issues.filter((i) => i.state in ACTIVE || (!STATES[i.state] && !finished(i)))
   const done = issues.filter(finished)
+  const narrowing = S.q.trim() || S.scope !== 'all' || S.who
   const owner = S.project.role === 'owner'
   const who = S.who && name(S.who)
   main.replaceChildren(h('div', { class: 'page' },
@@ -223,27 +264,49 @@ function render() {
       h('div', { class: 'text' },
         h('h1', { text: S.project.name }),
         h('p', { text: S.board.issues.length
-          ? `${who ? who + '负责的 ' : ''}${issues.length} 条 Issue：${needs.length} 条等人处理，${active.length} 条 bot 在做，${done.length} 条已结束。`
-          : '本项目暂无 Issue。新建一条，选好负责人和交付方式。' }),
-        who && h('div', {}, h('span', { class: 'filtering' }, '只看' + who + '负责的',
-          h('button', { class: 'btn quiet small', onclick: () => { S.who = null; render() }, text: '看全部' })))),
+          ? `${narrowing ? `找到 ${issues.length} 条（共 ${S.board.issues.length} 条）` : `${issues.length} 条 Issue`}：${waiting.length} 条等人处理，${active.length} 条 bot 在做，${done.length} 条已结束。`
+          : '本项目暂无 Issue。新建一条，选好负责人和交付方式。' })),
       h('div', { class: 'actions' },
         h('button', { class: 'btn', onclick: settings, text: owner ? '项目设置' : '成员' }),
         h('button', { class: 'btn primary', onclick: newIssue, text: '新建 Issue' }))),
+    S.board.issues.length > 0 && tools(who),
     h('section', { class: 'block' },
-      h('header', {}, h('h2', { text: '等人处理' }), h('span', { class: 'n', text: String(needs.length) }),
-        h('p', { text: '评审交付、回复负责人、处理受阻和确认提议' })),
-      h('ul', { class: 'queue' }, needs.length ? needs.map(task) : h('li', { class: 'clear-all', text: '现在没有等人处理的事。' }))),
+      h('header', {}, h('h2', { text: '等人处理' }), h('span', { class: 'n', text: String(waiting.length) }),
+        kinds.length > 1 ? h('div', { class: 'seg kinds', role: 'group', 'aria-label': '只看一种' }, kinds.map(([k, n]) => h('button', {
+          'aria-pressed': S.need === k ? 'true' : 'false', onclick: () => { S.need = S.need === k ? null : k; S.shown.needs = LIMITS.needs; render() },
+          text: `${STATES[k][0]} ${n}` })))
+          : h('p', { text: '评审交付、回复负责人、处理受阻和确认提议' })),
+      h('ul', { class: 'queue' }, needs.length ? capped('needs', needs, task, 'li')
+        : h('li', { class: 'clear-all', text: narrowing ? '没有符合条件的待处理事项。' : '现在没有等人处理的事。' }))),
     h('section', { class: 'block' },
       h('header', {}, h('h2', { text: 'bot 在做' }), h('span', { class: 'n', text: String(active.length) })),
       h('div', { class: 'lanes' },
-        lane('待开始', 'idle', active.filter((i) => !ACTIVE[i.state]), '没有等待开始的 Issue'),
-        lane('进行中', 'running', active.filter((i) => ACTIVE[i.state] === 1), '没有在做的 Issue'))),
+        lane('todo', '待开始', 'idle', active.filter((i) => !ACTIVE[i.state]), '没有等待开始的 Issue'),
+        lane('doing', '进行中', 'running', active.filter((i) => ACTIVE[i.state] === 1), '没有在做的 Issue'))),
     done.length > 0 && h('details', { class: 'done block', open: S.open.done || null, ontoggle: (e) => (S.open.done = e.target.open) },
       h('summary', {}, h('h2', { text: '已结束' }), h('span', { class: 'n', text: String(done.length) }), h('span', { class: 'fold' })),
-      h('ul', { class: 'list' }, done.map((i) => h('li', { onclick: () => go(S.project.id, i.id) },
-        stateChip(i.state), h('span', { class: 't', text: i.title }), person(name(i.assignee)), h('span', { class: 'help', text: name(i.assignee) })))))))
+      h('ul', { class: 'list' }, capped('done', done, (i) => h('li', { onclick: () => go(S.project.id, i.id) },
+        stateChip(i.state), h('span', { class: 't', text: i.title }), person(name(i.assignee)), h('span', { class: 'help', text: name(i.assignee) }),
+        h('time', { class: 'help', datetime: updated(i), text: when(updated(i)) })), 'li')))))
 }
+
+/** Search and the scopes, above the board: what a long board needs to stay usable. */
+function tools(who) {
+  const scopes = [['all', '全部'], ['mine', '我负责的'], ['created', '我创建的']]
+  return h('div', { class: 'tools' },
+    h('input', { id: 'q', type: 'search', class: 'search', value: S.q, placeholder: '搜索标题、说明或负责人', 'aria-label': '搜索 Issue',
+      oninput: (e) => { S.q = e.target.value; S.shown = { ...LIMITS }; render() } }),
+    h('div', { class: 'seg', role: 'group', 'aria-label': '范围' }, scopes.map(([k, label]) => h('button', {
+      'aria-pressed': S.scope === k ? 'true' : 'false', onclick: () => { S.scope = k; S.shown = { ...LIMITS }; render() }, text: label }))),
+    who && h('span', { class: 'filtering' }, '只看' + who + '负责的',
+      h('button', { class: 'btn quiet small', onclick: () => { S.who = null; render() }, text: '看全部成员' })))
+}
+addEventListener('keydown', (e) => {
+  if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) && $('q')) {
+    e.preventDefault()
+    $('q').focus()
+  }
+})
 
 function task(issue) {
   const need = NEEDS[issue.state]
@@ -266,11 +329,11 @@ function task(issue) {
       : h('a', { class: 'btn small' + (issue.state === 'review' ? ' primary' : ''), href: href(S.project.id, issue.id), onclick: (e) => e.stopPropagation(), text: need.go }))
 }
 
-function lane(title, tone, items, empty) {
+function lane(part, title, tone, items, empty) {
   return h('div', { class: 'lane', tone },
     h('h3', {}, h('span', { class: 'dot' }), title, h('span', { class: 'n', text: String(items.length) })),
     items.length
-      ? h('div', { class: 'cards' }, items.map((i) => h('button', { class: 'card', tone, onclick: () => go(S.project.id, i.id) },
+      ? h('div', { class: 'cards' }, capped(part, items, (i) => h('button', { class: 'card', tone, onclick: () => go(S.project.id, i.id) },
         i.state === 'assigned' && h('div', {}, chip(['已分派，等 bot 接手', 'running'])),
         h('div', { class: 't', text: i.title }),
         h('div', { class: 'foot' }, i.assignee ? [person(name(i.assignee)), h('span', { text: name(i.assignee) })] : h('span', { text: '还没分派' }),
