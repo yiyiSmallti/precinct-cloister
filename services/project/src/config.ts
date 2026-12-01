@@ -20,7 +20,11 @@ export function loadConfig(env = process.env) {
     serviceToken: required('CLOISTER_SERVICE_TOKEN'),
     bothostUrl: required('CLOISTER_BOTHOST_URL').replace(/\/$/, ''),
     syncUrl: required('CLOISTER_SYNC_URL').replace(/\/$/, ''),
-    orchestratorUrl: required('CLOISTER_ORCHESTRATOR_URL').replace(/\/$/, '')
+    orchestratorUrl: required('CLOISTER_ORCHESTRATOR_URL').replace(/\/$/, ''),
+    // The web board at /board: its public origin (the session cookie is marked Secure on https) and where its sign-in
+    // starts (access). Without CLOISTER_WEB_BOARD_URL the board and its sessions are off.
+    webBoardUrl: env.CLOISTER_WEB_BOARD_URL ? new URL(env.CLOISTER_WEB_BOARD_URL).origin : undefined,
+    accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? env.CLOISTER_WEB_BOARD_URL ?? '').replace(/\/$/, '')
   }
 }
 export type Config = ReturnType<typeof loadConfig>

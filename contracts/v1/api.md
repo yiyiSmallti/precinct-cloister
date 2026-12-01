@@ -16,6 +16,8 @@
 | --- | --- | --- | --- | --- |
 | GET | `/v1/access/wecom/authorize?redirect_uri=&state=&mode=web\|qr` | none | — | 302 到企微授权页（`qr` 为外部浏览器扫码，默认；`web` 为企微内网页授权）。`redirect_uri` 只能是本机回环地址或 `alcove://`。组织没配企微自建应用时 404（改用邀请码，1.8.0） |
 | GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
+| GET | `/v1/access/web/login?return=&nonce=` | none | — | 网页看板登录：由看板的 `/v1/project/web/login` 跳来，`nonce` 是看板放在自己 Cookie 里的随机数的 SHA-256（缺少时 400）；302 到企微授权页（企微内为网页授权，其余扫码）。`return` 只能是 `/board` 下的页面，否则回到 `/board/`。没配企微或 `CLOISTER_WEB_BOARD_URL` 时 404 |
+| GET | `/v1/access/web/callback?code=&state=` | none | — | 已加入且有已获批设备的成员：302 到 `<看板>/v1/project/web/session?ticket=`（一次性，60 秒，只能在带着同一个 nonce Cookie 的浏览器里兑换）；其他人 302 到 `<看板>/board/?login_error=not_member`，审计 `web.signin` denied |
 | POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant`。凭据二选一：企微回跳给的 `code`，或管理员发的 `invite_code`（1.8.0，单次有效，大小写、空格、连字符不计）。邀请码不对、已用、已撤销或已过期一律 401 `unauthorized`，提示相同；加入被拒（设备数上限 403、上一次退出还没清完 409）时邀请码不算用过。设备审批照常按策略 |
 | POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
 | POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁 |

@@ -7,11 +7,12 @@ import type { Config } from './config.ts'
 import { device, field, member, obj, Problem } from './access.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
+import { registerWeb } from './web.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
   const key = orgTokenPublicKey(cfg.tokenKeyPem)
-  const user = (req: FastifyRequest) => device(db, req, key, cfg.orgId)
+  const user = (req: FastifyRequest) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl)
   const params = (req: FastifyRequest) => req.params as Record<string, string>
   app.setErrorHandler((err, _req, reply) => {
     const status = (err as Error & { statusCode?: number }).statusCode ?? 500
@@ -322,6 +323,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(closed.anomaly === 'gitea_retirement_pending' ? 202 : 200).send(closed)
   })
   registerFileReads(app, db, cfg, user)
+  registerWeb(app, db, cfg)
   return app
 }
 

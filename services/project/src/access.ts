@@ -1,7 +1,7 @@
 import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
-import { verifyOrgToken } from '@precinct/cloister-access/crypto'
+import { sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 
 export class Problem extends Error {
   statusCode: number
@@ -10,24 +10,62 @@ export class Problem extends Error {
     this.statusCode = status
   }
 }
-export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, org: string) {
+/** The web board's session cookie (web.ts); the board's own origin sets it. */
+export const SESSION_COOKIE = 'cloister_board'
+
+export function readCookie(req: FastifyRequest, want: string) {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const [name, ...value] = part.trim().split('=')
+    if (name === want) return value.join('=') || undefined
+  }
+}
+export const sessionToken = (req: FastifyRequest) => readCookie(req, SESSION_COOKIE)
+
+/** The member a web session belongs to while it is live, they are in the organization and have an approved device. */
+export async function webMember(q: Queryable, token: string) {
+  const row = (
+    await q.query(
+      `SELECT s.org_user_id, u.display_name FROM web_sessions s JOIN users u USING(org_user_id)
+    WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
+    AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved')`,
+      [sha256(token)]
+    )
+  ).rows[0]
+  return row as { org_user_id: string; display_name: string } | undefined
+}
+
+/** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything
+ * must carry X-Cloister-Web, which no other site can add without CORS (the services allow none). */
+export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, org: string, web = false) {
   const match = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')
-  const claims = match && verifyOrgToken(key, match[1], Date.now())
-  if (!claims || claims.iss !== 'cloister' || claims.org_id !== org)
-    throw new Problem(401, 'invalid org_token')
-  const { rows } = await q.query(
-    `SELECT d.state FROM devices d JOIN users u USING(org_user_id)
+  // Without the web board configured, no cookie authenticates, however recently it was issued.
+  const session = web && !match && sessionToken(req)
+  let sub: string
+  if (session) {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-cloister-web'] !== '1')
+      throw new Problem(403, 'web requests must send X-Cloister-Web')
+    const member = await webMember(q, session)
+    if (!member) throw new Problem(401, 'web session expired or revoked')
+    sub = member.org_user_id
+  } else {
+    const claims = match && verifyOrgToken(key, match[1], Date.now())
+    if (!claims || claims.iss !== 'cloister' || claims.org_id !== org)
+      throw new Problem(401, 'invalid org_token')
+    const { rows } = await q.query(
+      `SELECT d.state FROM devices d JOIN users u USING(org_user_id)
     WHERE d.device_id=$1 AND u.org_user_id=$2 AND u.left_at IS NULL`,
-    [claims.device_id, claims.sub]
-  )
-  if (!rows[0] || ['revoked', 'rejected'].includes(rows[0].state))
-    throw new Problem(401, 'device or membership revoked')
-  if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
+      [claims.device_id, claims.sub]
+    )
+    if (!rows[0] || ['revoked', 'rejected'].includes(rows[0].state))
+      throw new Problem(401, 'device or membership revoked')
+    if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
+    sub = claims.sub
+  }
   const policy = (
     await q.query("SELECT rules->'projects' AS projects FROM policy_layers WHERE level='edition'")
   ).rows[0]?.projects
   if (policy?.enabled === false) throw new Problem(403, 'projects disabled by organization policy')
-  return claims.sub
+  return sub
 }
 
 export async function member(q: Queryable, project: string, who: string, owner = false) {
