@@ -9,11 +9,10 @@
 <script type="module" src="/board/board.js"></script>
 </head>
 <body>
-<div class="window" id="window">
-  <nav class="pane side" id="side" aria-label="项目与成员" hidden></nav>
-  <main class="sheet" id="main" aria-live="polite"></main>
-  <aside class="pane band" id="band" aria-label="Index" hidden></aside>
-</div>
+<header class="top" id="top" hidden></header>
+<main id="main" aria-live="polite"></main>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="peek" id="peek" aria-label="Issue" hidden></aside>
 <dialog id="dialog"></dialog>
 <div class="toast" id="toast" role="status" hidden></div>
 <noscript>看板需要启用 JavaScript。</noscript>
