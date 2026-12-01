@@ -155,7 +155,7 @@ Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliv
 | 事件 | 动作 |
 |---|---|
 | `pull_request` opened | 交付单挂上 PR，Issue → 评审中 |
-| `status`、`workflow_run` completed | 交付单记 CI 结果；失败时发 `issue.review`，Issue → 进行中 |
+| `status`、`workflow_run` completed | 失败时发 `issue.review`，Issue 回到进行中。同一提交重跑通过且没有待处理的人工修改意见时，原交付单回到评审中，保留有效批准。 |
 | `pull_request_sync` | Worker 推了新提交，Issue → 评审中 |
 | `pull_request_review_rejected` | 意见作为 `issue.review` 发给 Ticket，Issue → 进行中 |
 | `pull_request_review_comment`、`issue_comment`（`is_pull`） | 作为 `issue.comment`，不改状态 |

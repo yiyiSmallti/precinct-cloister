@@ -102,28 +102,30 @@ export async function snapshot(
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Problem(502, 'invalid upstream PR head')
   const moved = row.sha !== sha
   const epoch = row.head_epoch + (moved ? 1 : 0)
-  const emit = async (type: GiteaEvent['type'], key: string, extra: Partial<GiteaEvent> = {}) => {
+  const head = {
+    project_id: row.project_id,
+    issue_id: issue,
+    generation,
+    ticket_id: row.ticket_id,
+    repo: row.repo,
+    branch: row.branch,
+    pr: pr.number,
+    url: client.config.url + '/' + row.repo + '/pulls/' + pr.number,
+    sha
+  }
+  const emit = async (
+    type: Exclude<GiteaEvent['type'], 'review_ready'>,
+    key: string,
+    extra: Partial<Pick<GiteaEvent, 'actor' | 'body' | 'ci'>> = {}
+  ) => {
     // Comments are PR-wide. CI, reviews and transitions belong to this visit
     // to a head; the same upstream IDs may be valid again after a force push.
     const identity = [issue, generation, pr.number, type, key]
     if (type !== 'comment' && epoch > 0) identity.push(epoch)
     const id = 'gitea:' + digest(JSON.stringify(identity))
-    if (!(await q.query('INSERT INTO gitea_effects(id) VALUES ($1) ON CONFLICT DO NOTHING', [id])).rowCount) return
-    await callback(q, {
-      id,
-      type,
-      project_id: row.project_id,
-      issue_id: issue,
-      generation,
-      ticket_id: row.ticket_id,
-      repo: row.repo,
-      branch: row.branch,
-      pr: pr.number,
-      url: client.config.url + '/' + row.repo + '/pulls/' + pr.number,
-      sha,
-      actor: 'project',
-      ...extra
-    })
+    if (!(await q.query('INSERT INTO gitea_effects(id) VALUES ($1) ON CONFLICT DO NOTHING', [id])).rowCount)
+      return
+    await callback(q, { ...head, id, type, actor: 'project', ...extra })
   }
   if (moved) {
     await emit(row.sha ? 'sync' : 'opened', sha)
@@ -212,6 +214,33 @@ export async function snapshot(
       actor: actor(r.user.login),
       body: r.body
     })
+  }
+  // A CI rerun or a dismissed review can unblock this same head without a new
+  // push or approval event. Reconcile the board even if an older projector has
+  // already consumed every webhook. The Issue lock serializes this comparison.
+  if (ci === 'success' && !objections.length) {
+    const reviewState = decisions.length ? 'approved' : 'open'
+    const latestDelivery = (
+      await q.query(
+        `SELECT d.id, d.reference, d.state, i.state AS issue_state
+       FROM deliveries d JOIN issues i ON i.id=d.issue_id
+       WHERE d.issue_id=$1 AND d.generation=$2 ORDER BY d.round DESC LIMIT 1`,
+        [issue, generation]
+      )
+    ).rows[0]
+    if (
+      latestDelivery?.reference.sha === sha &&
+      latestDelivery.reference.pr === pr.number &&
+      (latestDelivery.issue_state !== 'review' || latestDelivery.state !== reviewState)
+    ) {
+      await callback(q, {
+        ...head,
+        id: 'review:' + latestDelivery.id,
+        type: 'review_ready',
+        actor: 'project',
+        reviewState
+      })
+    }
   }
   const policy = (
     await q.query(

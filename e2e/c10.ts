@@ -400,14 +400,24 @@ try {
   await until(async () => (await pullRow()).ci === 'success', 'initial withdrawal PR CI')
   await ci('pending')
   await until(async () => (await pullRow()).ci === 'pending', 'pending withdrawal PR CI')
+  // Gitea checks for conflicts asynchronously and rejects scheduling while that check is running.
+  await until(async () => (await control.pull(incumbent.pr)).mergeable, 'withdrawal PR mergeability')
   const mainSha = async () => (await credentials.request('/repos/' + repo + '/branches/main')).commit.id
   const mainBefore = await mainSha()
   withdrawingPr = incumbent.pr
   await control.review(incumbent.pr, 'APPROVED', 'Approved pending checks')
-  await until(
-    async () => previousApproval && (await pullRow()).approval_key,
-    'signed approval and scheduled merge'
-  )
+  await until(async () => {
+    const delivery = previousApproval?.headers['x-gitea-delivery']
+    if (!delivery) return false
+    const accepted = await db.query(
+      "SELECT 1 FROM gitea_deliveries WHERE delivery=$1 AND event='pull_request_review_approved'",
+      [delivery]
+    )
+    return accepted.rowCount === 1
+  }, 'signed withdrawal approval accepted by project')
+  assert(previousApproval)
+  const savedApproval = previousApproval
+  await until(async () => (await pullRow()).approval_key, 'withdrawal PR scheduled merge recorded')
   const duplicateSchedule = await credentials.response(upstreamPath + '/merge', {
     method: 'POST',
     body: JSON.stringify({
@@ -417,8 +427,6 @@ try {
     })
   })
   assert.equal(duplicateSchedule.status, 409, 'Gitea already has a scheduled merge')
-  assert(previousApproval)
-  const savedApproval = previousApproval
   let withdrawalStatus: number
   try {
     control.disconnect()
@@ -482,6 +490,7 @@ try {
     issue: beforeReplay.issue,
     previousApprovalReplayed: true
   }
+  console.log('C10 withdrawal PASS')
   await control.gateway(task)
   await command('/rotate', { project, repo, tokens: workerTokens })
   await command('/switch', { branch })
@@ -618,8 +627,69 @@ try {
       200
     )
   await autoMerge(false)
+  const headBoard = async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: '/v1/projects/' + project + '/board',
+      headers: { authorization: deviceAuth('reviewer') }
+    })
+    assert.equal(response.statusCode, 200)
+    const board = response.json()
+    const current = board.issues.find((item: any) => item.id === issue)
+    const delivery = board.deliveries.find(
+      (item: any) => item.issue_id === issue && item.generation === 2 && item.reference.sha === a.sha
+    )
+    return {
+      issue: current.state,
+      delivery: delivery.state,
+      ci: delivery.ci,
+      load: board.load.find((entry: any) => entry.user_id === current.assignee).count
+    }
+  }
+  const rerun = async (state: string) => {
+    await credentials.request('/repos/' + repo + '/statuses/' + a.sha, {
+      method: 'POST',
+      body: JSON.stringify({ state, context: 'manifest-json', description: 'C10 rerun on head A' })
+    })
+    await integration.reconcile()
+    const board = await headBoard()
+    assert.equal(board.ci, state)
+    return board
+  }
+  const waitingForReview = await headBoard()
+  assert.equal(waitingForReview.issue, 'review')
+  assert.equal(waitingForReview.delivery, 'open')
+  const failedReview = {
+    issue: 'running',
+    delivery: 'changes_requested',
+    ci: 'failure',
+    load: waitingForReview.load + 1
+  }
+  assert.deepEqual(await rerun('failure'), failedReview)
+  await rerun('pending')
+  assert.deepEqual(await rerun('success'), waitingForReview, 'CI recovery returns the same head to review')
+  await control.review(nextPr.pr, 'REQUEST_CHANGES', 'Keep this human objection across CI reruns')
+  await integration.reconcile()
+  assert.deepEqual(await rerun('failure'), failedReview)
+  assert.deepEqual(
+    await rerun('success'),
+    { ...failedReview, ci: 'success' },
+    'green CI preserves human objections'
+  )
   await control.review(nextPr.pr, 'APPROVED', 'Reviewed head A')
   await event('approved', (e) => e.generation === 2 && e.sha === a.sha)
+  const approvedReview = { ...waitingForReview, delivery: 'approved' }
+  assert.deepEqual(await headBoard(), approvedReview, 'approval clears the last outstanding objection')
+  assert.deepEqual(await rerun('failure'), failedReview)
+  assert.deepEqual(await rerun('success'), approvedReview, 'an existing approval survives a CI rerun')
+  // Older projectors consumed these same green checks and approval while leaving the board running.
+  await db.query("UPDATE issues SET state='running' WHERE id=$1", [issue])
+  await db.query("UPDATE deliveries SET state='changes_requested' WHERE issue_id=$1 AND generation=2", [issue])
+  await integration.reconcile()
+  assert.deepEqual(await headBoard(), approvedReview, 'reconciliation repairs an already consumed CI recovery')
+  const restoredEvents = timeline.length
+  await integration.reconcile()
+  assert.equal(timeline.length, restoredEvents, 'an unchanged review state produces no duplicate events')
   const b = await command('/commit', { branch: nextBranch, contents: '{"version":3}' })
   await command('/push', { branch: nextBranch })
   const rounds = async () =>
@@ -662,7 +732,8 @@ try {
   assert.equal(duplicate.statusCode, 204)
   await integration.reconcile()
   await integration.reconcile()
-  assert.equal(timeline.length, checkpoint)
+  assert.deepEqual(timeline.slice(checkpoint).map((e) => [e.type, e.sha, e.ci, e.reviewState]), [],
+    'old webhook replay and reconciliation must not produce new events for the current head')
   assert.equal((await rounds()).length, 5)
   await autoMerge(true)
   if (approvalStillValid) await integration.reconcile()
@@ -699,6 +770,13 @@ try {
     legacyBranch: lookup.json().branch,
     legacyRetirement: { retired: oldPr.number, retainedBranchPr: incumbent.pr },
     repeatedHeadApproval: { id: originalApproval.id, reused: approvalStillValid },
+    sameHeadReruns: {
+      sha: a.sha,
+      pendingReview: waitingForReview,
+      ciFailed: failedReview,
+      approvedReview,
+      humanObjectionKept: true
+    },
     generationHeads: (await rounds()).map((r) => r.reference.sha),
     hooks,
     worker: { interfaces: inventory.interfaces, credentialFiles: inventory.files },

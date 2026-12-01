@@ -1,5 +1,5 @@
 import type pg from 'pg'
-export interface GiteaEvent {
+interface GiteaEventFields {
   id: string
   project_id: string
   issue_id: string
@@ -10,9 +10,13 @@ export interface GiteaEvent {
   pr: number
   sha: string
   actor: string
-  type: 'opened' | 'sync' | 'ci' | 'approved' | 'rejected' | 'comment' | 'merged' | 'closed'
   ci?: 'pending' | 'success' | 'failure'
   url: string
   body?: string
 }
+export type GiteaEvent = GiteaEventFields &
+  (
+    | { type: 'opened' | 'sync' | 'ci' | 'approved' | 'rejected' | 'comment' | 'merged' | 'closed' }
+    | { type: 'review_ready'; reviewState: 'open' | 'approved' }
+  )
 export type GiteaCallback = (q: pg.PoolClient, event: GiteaEvent) => Promise<void>

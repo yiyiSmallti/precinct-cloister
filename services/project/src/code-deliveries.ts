@@ -63,8 +63,12 @@ export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent) {
       await flow.command(c, i, 'issue.comment', e.actor, { text: e.body || 'Gitea PR 评论' })
       break
     case 'approved':
-      await c.query("UPDATE deliveries SET state='approved' WHERE id=$1", [d.id])
-      await flow.record(c, i, i.state, 'approved', e.actor, detail)
+      if (d.ci !== 'failure') await c.query("UPDATE deliveries SET state='approved' WHERE id=$1", [d.id])
+      await flow.record(c, i, d.ci === 'failure' ? i.state : 'review', 'approved', e.actor, detail)
+      break
+    case 'review_ready':
+      await c.query('UPDATE deliveries SET state=$2 WHERE id=$1', [d.id, e.reviewState])
+      await flow.record(c, i, 'review', 'review_ready', e.actor, { ...detail, review_state: e.reviewState })
       break
     case 'merged':
     case 'closed':
