@@ -19,6 +19,15 @@ interface Options {
 }
 export async function registerGitea(app: FastifyInstance, { db, config, authenticate, onEvent }: Options) {
   const client = new GiteaClient(db, config)
+  app.decorate('retireWithdrawnPulls', async (issue: string) => {
+    const { rows } = await db.query(
+      'SELECT generation FROM gitea_pulls WHERE issue_id=$1 AND terminal IS NULL ORDER BY generation',
+      [issue]
+    )
+    if (!rows.length) return
+    const api = await client.authorized()
+    for (const row of rows) await tx(db, (q) => snapshot(q, api, onEvent, issue, row.generation))
+  })
   const callback = config.publicUrl + '/v1/project/gitea/oauth/callback'
   app.post('/v1/project/gitea/oauth/start', async (req) => {
     if ((await authenticate(req)) !== config.admin) throw new Problem(403, 'organization administrator required')

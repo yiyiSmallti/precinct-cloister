@@ -67,6 +67,8 @@ async function post(path: string, payload: object) {
   assert(r.statusCode < 300, r.body)
   return r.json()
 }
+let withdrawingPr: number | undefined
+let previousApproval: { headers: Record<string, string>; payload: Buffer } | undefined
 const timeline: any[] = [],
   hooks: any[] = []
 let upgrading = true,
@@ -88,6 +90,21 @@ app.addHook('preHandler', async (req, reply) => {
       },
       payload: Buffer.from(req.body as Buffer)
     }
+  if (
+    withdrawingPr &&
+    event === 'pull_request_review_approved' &&
+    JSON.parse((req.body as Buffer).toString()).pull_request?.number === withdrawingPr
+  ) {
+    previousApproval = {
+      headers: {
+        'content-type': 'application/json',
+        'x-gitea-signature': String(req.headers['x-gitea-signature']),
+        'x-gitea-event-type': String(event),
+        'x-gitea-delivery': String(delivery)
+      },
+      payload: Buffer.from(req.body as Buffer)
+    }
+  }
   if (upgrading) return reply.code(503).send()
   if (dropComment && ['issue_comment', 'pull_request_comment'].includes(String(event))) {
     dropped = true
@@ -366,11 +383,105 @@ try {
   assert.equal((await control.pull(incumbent.pr)).head.sha, legacyCommit.sha)
   await integration.reconcile()
   assert.equal(await control.branchGone(legacyBranch), false)
-  await credentials.request('/repos/' + repo + '/pulls/' + incumbent.pr, {
-    method: 'PATCH',
-    body: JSON.stringify({ state: 'closed' })
+  // Withdrawal while a real Gitea auto-merge is queued, with the project service temporarily disconnected.
+  const upstreamPath = '/repos/' + repo + '/pulls/' + incumbent.pr
+  const issuePath = '/v1/projects/' + project + '/issues/' + legacyIssue
+  const ci = async (state: string) =>
+    credentials.request('/repos/' + repo + '/statuses/' + legacyCommit.sha, {
+      method: 'POST',
+      body: JSON.stringify({ state, context: 'manifest-json', description: 'C10 withdrawal check' })
+    })
+  const pullRow = async () =>
+    (
+      await db.query('SELECT terminal,ci,approval_key FROM gitea_pulls WHERE issue_id=$1 AND generation=2', [
+        legacyIssue
+      ])
+    ).rows[0]
+  await until(async () => (await pullRow()).ci === 'success', 'initial withdrawal PR CI')
+  await ci('pending')
+  await until(async () => (await pullRow()).ci === 'pending', 'pending withdrawal PR CI')
+  const mainSha = async () => (await credentials.request('/repos/' + repo + '/branches/main')).commit.id
+  const mainBefore = await mainSha()
+  withdrawingPr = incumbent.pr
+  await control.review(incumbent.pr, 'APPROVED', 'Approved pending checks')
+  await until(
+    async () => previousApproval && (await pullRow()).approval_key,
+    'signed approval and scheduled merge'
+  )
+  const duplicateSchedule = await credentials.response(upstreamPath + '/merge', {
+    method: 'POST',
+    body: JSON.stringify({
+      Do: 'merge',
+      head_commit_id: legacyCommit.sha,
+      merge_when_checks_succeed: true
+    })
   })
+  assert.equal(duplicateSchedule.status, 409, 'Gitea already has a scheduled merge')
+  assert(previousApproval)
+  const savedApproval = previousApproval
+  let withdrawalStatus: number
+  try {
+    control.disconnect()
+    const closed = await app.inject({
+      method: 'POST',
+      url: issuePath + '/close',
+      headers: { authorization: deviceAuth('reviewer') },
+      payload: { reason: 'Withdraw queued code PR' }
+    })
+    withdrawalStatus = closed.statusCode
+    assert.equal(withdrawalStatus, 202, closed.body)
+    assert.equal(closed.json().state, 'closed')
+    assert.equal(closed.json().anomaly, 'gitea_retirement_pending')
+    assert.equal(closed.json().ticket_id, legacyTicket)
+    assert.equal(closed.json().generation, 2)
+    await assert.rejects(integration.reconcile())
+    assert.equal((await pullRow()).terminal, null)
+    assert.equal((await control.pull(incumbent.pr)).state, 'open')
+  } finally {
+    control.reconnect()
+  }
   await integration.reconcile()
+  const retiredPull = await control.pull(incumbent.pr)
+  assert.equal(retiredPull.state, 'closed')
+  assert.equal(retiredPull.merged, false)
+  assert.equal((await pullRow()).terminal, 'withdrawn')
+  const cancelled = await credentials.response(upstreamPath + '/merge', { method: 'DELETE' })
+  assert.equal(cancelled.status, 404, 'no scheduled merge remains')
+  const settled = async () => ({
+    issue: (await db.query('SELECT state,anomaly FROM issues WHERE id=$1', [legacyIssue])).rows[0],
+    deliveries: (await db.query('SELECT state FROM deliveries WHERE issue_id=$1 ORDER BY round', [legacyIssue]))
+      .rows,
+    events: (await db.query('SELECT event FROM issue_events WHERE issue_id=$1 ORDER BY id', [legacyIssue])).rows,
+    commands: (await db.query('SELECT seq FROM project_outbox WHERE issue_id=$1 ORDER BY seq', [legacyIssue])).rows
+  })
+  const beforeReplay = await settled()
+  assert.deepEqual(beforeReplay.issue, { state: 'closed', anomaly: null })
+  assert.equal(beforeReplay.deliveries.at(-1).state, 'closed')
+  for (const delivery of [savedApproval.headers['x-gitea-delivery'], randomUUID()]) {
+    const r = await app.inject({
+      method: 'POST',
+      url: '/v1/project/gitea/webhook',
+      payload: savedApproval.payload,
+      headers: { ...savedApproval.headers, 'x-gitea-delivery': delivery }
+    })
+    assert.equal(r.statusCode, 204, r.body)
+  }
+  await ci('success')
+  await integration.reconcile()
+  assert.deepEqual(await settled(), beforeReplay)
+  assert.equal((await control.pull(incumbent.pr)).merged, false)
+  assert.equal(await mainSha(), mainBefore)
+  const withdrawal = {
+    pr: incumbent.pr,
+    duplicateSchedule: duplicateSchedule.status,
+    offlineClose: withdrawalStatus,
+    terminal: (await pullRow()).terminal,
+    queueAfterCancel: cancelled.status,
+    mainBefore,
+    mainAfter: await mainSha(),
+    issue: beforeReplay.issue,
+    previousApprovalReplayed: true
+  }
   await control.gateway(task)
   await command('/rotate', { project, repo, tokens: workerTokens })
   await command('/switch', { branch })
@@ -584,6 +695,7 @@ try {
     pr: nextPr.pr,
     retiredPr: pr.pr,
     upgradedPr: upstream.number,
+    withdrawal,
     legacyBranch: lookup.json().branch,
     legacyRetirement: { retired: oldPr.number, retainedBranchPr: incumbent.pr },
     repeatedHeadApproval: { id: originalApproval.id, reused: approvalStillValid },

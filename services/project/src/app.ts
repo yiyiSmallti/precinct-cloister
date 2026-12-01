@@ -248,11 +248,11 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     })
     return reply.code(201).send(result)
   })
-  app.post('/v1/projects/:project/issues/:id/:action', async (req) => {
+  app.post('/v1/projects/:project/issues/:id/:action', async (req, reply) => {
     const actor = await user(req),
       { project, id, action } = params(req),
       b = obj(req.body ?? {})
-    return tx(db, async (c) => {
+    const result = await tx(db, async (c) => {
       await c.query('SELECT id FROM projects WHERE id=$1 FOR SHARE', [project])
       await member(c, project, actor)
       const i = await lockIssue(c, project, id)
@@ -289,6 +289,15 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           )
           if (i.kind === 'file')
             await c.query('SELECT sync_discard_project_proposals($1,$1,$2)', [i.project_id, i.id])
+          if (i.kind === 'code') {
+            // closed + a nonterminal claim is the durable retirement request, also
+            // consumed by signed webhooks and by the periodic Gitea reconciler.
+            await c.query(
+              `UPDATE issues SET anomaly='gitea_retirement_pending' WHERE id=$1
+              AND EXISTS (SELECT FROM gitea_pulls WHERE issue_id=$1 AND terminal IS NULL)`,
+              [i.id]
+            )
+          }
           await flow.record(c, i, 'closed', 'withdrawn', actor, { reason })
           break
         }
@@ -300,6 +309,17 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       }
       return i
     })
+    if (action !== 'close' || result.kind !== 'code') return result
+    // Release the Issue lock and commit the local fence before calling Gitea.
+    if (app.hasDecorator('retireWithdrawnPulls')) {
+      try {
+        await app.getDecorator<(id: string) => Promise<void>>('retireWithdrawnPulls')(id)
+      } catch (error) {
+        app.log.warn({ issue: id, error: (error as Error).name }, 'Gitea withdrawal awaits reconciliation')
+      }
+    }
+    const closed = (await db.query('SELECT * FROM issues WHERE id=$1', [id])).rows[0]
+    return reply.code(closed.anomaly === 'gitea_retirement_pending' ? 202 : 200).send(closed)
   })
   registerFileReads(app, db, cfg, user)
   return app

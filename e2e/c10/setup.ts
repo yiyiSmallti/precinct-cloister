@@ -1,6 +1,7 @@
 import { readFileSync, mkdtempSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
+import { createServer, connect, type Socket, type AddressInfo } from 'node:net'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 const url = 'http://gitea:3000',
@@ -68,8 +69,30 @@ export async function setupGitea() {
     })
   ).json()
   let bridge: ReturnType<typeof spawn> | undefined
+  // Only the project service uses this TCP path. The independent Gitea observer
+  // can still inspect the real PR and its queue during a project-side partition.
+  let disconnected = false
+  const sockets = new Set<Socket>()
+  const link = createServer((socket) => {
+    if (disconnected) {
+      socket.destroy()
+      return
+    }
+    const peer = connect({ host: 'gitea', port: 3000 })
+    sockets.add(socket)
+    socket.on('close', () => {
+      sockets.delete(socket)
+      peer.destroy()
+    })
+    peer.on('close', () => socket.destroy())
+    socket.on('error', () => peer.destroy())
+    peer.on('error', () => socket.destroy())
+    socket.pipe(peer).pipe(socket)
+  })
+  link.listen(0, '127.0.0.1')
+  await once(link, 'listening')
   const config = {
-    url,
+    url: 'http://127.0.0.1:' + (link.address() as AddressInfo).port,
     clientId: oauth.client_id,
     clientSecret: oauth.client_secret,
     bot: 'cloister-bot',
@@ -136,7 +159,18 @@ export async function setupGitea() {
       bridge = spawn('/tmp/c10-gateway', ['serve', task], { stdio: ['ignore', 'pipe', 'inherit'] })
       await once(bridge.stdout!, 'data')
     },
-    close: async () => bridge?.kill(),
+    disconnect: () => {
+      disconnected = true
+      for (const socket of sockets) socket.destroy()
+    },
+    reconnect: () => {
+      disconnected = false
+    },
+    close: async () => {
+      bridge?.kill()
+      link.close()
+      for (const socket of sockets) socket.destroy()
+    },
     version: async () => await (await call('GET', '/version')).json(),
     protect: () =>
       call('POST', base + '/branch_protections', {

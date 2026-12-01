@@ -49,13 +49,40 @@ export async function snapshot(
   ).rows[0]
   if (!row) return
   const superseded = row.generation !== row.current_generation || row.ticket_id !== row.current_ticket
-  if (!superseded && ['completed', 'closed'].includes(row.issue_state)) return
+  if (!superseded && row.issue_state === 'completed') return
   const base = '/repos/' + row.repo,
     pullPath = base + '/pulls/'
   let pr
   if (row.pr) pr = await client.request(pullPath + row.pr)
   else pr = (await client.pages(base + '/pulls?state=all&sort=recentupdate')).find((x) => ours(x, row, client))
   if (pr && !ours(pr, row, client)) throw new Problem(409, 'Gitea PR assignment identity changed')
+  if (row.issue_state === 'closed') {
+    // Closing a PR and cancelling Gitea's queued auto-merge are separate operations.
+    // Retry both after a partial failure, including when the PR is already closed.
+    if (pr) {
+      const path = pullPath + pr.number
+      const cancelled = await client.response(path + '/merge', { method: 'DELETE' })
+      if (cancelled.status !== 204 && cancelled.status !== 404)
+        throw new Problem(502, 'Gitea auto-merge cancellation returned ' + cancelled.status)
+      if (pr.state !== 'closed') pr = await client.request(path, json('PATCH', { state: 'closed' }))
+      if (pr.state !== 'closed' || !ours(pr, row, client)) throw new Problem(502, 'Gitea PR closure unconfirmed')
+    }
+    await q.query(
+      `UPDATE gitea_pulls SET terminal=$3,pr=$4,approval_key=NULL
+      WHERE issue_id=$1 AND generation=$2`,
+      [issue, generation, pr?.merged ? 'withdrawn_merged' : 'withdrawn', pr?.number ?? null]
+    )
+    // A queue may have finished on the remote side before it could be cancelled.
+    // Preserve the local withdrawal and surface the observed merge on the board.
+    await q.query(
+      `UPDATE issues SET anomaly=CASE
+      WHEN EXISTS(SELECT FROM gitea_pulls WHERE issue_id=$1 AND terminal IS NULL) THEN 'gitea_retirement_pending'
+      WHEN EXISTS(SELECT FROM gitea_pulls WHERE issue_id=$1 AND terminal='withdrawn_merged') THEN 'gitea_withdrawn_pr_merged'
+      WHEN anomaly='gitea_retirement_pending' THEN NULL ELSE anomaly END WHERE id=$1`,
+      [issue]
+    )
+    return
+  }
   if (superseded) {
     if (pr?.state === 'open') await client.request(pullPath + pr.number, json('PATCH', { state: 'closed' }))
     // A legacy in-flight generation may have inherited the same branch on upgrade.
