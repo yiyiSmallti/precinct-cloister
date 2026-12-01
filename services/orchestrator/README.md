@@ -79,7 +79,9 @@ Project 从当前 Issue 的 generation、Ticket、执行成员和 ready 对应 A
 
 Orchestrator 为项目代码任务签发 `repo.push:<project>/<owner>/<repo>` 和 `repo.pr:<project>/<owner>/<repo>`，写入运行期只读 secrets，JWT 包含 Issue、派单代数、Assignment 和实际 run。Gitea 凭据由项目代理保管。`CLOISTER_PROJECT_URL` 可把沙盒 UDS 的 Git 和项目路由转发到 Project 服务。Dockerfile 安装包装器源文件，启动时复制到容器运行时可访问的 host task 路径，并只读挂载为 `/usr/local/bin/cloister-cli` 与 `/usr/local/bin/git-remote-cloister`。Standalone 部署可传 `CLOISTER_CODE_WRAPPER`，也可在 rootfs 预装上述两个可执行文件。rootfs 需有 Node.js、Git HTTP transport 和包装器 shebang 所用的 `/usr/bin/env`。
 
-验证运行 `node services/orchestrator/e2e/project-workspace.ts`，需要 Linux root、containerd、Go 和可创建临时数据库的 `DATABASE_URL`。可用 `CLOISTER_E2E_REPORT` 指定 JSON 结果输出路径。
+代码任务在暂停或正常退出时创建私有工作树快照。恢复保留原基线、Git 对象、索引、工作区文件、目录权限及工作区内的相对符号链接。普通暂停与 watchdog 都使用该路径。旧版只含 session 的代码快照恢复时返回 `409 code_workspace_unavailable`，任务仍处于原状态。
+
+验证运行 `node services/orchestrator/e2e/project-workspace.ts`，需要 Linux root、containerd、Go、Git 和可创建临时数据库的 `DATABASE_URL`。可用 `CLOISTER_E2E_REPORT` 指定 JSON 结果输出路径。
 
 项目任务默认使用 `/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs`。制作 rootfs 时安装[项目 Worker](../project/worker/README.md)，也可通过 `SANDBOX_PROJECT_CMD` 指定实现同一协议的入口。项目入口读取 `CLOISTER_TASK_FILE` 下的 `project`、`run`、`base_revision` 和已有任务字段，并在 `/workspace` 工作。
 

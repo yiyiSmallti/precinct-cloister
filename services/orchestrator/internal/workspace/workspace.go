@@ -55,13 +55,9 @@ func fetch(ctx context.Context, c *syncclient.Client, user, sha, dest, stageDir 
 		return err
 	}
 	tmp := f.Name()
-	h := sha256.New()
-	err = c.GetBlob(ctx, user, sha, io.MultiWriter(f, h))
+	err = download(ctx, c, user, sha, f)
 	if cerr := f.Close(); err == nil {
 		err = cerr
-	}
-	if err == nil && hex.EncodeToString(h.Sum(nil)) != sha {
-		err = fmt.Errorf("blob %s: digest mismatch", sha)
 	}
 	if err != nil {
 		os.Remove(tmp)
@@ -71,6 +67,17 @@ func fetch(ctx context.Context, c *syncclient.Client, user, sha, dest, stageDir 
 		return err
 	}
 	return os.Rename(tmp, dest)
+}
+
+func download(ctx context.Context, c *syncclient.Client, user, sha string, dest io.Writer) error {
+	h := sha256.New()
+	if err := c.GetBlob(ctx, user, sha, io.MultiWriter(dest, h)); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != sha {
+		return fmt.Errorf("blob %s: digest mismatch", sha)
+	}
+	return nil
 }
 
 // Materialize writes revision n of workspace ws into dir (which should be empty). n = 0 leaves it empty.
@@ -158,7 +165,7 @@ func scan(dir string) ([]localFile, error) {
 }
 
 // upload sends the blobs sync does not have yet.
-func upload(ctx context.Context, c *syncclient.Client, user string, files []localFile) error {
+func upload(ctx context.Context, c *syncclient.Client, user string, files []localFile, open func(string) (*os.File, error)) error {
 	shas := make([]string, 0, len(files))
 	seen := map[string]bool{}
 	for _, f := range files {
@@ -181,7 +188,7 @@ func upload(ctx context.Context, c *syncclient.Client, user string, files []loca
 		if !missing[f.sha] {
 			continue
 		}
-		fh, err := os.Open(f.abs)
+		fh, err := open(f.abs)
 		if err != nil {
 			return err
 		}
@@ -210,7 +217,7 @@ func Archive(ctx context.Context, c *syncclient.Client, user, dir string) ([]syn
 	if err != nil {
 		return nil, err
 	}
-	if err := upload(ctx, c, user, files); err != nil {
+	if err := upload(ctx, c, user, files, os.Open); err != nil {
 		return nil, err
 	}
 	entries := make([]syncclient.Entry, 0, len(files))
@@ -234,7 +241,7 @@ func SaveSessions(ctx context.Context, c *syncclient.Client, user, ws, leaseToke
 			jsonl = append(jsonl, f)
 		}
 	}
-	if err := upload(ctx, c, user, jsonl); err != nil {
+	if err := upload(ctx, c, user, jsonl, os.Open); err != nil {
 		return nil, err
 	}
 	refs := make([]spec.FileRef, 0, len(jsonl))

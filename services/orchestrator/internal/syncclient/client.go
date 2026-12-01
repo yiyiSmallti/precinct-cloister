@@ -17,9 +17,24 @@ import (
 )
 
 type Client struct {
-	Base  string
-	Token string
-	HTTP  *http.Client
+	Base     string
+	Token    string
+	HTTP     *http.Client
+	blobPath string
+}
+
+// CodeSnapshotBlobs scopes the blob methods to a private code task. Workspace APIs retain their usual paths.
+func (c *Client) CodeSnapshotBlobs(namespace string) *Client {
+	scoped := *c
+	scoped.blobPath = "/internal/v1/sync/code-snapshots/" + url.PathEscape(namespace) + "/blobs/"
+	return &scoped
+}
+
+func (c *Client) blobURL(part string) string {
+	if c.blobPath != "" {
+		return c.blobPath + part
+	}
+	return "/v1/sync/blobs/" + part
 }
 
 // APIError is a non-2xx answer from sync (api#/$defs/error).
@@ -137,16 +152,16 @@ func (c *Client) Missing(ctx context.Context, user string, shas []string) ([]str
 	if len(shas) == 0 {
 		return nil, nil
 	}
-	err := c.json(ctx, user, "POST", "/v1/sync/blobs/missing", map[string]any{"sha256": shas}, &out)
+	err := c.json(ctx, user, "POST", c.blobURL("missing"), map[string]any{"sha256": shas}, &out)
 	return out.Missing, err
 }
 
 func (c *Client) PutBlob(ctx context.Context, user, sha string, body io.Reader) error {
-	return c.do(ctx, user, "PUT", "/v1/sync/blobs/"+sha, body, "application/octet-stream", nil)
+	return c.do(ctx, user, "PUT", c.blobURL(sha), body, "application/octet-stream", nil)
 }
 
 func (c *Client) GetBlob(ctx context.Context, user, sha string, w io.Writer) error {
-	return c.do(ctx, user, "GET", "/v1/sync/blobs/"+sha, nil, "", w)
+	return c.do(ctx, user, "GET", c.blobURL(sha), nil, "", w)
 }
 
 func (c *Client) Stream(ctx context.Context, user, ws, stream string) (*StreamInfo, error) {

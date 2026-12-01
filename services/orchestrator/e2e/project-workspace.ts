@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { readdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmod, mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { connect } from '@precinct/cloister-access/db'
@@ -61,6 +61,18 @@ const promote = async (p: any) => (await db.query(
   'SELECT * FROM sync_promote_project_revision($1,$2,$3,$4,$5,$6,$7,$8)',
   [p.project_id, p.workspace_id, p.issue_id, p.task_id, p.assignment_id, p.run, p.round, p.proposal_id]
 )).rows[0]
+
+const ctr = (...args: string[]) => execFileSync('ctr', ['--address',
+  process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', '--namespace', env.namespace, ...args
+], { encoding: 'utf8' })
+function mountedWorkspace(task: string, run: number): string {
+  const container = JSON.parse(ctr('containers', 'info', task + '-r' + run))
+  return (container.Spec ?? container.spec).mounts.find((mount: any) => mount.destination === '/workspace').source
+}
+function git(dir: string, ...args: string[]) {
+  return execFileSync('git', ['-c', 'safe.directory=' + dir, '-c', 'user.name=Project Worker',
+    '-c', 'user.email=worker@example.test', '-C', dir, ...args], { encoding: 'utf8' })
+}
 
 try {
   await sync('PUT', '/v1/sync/workspaces/' + project, 201, { name: 'Project', data_class: 'internal' })
@@ -140,8 +152,7 @@ try {
 
   const code = await orch('POST', '', 201, taskBody('code_task', 'wait for PR', 'code'))
   assert.equal(code.run, 1)
-  const shell = execFileSync('ctr', ['--address', process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock',
-    '--namespace', env.namespace, 'tasks', 'exec', '--exec-id', 'inspect-code-wrapper', 'code_task-r1',
+  const shell = ctr('tasks', 'exec', '--exec-id', 'inspect-code-wrapper', 'code_task-r1',
     '/usr/local/bin/node', '-e', `const fs=require('node:fs')
       const paths=['/usr/local/bin/cloister-cli','/usr/local/bin/git-remote-cloister']
       const mounts=fs.readFileSync('/proc/self/mountinfo','utf8').split(String.fromCharCode(10)).map(l=>l.split(' '))
@@ -149,7 +160,7 @@ try {
         if (!(fs.statSync(p).mode & 0o111)) throw Error('wrapper is not executable')
         if (!mounts.some(m=>m[4]===p && m[5].split(',').includes('ro'))) throw Error('wrapper mount is not read-only')
       }
-      process.stdout.write('wrappers mounted')`], { encoding: 'utf8' })
+      process.stdout.write('wrappers mounted')`)
   assert.equal(shell, 'wrappers mounted')
   const directory = join(env.secretsRoot, 'code_task-r1', 'business')
   const scopes = ['repo.pr', 'repo.push']
@@ -163,9 +174,113 @@ try {
     assert.equal(claims.run, 1)
     assert.equal(claims.task_id, 'code_task')
   }
-  await orch('POST', '/code_task/cancel', 200)
+  const worktree = mountedWorkspace('code_task', 1)
+  git(worktree, 'init', '--initial-branch=issue-code')
+  await writeFile(join(worktree, 'tracked.txt'), 'local commit\n')
+  git(worktree, 'add', 'tracked.txt')
+  git(worktree, 'commit', '-m', 'unpushed commit')
+  const commit = git(worktree, 'rev-parse', 'HEAD').trim()
+  await writeFile(join(worktree, 'tracked.txt'), 'staged delta\n')
+  git(worktree, 'add', 'tracked.txt')
+  await writeFile(join(worktree, 'tracked.txt'), 'unstaged delta\n')
+  const privateText = 'private-untracked-' + randomUUID()
+  await writeFile(join(worktree, 'private.sh'), privateText, { mode: 0o751 })
+  await mkdir(join(worktree, 'empty'))
+  await chmod(join(worktree, 'empty'), 0o710)
+  await symlink('tracked.txt', join(worktree, 'source-link'))
+  const status = git(worktree, 'status', '--porcelain=v1')
+
+  // Watchdog uses this same pause endpoint with expected_run.
+  const paused = await orch('POST', '/code_task/pause', 200, { expected_run: 1 })
   await assert.rejects(readdir(directory), { code: 'ENOENT' })
-  checks.push('code task gets two read-only executable wrapper mounts and scoped credential files, which are removed at cancellation')
+  await assert.rejects(stat(worktree), { code: 'ENOENT' })
+  const advance = await orch('POST', '', 201, taskBody('advance_while_paused', 'advance the public workspace'))
+  assert.equal(advance.base_revision, 3)
+  await waitState('advance_while_paused', 1, 'finished')
+  const newer = await orch('POST', '/advance_while_paused/project/propose', 201, request('advance_while_paused', 1, 1))
+  assert.equal((await promote(newer)).revision, 4)
+
+  await orch('POST', '/code_task/project/resume', 404, { ...request('code_task', 1, 0), project_id: randomUUID() })
+  const resumedCode = await orch('POST', '/code_task/project/resume', 200, request('code_task', 1, 0))
+  assert.equal(resumedCode.session_id, paused.session_id)
+  assert.equal(resumedCode.run, 2)
+  const worktreeAgain = mountedWorkspace('code_task', 2)
+  assert.notEqual(worktreeAgain, worktree)
+  await stat(join(worktreeAgain, '.git', 'HEAD'))
+  assert.equal(resumedCode.base_revision, 3)
+  assert.equal(git(worktreeAgain, 'rev-parse', 'HEAD').trim(), commit)
+  assert.equal(git(worktreeAgain, 'branch', '--show-current').trim(), 'issue-code')
+  assert.equal(git(worktreeAgain, 'show', ':tracked.txt'), 'staged delta\n')
+  assert.equal(git(worktreeAgain, 'status', '--porcelain=v1'), status)
+  assert.equal(await readFile(join(worktreeAgain, 'tracked.txt'), 'utf8'), 'unstaged delta\n')
+  assert.equal(await readFile(join(worktreeAgain, 'private.sh'), 'utf8'), privateText)
+  assert.equal(await readlink(join(worktreeAgain, 'source-link')), 'tracked.txt')
+  assert.deepEqual(await readdir(join(worktreeAgain, 'empty')), [])
+  assert.equal((await stat(join(worktreeAgain, 'private.sh'))).mode & 0o777, 0o751)
+  assert.equal((await stat(join(worktreeAgain, 'empty'))).mode & 0o777, 0o710)
+  const checkWorker = JSON.parse(ctr('tasks', 'exec', '--user', '1000:1000', '--exec-id', 'inspect-restored-checkout',
+    'code_task-r2', '/usr/local/bin/node', '-e', `const fs=require('node:fs')
+      const task=JSON.parse(fs.readFileSync('/home/dsh/.cloister/task.json','utf8'))
+      const session=fs.readFileSync('/home/dsh/sessions/'+task.session_id+'.jsonl','utf8')
+      process.stdout.write(JSON.stringify({source:fs.readFileSync('/workspace/source-link','utf8'),session}))`))
+  assert.equal(checkWorker.source, 'unstaged delta\n')
+  assert.match(checkWorker.session, /"text":"wait for PR"/)
+  const sha = createHash('sha256').update(privateText).digest('hex')
+  for (const user of ['project:' + project, 'member', 'other_member', 'project:' + randomUUID()]) {
+    const res = await fetch(env.sync + '/v1/sync/blobs/' + sha, { headers: {
+      authorization: 'Bearer ' + env.serviceToken, 'x-cloister-on-behalf-of': user
+    } })
+    assert.equal(res.status, 404, user)
+    await res.body?.cancel()
+  }
+  const ref = (await db.query('SELECT namespace FROM code_snapshot_blob_refs WHERE sha256=$1', [sha])).rows[0]
+  const privateBlob = (namespace: string) => env.sync + '/internal/v1/sync/code-snapshots/' + namespace + '/blobs/' + sha
+  const member = await env.enroll('zhangsan', 'Code snapshot privacy check')
+  const denied = await fetch(privateBlob(ref.namespace), { headers: { authorization: 'Bearer ' + member.token } })
+  assert.equal(denied.status, 401)
+  await denied.body?.cancel()
+  const unrelated = await fetch(privateBlob('a'.repeat(64)), { headers: { authorization: 'Bearer ' + env.serviceToken } })
+  assert.equal(unrelated.status, 404)
+  await unrelated.body?.cancel()
+  assert.equal((await db.query("SELECT 1 FROM project_revision_proposals WHERE task_id='code_task'")).rowCount, 0)
+  const head = await sync('GET', '/v1/sync/workspaces/' + project + '/revisions/latest', 200)
+  assert.equal(head.revision, 4)
+  assert.ok(!head.entries.some((entry: any) => entry.path === 'private.sh' || entry.path.startsWith('.git/')))
+  const replayResume = await orch('POST', '/code_task/project/resume', 200, request('code_task', 1, 0))
+  assert.equal(replayResume.run, 2)
+
+  const pausedAgain = await orch('POST', '/code_task/pause', 200, { expected_run: 2 })
+  const original = (await db.query('SELECT entries FROM code_workspace_snapshots WHERE snapshot_id=$1', [pausedAgain.snapshot_id])).rows[0].entries
+  const file = original.find((entry: any) => entry.path === 'tracked.txt')
+  for (const damaged of [
+    { ...file, path: '../outside-code-worktree' },
+    { ...file, path: 'source-link/child.txt' },
+    { path: 'external', kind: 'symlink', mode: 0o777, target: '../../outside-code-worktree' }
+  ]) {
+    await db.query('UPDATE code_workspace_snapshots SET entries=$2 WHERE snapshot_id=$1',
+      [pausedAgain.snapshot_id, JSON.stringify([...original, damaged])])
+    const refusal = await orch('POST', '/code_task/project/resume', 500, request('code_task', 2, 0))
+    assert.match(refusal.message, /invalid code snapshot entry|unsafe code snapshot symlink|has no directory parent/)
+    assert.equal((await orch('GET', '/code_task', 200)).state, 'paused')
+  }
+  await db.query('UPDATE code_workspace_snapshots SET entries=$2 WHERE snapshot_id=$1', [pausedAgain.snapshot_id, JSON.stringify(original)])
+
+  // Emulate a pre-migration snapshot row, which contained the session but no worktree.
+  const legacy = 'snap_legacy_code'
+  await db.query("INSERT INTO task_snapshots(snapshot_id,task_id,org_user_id,snapshot) VALUES ($1,'code_task','member',$2)",
+    [legacy, { ...pausedAgain, snapshot_id: legacy }])
+  await db.query("UPDATE tasks SET snapshot_id=$1 WHERE task_id='code_task'", [legacy])
+  const legacyResult = await orch('POST', '/code_task/project/resume', 409, request('code_task', 2, 0))
+  assert.equal(legacyResult.error, 'code_workspace_unavailable')
+  assert.equal((await orch('GET', '/code_task', 200)).state, 'paused')
+  await orch('POST', '/code_task/cancel', 200)
+  evidence.codePauseResume = {
+    beforeRun: 1, resumedRun: resumedCode.run, originalBase: resumedCode.base_revision, formalHead: head.revision,
+    localCommit: commit, gitStatus: status.trimEnd(), historicalResume: legacyResult.error,
+  }
+  checks.push('code watchdog pause and resume restore the private Git worktree and session across project head advances')
+  checks.push('code snapshots keep unpushed work out of project revisions and member blob namespaces, and old snapshots fail explicitly')
+  checks.push('workers cannot restore tampered paths, escaping symlinks, or children of symlinks')
 } finally {
   await db.end()
   await env.stop()

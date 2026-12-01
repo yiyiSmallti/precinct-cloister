@@ -226,9 +226,14 @@ func (s *Store) Events(ctx context.Context, taskID string, after, limit int) ([]
 	return out, rows.Err()
 }
 
+const insertSnapshot = "INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)"
+
 func (s *Store) PutSnapshot(ctx context.Context, sn *spec.Snapshot, orgUserID string) error {
-	b, _ := json.Marshal(sn)
-	_, err := s.DB.Exec(ctx, "INSERT INTO task_snapshots(snapshot_id, task_id, org_user_id, snapshot) VALUES ($1, $2, $3, $4)", sn.SnapshotID, sn.TaskID, orgUserID, b)
+	b, err := json.Marshal(sn)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(ctx, insertSnapshot, sn.SnapshotID, sn.TaskID, orgUserID, b)
 	return err
 }
 

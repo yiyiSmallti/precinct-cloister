@@ -146,6 +146,16 @@ type Snapshot struct {
 	ProjectArchive *ProjectProposal `json:"project_archive,omitempty"`
 }
 
+// CodeWorkspaceEntry is private snapshot metadata. These entries never become project revisions.
+type CodeWorkspaceEntry struct {
+	Path   string `json:"path"`
+	Kind   string `json:"kind"`
+	Mode   uint32 `json:"mode"`
+	SHA256 string `json:"sha256,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	Target string `json:"target,omitempty"`
+}
+
 type ProfileLock struct {
 	Profile    string       `json:"profile"`
 	DshVersion string       `json:"dsh_version"`

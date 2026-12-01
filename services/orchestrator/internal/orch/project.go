@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -110,6 +111,13 @@ func projectUser(t *store.Task) string {
 	return "project:" + t.Spec.Project.ProjectID
 }
 
+func (m *Manager) codeSnapshotBlobs(t *store.Task) *syncclient.Client {
+	p := t.Spec.Project
+	binding := strings.Join([]string{t.Spec.OrgID, t.Spec.OrgUserID, p.ProjectID, p.IssueID,
+		p.AssignmentID, strconv.Itoa(p.Generation), p.Repo, t.TaskID}, "\x00")
+	return m.sync.CodeSnapshotBlobs(fmt.Sprintf("%x", sha256.Sum256([]byte(binding))))
+}
+
 func projectRepoScopes(p *spec.ProjectTask) []string {
 	if p == nil || p.Kind != "code" {
 		return nil
@@ -141,7 +149,20 @@ func projectSyncError(err error) error {
 
 func (m *Manager) materializeProject(ctx context.Context, t *store.Task, snap *spec.Snapshot, ws, home string) error {
 	user := projectUser(t)
-	if snap != nil && snap.ProjectArchive != nil && snap.Revision == t.BaseRev {
+	if snap != nil && t.Spec.Project.Kind == "code" {
+		// start has advanced the run in memory. Only the snapshot of the preceding run can be restored.
+		entries, err := m.st.CodeSnapshot(ctx, t, snap.SnapshotID, t.Run-1)
+		if errors.Is(err, store.ErrNotFound) {
+			return &Error{409, "code_workspace_unavailable", "this code snapshot has no private worktree for the current assignment and run"}
+		}
+		if err != nil {
+			return fmt.Errorf("read private code snapshot: %w", err)
+		}
+		if err := workspace.RestoreCode(ctx, m.codeSnapshotBlobs(t), ws, entries); err != nil {
+			return fmt.Errorf("restore private code snapshot: %w", err)
+		}
+		t.BaseRev, t.Spec.WorkspaceSource.Revision = snap.Revision, snap.Revision
+	} else if snap != nil && snap.ProjectArchive != nil && snap.Revision == t.BaseRev {
 		entries, err := m.sync.ProjectManifest(ctx, snap.ProjectArchive)
 		if err != nil {
 			return fmt.Errorf("read project snapshot: %w", err)
@@ -198,6 +219,13 @@ func (m *Manager) archiveProject(ctx context.Context, t *store.Task, ws, home, s
 	}
 	if sn.ProfileLock.Bundles == nil {
 		sn.ProfileLock.Bundles = []spec.PackagePin{}
+	}
+	if t.Spec.Project.Kind == "code" && (state == "finished" || state == "paused") {
+		entries, err := workspace.ArchiveCode(ctx, m.codeSnapshotBlobs(t), ws)
+		if err != nil {
+			return nil, fmt.Errorf("archive private code workspace: %w", err)
+		}
+		return sn, m.st.PutCodeSnapshot(ctx, t, sn, entries)
 	}
 	return sn, m.st.PutSnapshot(ctx, sn, t.Spec.OrgUserID)
 }
@@ -362,8 +390,8 @@ func (m *Manager) checkpointEntries(ctx context.Context, t *store.Task, r *run) 
 	return collect()
 }
 
-// RebaseProject keeps the original task, ticket, assignment and session. The next run starts
-// from the registered head, using the archived draft only if it already sits on that head.
+// RebaseProject keeps the original task, ticket, assignment and session. File tasks follow the
+// registered head. Code tasks keep their private worktree and its original base revision.
 func (m *Manager) RebaseProject(ctx context.Context, id string, req spec.ProjectCheckpoint, resumeOnly bool) (*store.Task, error) {
 	defer m.lock(id)()
 	t, err := m.projectTask(ctx, id, req)
@@ -396,7 +424,12 @@ func (m *Manager) RebaseProject(ctx context.Context, id string, req spec.Project
 			return nil, err
 		}
 	} else {
-		snap, _, err = m.st.GetSnapshot(ctx, t.SnapshotID)
+		var owner string
+		snap, owner, err = m.st.GetSnapshot(ctx, t.SnapshotID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (snap.TaskID != t.TaskID ||
+			snap.WorkspaceID != t.Spec.WorkspaceID || snap.SessionID != t.SessionID || owner != t.Spec.OrgUserID)) {
+			return nil, &Error{404, "not_found", "project snapshot not found for the current task"}
+		}
 		if err != nil {
 			return nil, err
 		}

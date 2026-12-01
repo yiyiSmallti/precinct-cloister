@@ -558,11 +558,12 @@ func (m *Manager) finish(ctx context.Context, t *store.Task, r *run, state strin
 		return nil, err
 	}
 	m.handBack(ctx, t)
-	m.teardown(r, true)
-	m.setRun(t.TaskID, nil)
 	t.State, t.SnapshotID = state, snap.SnapshotID
 	t.ProjectArchive = snap.ProjectArchive
-	if err := m.st.PutTask(ctx, t); err != nil {
+	err = m.st.PutTask(ctx, t)
+	m.teardown(r, err == nil)
+	m.setRun(t.TaskID, nil)
+	if err != nil {
 		return nil, err
 	}
 	switch state {

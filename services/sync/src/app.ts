@@ -214,39 +214,52 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return reply.code(created ? 201 : 200).send(workspaceView(r.rows[0]))
   })
 
-  app.post('/v1/sync/blobs/missing', async req => {
-    const a = await orgAuth(req)
-    const b = body(req, 'api#/$defs/blobs_missing_request')
-    const have = await db.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2)', [a.user, b.sha256])
-    const got = new Set(have.rows.map(r => r.sha256))
-    return { missing: [...new Set<string>(b.sha256)].filter(h => !got.has(h)) }
-  })
+  function registerBlobRoutes(prefix: string, scope: (req: FastifyRequest) => Promise<string>, privateCodeSnapshot = false) {
+    const refs = privateCodeSnapshot ? 'code_snapshot_blob_refs' : 'blob_refs'
+    const key = privateCodeSnapshot ? 'namespace' : 'org_user_id'
+    app.post(prefix + '/missing', async req => {
+      const id = await scope(req)
+      const b = body(req, 'api#/$defs/blobs_missing_request')
+      const have = await db.query(`SELECT sha256 FROM ${refs} WHERE ${key} = $1 AND sha256 = ANY($2)`, [id, b.sha256])
+      const got = new Set(have.rows.map(r => r.sha256))
+      return { missing: [...new Set<string>(b.sha256)].filter(h => !got.has(h)) }
+    })
 
-  app.put('/v1/sync/blobs/:sha', async req => {
-    const a = await orgAuth(req)
-    const sha = params(req).sha
-    if (!SHA_RE.test(sha)) throw new HttpError(400, 'invalid_request', 'sha256 must be 64 lowercase hex characters')
-    const src = req.body as Readable | undefined
-    if (!src || typeof (src as any).pipe !== 'function') throw new HttpError(400, 'invalid_request', 'send the bytes as application/octet-stream')
-    // The bytes are always hashed, even when the blob is already stored: knowing a hash is not enough to gain access.
-    let size: number
-    try { size = await blobs.put(sha, src, cfg.blobMaxBytes) } catch (e) {
-      if (e instanceof DigestMismatch) throw new HttpError(400, 'invalid_request', e.message)
-      if (e instanceof TooLarge) throw new HttpError(413, 'invalid_request', e.message)
-      throw e
-    }
-    await db.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, size])
-    await db.query('INSERT INTO blob_refs(org_user_id, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING', [a.user, sha])
-    return { kind: 'blob', sha256: sha, size }
-  })
+    app.put(prefix + '/:sha', async req => {
+      const id = await scope(req)
+      const sha = params(req).sha
+      if (!SHA_RE.test(sha)) throw new HttpError(400, 'invalid_request', 'sha256 must be 64 lowercase hex characters')
+      const src = req.body as Readable | undefined
+      if (!src || typeof (src as any).pipe !== 'function') throw new HttpError(400, 'invalid_request', 'send the bytes as application/octet-stream')
+      // The bytes are always hashed, even when the blob is already stored: knowing a hash is not enough to gain access.
+      let size: number
+      try { size = await blobs.put(sha, src, cfg.blobMaxBytes) } catch (e) {
+        if (e instanceof DigestMismatch) throw new HttpError(400, 'invalid_request', e.message)
+        if (e instanceof TooLarge) throw new HttpError(413, 'invalid_request', e.message)
+        throw e
+      }
+      await db.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, size])
+      await db.query(`INSERT INTO ${refs}(${key}, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, sha])
+      return { kind: 'blob', sha256: sha, size }
+    })
 
-  app.get('/v1/sync/blobs/:sha', async (req, reply) => {
-    const a = await orgAuth(req)
-    const r = await db.query('SELECT b.size FROM blob_refs r JOIN blobs b USING (sha256) WHERE r.org_user_id = $1 AND r.sha256 = $2', [a.user, params(req).sha])
-    if (!r.rowCount) throw new HttpError(404, 'not_found', 'blob not found')
-    reply.header('content-type', 'application/octet-stream').header('content-length', String(r.rows[0].size))
-    return reply.send(blobs.read(params(req).sha))
-  })
+    app.get(prefix + '/:sha', async (req, reply) => {
+      const id = await scope(req)
+      const sha = params(req).sha
+      const r = await db.query(`SELECT b.size FROM ${refs} r JOIN blobs b USING (sha256) WHERE r.${key} = $1 AND r.sha256 = $2`, [id, sha])
+      if (!r.rowCount) throw new HttpError(404, 'not_found', 'blob not found')
+      if (privateCodeSnapshot) reply.header('cache-control', 'private, no-store')
+      reply.header('content-type', 'application/octet-stream').header('content-length', String(r.rows[0].size))
+      return reply.send(blobs.read(sha))
+    })
+  }
+  registerBlobRoutes('/v1/sync/blobs', async req => (await orgAuth(req)).user)
+  registerBlobRoutes('/internal/v1/sync/code-snapshots/:namespace/blobs', async req => {
+    if (!isService(req)) throw new HttpError(401, 'unauthorized', 'service token required')
+    const id = params(req).namespace
+    if (!SHA_RE.test(id)) throw new HttpError(404, 'not_found', 'snapshot namespace not found')
+    return id
+  }, true)
 
   // ---------- revisions ----------
   const revisionView = (r: any) => ({

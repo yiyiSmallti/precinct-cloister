@@ -14,6 +14,11 @@ const note = text => fs.appendFileSync(session, JSON.stringify({ text }) + '\n')
 
 async function main() {
   note(task.prompt)
+  if (task.resumed && task.project.kind === 'code') {
+    emit({ type: 'waiting', summary: 'code worker resumed with ' + previous + ' prior session lines' })
+    for await (const _ of createInterface({ input: process.stdin })) {}
+    return
+  }
   if (task.resumed) {
     fs.writeFileSync('resume-check.txt', 'prior_session_lines=' + previous + '\n')
     fs.appendFileSync('notes.md', 'rebased worker\n')
