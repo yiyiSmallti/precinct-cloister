@@ -1,7 +1,7 @@
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import { Flow, lockIssue } from './flow.ts'
-import { deliver } from './deliveries.ts'
+import { deliver, nextFileRound } from './deliveries.ts'
 import { projectChanges } from './projection.ts'
 
 const post = (url: string, token: string, body: object) =>
@@ -116,11 +116,19 @@ async function checkpoint(db: Db, cfg: Config, flow: Flow) {
         )
       ).rows
       if (t.length !== 1) return
-      await c.query(
-        'UPDATE project_checkpoints SET task_id=$4,run=$5 WHERE issue_id=$1 AND generation=$2 AND round=$3',
-        [k.issue_id, k.generation, k.round, t[0].task_id, t[0].run]
+      // Repair queued work persisted by older allocators. Keep an already materialized
+      // proposal of this task attached to its round, including when the HTTP reply was lost.
+      const floor = await nextFileRound(c, t[0].project_id, k.issue_id, k.generation)
+      const updated = await c.query(
+        `UPDATE project_checkpoints SET task_id=$4, run=$5, round=CASE
+           WHEN round >= $6 OR EXISTS (SELECT 1 FROM project_revision_proposals
+             WHERE project_id=$7 AND workspace_id=$7 AND issue_id=$1 AND generation=$2 AND round=$3
+               AND task_id=$4 AND run=$5 AND assignment_id=$8 AND state='proposed')
+           THEN round ELSE $6 END
+         WHERE issue_id=$1 AND generation=$2 AND round=$3 RETURNING round`,
+        [k.issue_id, k.generation, k.round, t[0].task_id, t[0].run, floor, t[0].project_id, k.assignment_id]
       )
-      return { ...k, ...t[0] }
+      return { ...k, ...t[0], round: updated.rows[0].round }
     })
     if (!claim) continue
     const k = claim

@@ -91,7 +91,9 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   // whichever arrives first. A report can never select a task, revision, or round for approval.
   await c.query(
     `INSERT INTO project_checkpoints(issue_id,generation,round,assignment_id,report_key,paths,source_event_id)
-    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+    SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (
+      SELECT 1 FROM project_checkpoints WHERE issue_id=$1 AND generation=$2
+    ) ON CONFLICT DO NOTHING`,
     [i.id, i.generation, round, a.id, key, JSON.stringify(d.paths), sourceEventId]
   )
 }

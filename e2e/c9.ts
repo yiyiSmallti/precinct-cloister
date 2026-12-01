@@ -462,6 +462,38 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
       assert.equal(deliveries(after, id).length, 0)
       assert.equal((await latest(cloud, project.id, old.workspace)).revision, 0)
       evidence.lifecycle.reassigned = stopped
+
+      // The first dispatch already persisted proposal 1, but never created delivery 1.
+      await current.start(0)
+      await ready(current, 2)
+      const reserved = await database.query('SELECT round FROM project_checkpoints WHERE issue_id=$1 AND generation=$2',
+        [id, current.trigger.meta.generation])
+      assert.deepEqual(reserved.rows, [{round: 2}])
+      // Model a queued checkpoint saved by the earlier allocator before an upgrade.
+      await database.query("UPDATE project_checkpoints SET round=1,due=now() WHERE issue_id=$1 AND generation=$2",
+        [id, current.trigger.meta.generation])
+      await within('已保存的冲突轮次重新获得空闲轮次', async () =>
+        (await database.query('SELECT round FROM project_checkpoints WHERE issue_id=$1 AND generation=$2',
+          [id, current.trigger.meta.generation])).rows[0]?.round === 2)
+
+      // Reassign again before proposal 2 is written. The delayed checkpoint can still use
+      // its number, so the next dispatch must reserve 3 and publish only its own files.
+      const offset = assignee.triggers.length
+      ok(await action(project, id, 'assign', {assignee: workerId}), '重新指派正在归档的 Issue')
+      await lifecycle(assignee, 'thread.stop', id, current.ticket)
+      const replacement = await worker(project, id, title, offset)
+      await replacement.accept()
+      await replacement.start(0)
+      await ready(replacement, 3)
+      const proposal = await replacement.proposal(0, 3, 'C9 replacement delivery\n')
+      const inReview = await state(project, id, 'review', replacement.ticket)
+      const items = deliveries(inReview, id)
+      assert.equal(items.length, 1)
+      assert.equal(items[0].round, 3)
+      assert.equal(items[0].reference.proposal_id, proposal.proposal_id)
+      ok(await review(project, id, items[0].id, 'approve', '批准新代的文件'), '批准重新分派后的交付')
+      await state(project, id, 'completed', replacement.ticket)
+      assert.equal(await assertContent(cloud, project.id, project.workspace, 0, 'C9 replacement delivery\n'), 1)
     })
   }
 
