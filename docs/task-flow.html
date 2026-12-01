@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>任务流转图</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --bg:#fbfbfa; --muted:#6b6b6b; --line:#d8d8d4; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#ececea; --bg:#191918; --muted:#a0a09c; --line:#3a3a38; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.65 -apple-system, "PingFang SC", "Hiragino Sans GB", sans-serif; }
+  main { max-width: 1140px; margin: 0 auto; padding: 40px 28px 64px; }
+  h1 { font-size: 24px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 44px 0 8px; }
+  p.lead { color: var(--muted); margin: 0 0 8px; }
+  figure { margin: 18px 0 0; }
+  svg { width: 100%; height: auto; color: var(--fg); font-family: -apple-system, "PingFang SC", sans-serif; }
+  figcaption { color: var(--muted); font-size: 13.5px; margin-top: 8px; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  td:first-child, th:first-child { white-space: nowrap; }
+  ul { padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+<h1>任务流转图（代码平台按 Gitea）</h1>
+<p class="lead">Issue 存在 Cloister 的项目服务里，不放在 Gitea：项目里的任务不全是代码。代码类 Issue 的交付物是 Gitea 上的 PR，PR 正文带回 Issue 的链接；Gitea 的事件经 webhook 回来推动 Issue 状态。图一是所有任务共用的状态机，图二是代码类在 Gitea 上的那一段。</p>
+
+<h2>一、Issue 状态机（四种交付物共用）</h2>
+<figure>
+<svg viewBox="0 0 1080 650" role="img" aria-label="Issue 从提议或新建进入待分派，投递被 bot 接受后到已分派，Worker 开始后进行中，可在等人和进行中之间往返；报告 ready 后进入评审中，批准后完成，对外动作批准后先执行再完成；要求修改回到进行中，失败退回待分派，拒绝或不做了进入已关闭；免评审的任务 ready 直接完成">
+  <defs>
+    <marker id="s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+    <marker id="so" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#ea580c"/></marker>
+  </defs>
+  <!-- states -->
+  <g fill="none" stroke="currentColor" stroke-width="1.2">
+    <rect x="40" y="110" width="130" height="54" rx="27" stroke-dasharray="4 3"/>
+    <rect x="420" y="470" width="130" height="54" rx="27"/>
+    <rect x="780" y="440" width="130" height="54" rx="27"/>
+    <rect x="900" y="545" width="130" height="54" rx="27"/>
+  </g>
+  <g fill="none" stroke="#ea580c" stroke-width="1.8">
+    <rect x="40" y="300" width="130" height="54" rx="27"/>
+    <rect x="230" y="300" width="130" height="54" rx="27"/>
+    <rect x="420" y="300" width="130" height="54" rx="27"/>
+    <rect x="640" y="300" width="130" height="54" rx="27"/>
+    <rect x="900" y="300" width="130" height="54" rx="27"/>
+  </g>
+  <g font-size="13.5" fill="currentColor" text-anchor="middle" font-weight="600">
+    <text x="105" y="134">提议</text>
+    <text x="105" y="324">待分派</text>
+    <text x="295" y="324">已分派</text>
+    <text x="485" y="324">进行中</text>
+    <text x="705" y="324">评审中</text>
+    <text x="965" y="324">已完成</text>
+    <text x="485" y="494">等人 / 受阻</text>
+    <text x="845" y="464">执行动作</text>
+    <text x="965" y="569">已关闭</text>
+  </g>
+  <g font-size="11" fill="currentColor" text-anchor="middle" opacity=".7">
+    <text x="105" y="152">总 bot 从群里提的</text>
+    <text x="105" y="342">人新建 / 退回</text>
+    <text x="295" y="342">Assignment 排队</text>
+    <text x="485" y="342">Worker 在跑</text>
+    <text x="705" y="342">交付单 / PR</text>
+    <text x="965" y="342">Ticket ended</text>
+    <text x="485" y="512">占着 Worker 槽</text>
+    <text x="845" y="482">只有对外动作</text>
+    <text x="965" y="587">不做了</text>
+  </g>
+  <!-- main path -->
+  <g fill="none" stroke="#ea580c" stroke-width="1.5" marker-end="url(#so)">
+    <line x1="170" y1="327" x2="230" y2="327"/>
+    <line x1="360" y1="327" x2="420" y2="327"/>
+    <line x1="550" y1="327" x2="640" y2="327"/>
+    <line x1="770" y1="327" x2="900" y2="327"/>
+  </g>
+  <!-- other edges -->
+  <g fill="none" stroke="currentColor" stroke-width="1.1" marker-end="url(#s)">
+    <line x1="80" y1="164" x2="80" y2="300"/>
+    <path d="M280 354 V398 H130 V354"/>
+    <path d="M465 354 V470"/>
+    <path d="M505 470 V354"/>
+    <path d="M495 300 V250 H135 V300"/>
+    <path d="M530 300 V200 H965 V300"/>
+    <path d="M690 354 V410 H545 V354"/>
+    <path d="M730 354 V467 H780"/>
+    <path d="M910 467 H965 V354"/>
+    <path d="M660 354 V572 H900"/>
+    <path d="M70 354 V625 H965 V599"/>
+  </g>
+  <g font-size="11.5" fill="currentColor">
+    <text x="88" y="236">人确认</text>
+    <text x="200" y="318" text-anchor="middle">投递</text>
+    <text x="390" y="318" text-anchor="middle">bot 接受</text>
+    <text x="595" y="318" text-anchor="middle">ready</text>
+    <text x="835" y="318" text-anchor="middle">批准（合并 / 写回 / 采纳）</text>
+    <text x="205" y="414" text-anchor="middle">bot 不接（附原因）</text>
+    <text x="458" y="430" text-anchor="end">waiting / blocked / 停滞</text>
+    <text x="513" y="430">人回复</text>
+    <text x="315" y="244" text-anchor="middle">failed / dropped，或负责人改派</text>
+    <text x="750" y="194" text-anchor="middle">免评审：ready 直接完成</text>
+    <text x="618" y="426" text-anchor="middle">要求修改 / CI 失败</text>
+    <text x="738" y="460">批准</text>
+    <text x="918" y="460">执行成功</text>
+    <text x="780" y="566" text-anchor="middle">拒绝 / PR 未合并就关闭</text>
+    <text x="500" y="619" text-anchor="middle">不做了</text>
+  </g>
+</svg>
+<figcaption>橙色是一条任务正常走完的路径。往回走的线里，退回待分派会结束原 Ticket，下次投递时新建；「要求修改」和 CI 失败留在同一个 Ticket 和 Worker 会话里接着做。对外动作的评审在执行之前，执行失败按 failed 退回待分派。</figcaption>
+</figure>
+
+<table>
+  <tr><th>转换</th><th>谁触发</th><th>机制</th></tr>
+  <tr><td>提议 → 待分派</td><td>人在看板上点确认</td><td>总 bot 只能提议（inferred），人确认后才变成 explicit 请求</td></tr>
+  <tr><td>待分派 → 已分派</td><td>负责人 bot 的 Router 接受</td><td>项目服务经 bot 间投递发 <code>issue.assigned</code>，Eval 接受后建 Ticket + Mandate</td></tr>
+  <tr><td>已分派 → 进行中</td><td>引擎</td><td>WorkerSlots 有空位，Assignment 变 running</td></tr>
+  <tr><td>进行中 ⇄ 等人 / 受阻</td><td>Worker 报告；人回复</td><td><code>waiting</code> / <code>blocked</code>；watchdog 判停滞也进这里并标红；人在 Issue 下的回复经 Subscription 回到 Ticket</td></tr>
+  <tr><td>进行中 → 评审中</td><td>Worker 报 <code>ready</code></td><td>开交付单；代码类就是开 PR（图二）</td></tr>
+  <tr><td>评审中 → 进行中</td><td>评审人；CI</td><td>要求修改或 CI 失败转成这个 Ticket 的 Trigger</td></tr>
+  <tr><td>评审中 → 已完成</td><td>评审人批准</td><td>文件：写回项目工作区；代码：PR 合并；答复：采纳</td></tr>
+  <tr><td>→ 已关闭</td><td>人</td><td>拒绝交付，或 Issue 不做了；在跑的 Ticket 一并结束</td></tr>
+</table>
+
+<h2>二、代码类在 Gitea 上的流转</h2>
+<figure>
+<svg viewBox="0 0 1100 490" role="img" aria-label="Worker 在 issue 分支上提交，经 Cloister 推送并开 PR；Gitea 跑 CI、通知评审人；CI 失败和要求修改都经 webhook 由项目服务转成 Trigger 回到同一个 Worker，Worker 推送后 PR 同步再跑 CI；批准且 CI 通过后合并，pull_request 关闭事件让 Issue 完成">
+  <defs>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+  </defs>
+  <g fill="currentColor" opacity=".05">
+    <rect x="0" y="0" width="1100" height="100"/>
+    <rect x="0" y="236" width="1100" height="110"/>
+  </g>
+  <g font-size="12" fill="currentColor" opacity=".7" font-weight="600">
+    <text x="14" y="55">评审人</text>
+    <text x="14" y="172">Gitea</text>
+    <text x="14" y="294">项目服务</text>
+    <text x="14" y="414">Worker</text>
+  </g>
+  <g fill="none" stroke="currentColor" stroke-width="1.2">
+    <rect x="740" y="22" width="170" height="54" rx="8"/>
+    <rect x="120" y="140" width="170" height="56" rx="8"/>
+    <rect x="460" y="140" width="170" height="56" rx="8"/>
+    <rect x="740" y="140" width="170" height="56" rx="8"/>
+    <rect x="950" y="140" width="130" height="56" rx="8"/>
+    <rect x="120" y="385" width="170" height="56" rx="8"/>
+    <rect x="460" y="385" width="170" height="56" rx="8"/>
+  </g>
+  <g fill="none" stroke="#ea580c" stroke-width="1.7">
+    <rect x="300" y="262" width="150" height="56" rx="8"/>
+    <rect x="590" y="262" width="190" height="56" rx="8"/>
+    <rect x="950" y="262" width="130" height="56" rx="8"/>
+  </g>
+  <g font-size="13" fill="currentColor" text-anchor="middle">
+    <text x="825" y="45" font-weight="600">在 Gitea 上评审</text>
+    <text x="825" y="64" font-size="12">批准 / 要求修改 / 点合并</text>
+    <text x="205" y="164" font-weight="600">PR</text>
+    <text x="205" y="183" font-size="12">issue-&lt;编号&gt; → main</text>
+    <text x="545" y="164" font-weight="600">CI（Gitea Actions）</text>
+    <text x="545" y="183" font-size="12">每次推送都跑</text>
+    <text x="825" y="164" font-weight="600">评审结果</text>
+    <text x="825" y="183" font-size="12">approved / rejected</text>
+    <text x="1015" y="164" font-weight="600">合并</text>
+    <text x="1015" y="183" font-size="12">CI 通过后</text>
+    <text x="375" y="286" font-weight="600">Issue → 评审中</text>
+    <text x="375" y="305" font-size="12">请评审人</text>
+    <text x="685" y="286" font-weight="600">webhook → Trigger</text>
+    <text x="685" y="305" font-size="12">CI 失败、要求修改</text>
+    <text x="1015" y="286" font-weight="600">Issue → 已完成</text>
+    <text x="1015" y="305" font-size="12">Ticket ended</text>
+    <text x="205" y="409" font-weight="600">在分支上提交</text>
+    <text x="205" y="428" font-size="12">任务副本里的仓库</text>
+    <text x="545" y="409" font-weight="600">接着改、再推送</text>
+    <text x="545" y="428" font-size="12">同一 Ticket、同一会话</text>
+  </g>
+  <g fill="none" stroke="currentColor" stroke-width="1.1" marker-end="url(#g)">
+    <line x1="205" y1="385" x2="205" y2="196"/>
+    <path d="M290 412 H375 V318"/>
+    <path d="M375 262 V230 H260 V196"/>
+    <line x1="290" y1="168" x2="460" y2="168"/>
+    <path d="M150 140 V49 H740"/>
+    <line x1="825" y1="76" x2="825" y2="140"/>
+    <path d="M590 196 V262"/>
+    <path d="M790 196 V262"/>
+    <path d="M685 318 V412 H630"/>
+    <path d="M545 385 V196"/>
+    <line x1="910" y1="168" x2="950" y2="168"/>
+    <path d="M910 49 H1015 V140"/>
+    <line x1="1015" y1="196" x2="1015" y2="262"/>
+  </g>
+  <g font-size="11.5" fill="currentColor" opacity=".8">
+    <text x="213" y="300">经 Cloister 推送、开 PR</text>
+    <text x="213" y="316">（沙盒里没有 Gitea 凭据）</text>
+    <text x="298" y="404">报告 ready</text>
+    <text x="268" y="225">指定评审人</text>
+    <text x="375" y="160" text-anchor="middle">触发</text>
+    <text x="445" y="42" text-anchor="middle">请求评审（Gitea 通知 + 企微）</text>
+    <text x="598" y="240">status / workflow_run</text>
+    <text x="798" y="240">pull_request_review_*</text>
+    <text x="693" y="370">回到同一 Ticket</text>
+    <text x="537" y="372" text-anchor="end">pull_request_sync</text>
+    <text x="930" y="160" text-anchor="middle">批准</text>
+    <text x="962" y="42">人点合并</text>
+    <text x="1007" y="236" text-anchor="end">closed（merged）</text>
+  </g>
+</svg>
+<figcaption>评审和 CI 都留在 Gitea 上，开发者照常用 Gitea；看板只读 Gitea 的事件，不复制一份评审。CI 失败和「要求修改」走同一条回路：项目服务收到 webhook 转成 Trigger，回到原来的 Worker 会话，Worker 改完推送，PR 同步、CI 重跑。批准后由人点合并，或者项目服务调合并接口时带 <code>merge_when_checks_succeed</code>，等 CI 通过自动合并。</figcaption>
+</figure>
+
+<table>
+  <tr><th>Gitea 事件（<code>X-Gitea-Event-Type</code>）</th><th>看板上发生什么</th></tr>
+  <tr><td><code>pull_request</code> opened</td><td>把 PR 挂到 Issue 上（PR 正文里的 Issue 链接对上）</td></tr>
+  <tr><td><code>status</code> / <code>workflow_run</code> completed</td><td>交付单上显示 CI 结果；失败时给 Ticket 一个 Trigger，Issue 回到进行中</td></tr>
+  <tr><td><code>pull_request_review_rejected</code></td><td>评审意见作为 Trigger 回到 Ticket，Issue 回到进行中</td></tr>
+  <tr><td><code>pull_request_review_comment</code>、<code>issue_comment</code>（<code>is_pull</code>）</td><td>只作上下文经 Subscription 给 Worker，不改状态</td></tr>
+  <tr><td><code>pull_request_sync</code></td><td>Worker 推了新提交，Issue 回到评审中</td></tr>
+  <tr><td><code>pull_request_review_approved</code></td><td>交付单标「已批准」；配置了自动合并就调合并接口</td></tr>
+  <tr><td><code>pull_request</code> closed（merged）</td><td>Issue 已完成，Ticket 结束，删分支</td></tr>
+  <tr><td><code>pull_request</code> closed（未合并）</td><td>Issue 进已关闭，或由人选退回待分派</td></tr>
+</table>
+
+<h2>按 Gitea 定下来的几处</h2>
+<ul>
+  <li><b>凭据。</b>给 bot 建一个 Gitea 账号，登记一个 OAuth2 应用，授权一次；刷新令牌只存在 Cloister 里，访问令牌一小时过期，用时现换。沙盒只放通 Gatehouse 和 Cloister API，所以 Worker 推送走 Cloister 的 git 代理、开 PR 走 <code>cloister-cli</code>，都用 business_token 鉴权，Gitea 的令牌不进沙盒也不下发到设备。</li>
+  <li><b>权限。</b>bot 账号只拿绑定仓库的写权限；<code>main</code> 设成保护分支，要求 PR、要求一个批准，bot 账号不在直推名单里，所以没有人批准就合不进去。</li>
+  <li><b>评审人。</b>默认是 Issue 创建人，开 PR 时就带上；项目可以配固定评审人。</li>
+  <li><b>迁移之前。</b>还在 Gogs 时只能走上一版的做法：评审在看板上，Gogs 只当仓库。迁到 Gitea 后切到这一版，看板一侧不用改，换的只是代码类交付单的适配器。</li>
+</ul>
+</main>
+</body>
+</html>
