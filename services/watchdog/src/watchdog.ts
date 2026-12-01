@@ -42,7 +42,9 @@ export function judge(events: any[], repeatN: number, stallS: number, runStarted
   }
   const last = events[0]
   const lastAt = last ? new Date(last.ts).getTime() : runStartedAt
-  if (!(last && WAITING.has(last.type)) && now - lastAt >= stallS * 1000) return { rule: 'stall', detail: `已经 ${Math.round((now - lastAt) / 60000) || 1} 分钟没有任何进展` }
+  const waiting = WAITING.has(last?.type) ||
+    (last?.type === 'report' && ['waiting', 'blocked', 'ready'].includes(last.report?.state))
+  if (!waiting && now - lastAt >= stallS * 1000) return { rule: 'stall', detail: `已经 ${Math.round((now - lastAt) / 60000) || 1} 分钟没有任何进展` }
   return undefined
 }
 

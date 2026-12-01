@@ -244,6 +244,24 @@ try {
       { purge: purge.status, last_seq: restarted.json?.last_seq, after: told('tk_after').map(t => t.meta), silent: told('tk_silent').length, turns: told('tk_turns').length })
   }
 
+  if (env.fakeOrch && !real) {
+    const f = env.fakeOrch
+    const waiting: string[] = []
+    for (const state of ['waiting', 'blocked', 'ready']) {
+      const task = await f.addTask('zhangsan', 'ws_c7_report_' + state, 'tkt_c7_report_' + state)
+      await f.emit(task, {type:'report', summary:state, report:{state, summary:state,
+        ...(state === 'ready' ? {deliverable:{kind:'answer',text:'待评审答复'}} : {})}})
+      waiting.push(task)
+    }
+    const working = await f.addTask('zhangsan', 'ws_c7_report_progress', 'tkt_c7_report_progress')
+    await f.emit(working, {type:'report', summary:'working', report:{state:'progress',summary:'working'}})
+    const stalled = await until(async () => (await stateOf(working)) === 'paused', 15000)
+    const states = await Promise.all(waiting.map(stateOf))
+    step('structured waiting, blocked and ready remain running without a pause; a silent progress report still stalls',
+      !!stalled && states.every(s => s === 'running') && !f.pauses.some(p => waiting.includes(p.task)), {states, stalled})
+    for (const task of waiting) await f.finish(task)
+  }
+
   // ---------- health ----------
   const syncProc = env.procs.find(p => p.name === 'sync')!
   syncProc.p.kill('SIGTERM'); await syncProc.exited
