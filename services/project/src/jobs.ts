@@ -2,7 +2,7 @@ import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { deliver, nextFileRound } from './deliveries.ts'
-import { projectChanges } from './projection.ts'
+import { projectChanges, reconcileFileCheckpoint } from './projection.ts'
 
 const post = (url: string, token: string, body: object) =>
   fetch(url, {
@@ -76,16 +76,25 @@ async function sendOne(db: Db, cfg: Config) {
 async function checkpoint(db: Db, cfg: Config, flow: Flow) {
   const due = (
     await db.query(`SELECT k.issue_id,k.generation,k.round FROM project_checkpoints k JOIN issues i ON i.id=k.issue_id
-    WHERE i.generation=k.generation AND i.state IN ('assigned','running','waiting','blocked') AND k.due<=now()
+    WHERE i.generation=k.generation AND i.state IN ('assigned','running','waiting','blocked') AND NOT k.retired AND k.due<=now()
     ORDER BY k.due LIMIT 20`)
   ).rows
   for (const key of due) {
     // Pin a task and run before I/O. A retry cannot capture a later run under an earlier ready report.
     const claim = await tx(db, async (c) => {
+      const current = (
+        await c.query(
+          `SELECT * FROM issues WHERE id=$1 AND generation=$2 AND
+        state IN ('assigned','running','waiting','blocked') FOR UPDATE SKIP LOCKED`,
+          [key.issue_id, key.generation]
+        )
+      ).rows[0]
+      if (!current) return
+      await reconcileFileCheckpoint(c, current)
       const k = (
         await c.query(
           `UPDATE project_checkpoints SET due=now()+interval '3 seconds'
-        WHERE issue_id=$1 AND generation=$2 AND round=$3 AND due<=now() RETURNING *`,
+        WHERE issue_id=$1 AND generation=$2 AND round=$3 AND NOT retired AND due<=now() RETURNING *`,
           [key.issue_id, key.generation, key.round]
         )
       ).rows[0]
@@ -128,7 +137,17 @@ async function checkpoint(db: Db, cfg: Config, flow: Flow) {
              AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.issue_id=$1 AND d.round>=p.round)
          ),greatest($3,$6))
          WHERE issue_id=$1 AND generation=$2 AND round=$3 RETURNING round`,
-        [k.issue_id, k.generation, k.round, t[0].task_id, t[0].run, floor, t[0].project_id, k.assignment_id, t[0].report_seq]
+        [
+          k.issue_id,
+          k.generation,
+          k.round,
+          t[0].task_id,
+          t[0].run,
+          floor,
+          t[0].project_id,
+          k.assignment_id,
+          t[0].report_seq
+        ]
       )
       return { ...k, ...t[0], round: updated.rows[0].round }
     })
@@ -193,8 +212,20 @@ async function checkpoint(db: Db, cfg: Config, flow: Flow) {
         !['assigned', 'running', 'waiting', 'blocked'].includes(i.state)
       )
         return
+      // The task may have resumed during the checkpoint HTTP request. Hold the run
+      // stable until the delivery transaction commits, or let the next poll retire it.
+      if (
+        !(
+          await c.query(
+            `SELECT 1 FROM tasks WHERE task_id=$1 AND run=$2 AND
+        state IN ('running','paused','finished') FOR SHARE`,
+            [k.task_id, k.run]
+          )
+        ).rowCount
+      )
+        return
       const taken = await c.query(
-        'DELETE FROM project_checkpoints WHERE issue_id=$1 AND generation=$2 AND round=$3 RETURNING report_key',
+        'DELETE FROM project_checkpoints WHERE issue_id=$1 AND generation=$2 AND round=$3 AND NOT retired RETURNING report_key',
         [i.id, i.generation, k.round]
       )
       if (!taken.rowCount) return

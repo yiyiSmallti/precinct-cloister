@@ -23,6 +23,85 @@ async function latest(c: Client, user: string, table: string, id: string, seq: s
   )
   return value(result.rows[0]?.change)
 }
+
+// A missing task, report, or proposal can arrive after the bot change. Only a later
+// assignment in this Ticket or authoritative task state can invalidate a queued ready.
+async function retireObsolete(c: Client, i: Issue, ticket: any) {
+  const assignments =
+    ticket?.origin?.triggerId === i.trigger_id && Array.isArray(ticket.assignments)
+      ? ticket.assignments
+          .slice(0, -1)
+          .map((a: any) => a.id)
+          .filter((id: unknown) => typeof id === 'string')
+      : []
+  const retired = await c.query(
+    `UPDATE project_checkpoints k SET retired=true
+    WHERE k.issue_id=$1 AND k.generation=$2 AND NOT k.retired AND (
+      k.assignment_id=ANY($3::text[]) OR EXISTS (
+        SELECT 1 FROM tasks t WHERE t.org_user_id=$4 AND t.workspace_id=$5 AND t.spec->>'ticket_id'=$6
+          AND t.spec->'project' @> jsonb_build_object('project_id',$5::text,'issue_id',k.issue_id,
+            'generation',k.generation,'assignment_id',k.assignment_id,'kind','file')
+          AND (k.task_id IS NULL OR k.task_id=t.task_id)
+          AND (t.state IN ('failed','cancelled') OR k.run<t.run OR EXISTS (
+            SELECT 1 FROM task_events e WHERE e.task_id=t.task_id AND k.source_event_id=t.task_id||':'||e.seq
+              AND e.event->>'type'='report' AND e.event#>>'{report,state}'='ready'
+              AND (e.event->>'run')::int<t.run))))`,
+    [i.id, i.generation, assignments, i.assignee, i.project_id, i.ticket_id]
+  )
+  return Boolean(retired.rowCount)
+}
+
+const reportKey = (assignment: string, report: any) =>
+  JSON.stringify([
+    assignment,
+    typeof report.sourceEventId === 'string' ? report.sourceEventId : report.at,
+    report.state
+  ])
+
+async function reserveFileReport(c: Client, i: Issue, a: any) {
+  const r = a.report
+  const round = await nextRound(c, i)
+  await c.query(
+    `INSERT INTO project_checkpoints(issue_id,generation,round,assignment_id,report_key,paths,source_event_id)
+    SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (
+      SELECT 1 FROM project_checkpoints WHERE issue_id=$1 AND generation=$2 AND (NOT retired OR report_key=$5)
+    ) AND NOT EXISTS (
+      SELECT 1 FROM deliveries WHERE issue_id=$1 AND generation=$2 AND report_key=$5
+    ) ON CONFLICT DO NOTHING`,
+    [
+      i.id,
+      i.generation,
+      round,
+      a.id,
+      reportKey(a.id, r),
+      JSON.stringify(r.deliverable.paths),
+      typeof r.sourceEventId === 'string' ? r.sourceEventId : null
+    ]
+  )
+}
+
+// Revisit the last consumed aggregate after retiring a pre-upgrade checkpoint: the
+// previous projector could already have marked the next ready seen while its slot was busy.
+export async function reconcileFileCheckpoint(c: Client, i: Issue) {
+  const cursor = (await c.query('SELECT last_seq FROM project_bot_cursor WHERE org_user_id=$1', [i.assignee]))
+    .rows[0]
+  const t = cursor && i.ticket_id && (await latest(c, i.assignee, 'ticket', i.ticket_id, cursor.last_seq))
+  if (!(await retireObsolete(c, i, t))) return
+  const a = t?.assignments?.at(-1),
+    r = a?.report
+  if (
+    t?.origin?.triggerId === i.trigger_id &&
+    a?.id &&
+    r?.state === 'ready' &&
+    typeof r.at === 'string' &&
+    r.deliverable?.kind === 'file' &&
+    Array.isArray(r.deliverable.paths) &&
+    r.deliverable.paths.every((p: unknown) => typeof p === 'string')
+  ) {
+    await reserveFileReport(c, i, a)
+  }
+}
+
 async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   if (
     typeof t?.id !== 'string' ||
@@ -38,17 +117,17 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   const a = Array.isArray(t.assignments) && t.assignments.at(-1)
   if (!a?.id) return
   const r = a.report
+  const retired = i.kind === 'file' && (await retireObsolete(c, i, t))
   if (!r && a.state === 'running' && i.state === 'assigned')
     await flow.record(c, i, 'running', 'started', 'project')
   if (!r || typeof r.at !== 'string' || typeof r.state !== 'string') return
-  const sourceEventId = typeof r.sourceEventId === 'string' ? r.sourceEventId : null
-  const key = JSON.stringify([a.id, sourceEventId ?? r.at, r.state])
+  const key = reportKey(a.id, r)
   const mark = await c.query('INSERT INTO project_report_marks VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [
     i.id,
     i.generation,
     key
   ])
-  if (!mark.rowCount) return
+  if (!mark.rowCount && !(retired && r.state === 'ready')) return
   if (r.state === 'dropped' || r.state === 'failed') {
     await flow.unassign(c, i, 'project', String(r.summary || r.state))
     return
@@ -68,7 +147,6 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
     return
   }
   if (i.kind === 'code') return // Only the bound PR can create the delivery.
-  const round = await nextRound(c, i)
   if (i.kind === 'answer') {
     if (
       typeof d.text !== 'string' ||
@@ -80,7 +158,11 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
       })
       return
     }
-    await deliver(c, flow, i, round, key, { kind: 'answer', text: d.text, sources: d.sources ?? [] })
+    await deliver(c, flow, i, await nextRound(c, i), key, {
+      kind: 'answer',
+      text: d.text,
+      sources: d.sources ?? []
+    })
     return
   }
   if (!Array.isArray(d.paths) || d.paths.some((p: any) => typeof p !== 'string')) {
@@ -89,13 +171,7 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   }
   // Record the first ready for this round. A checkpoint job joins it to a trusted cloud task,
   // whichever arrives first. A report can never select a task, revision, or round for approval.
-  await c.query(
-    `INSERT INTO project_checkpoints(issue_id,generation,round,assignment_id,report_key,paths,source_event_id)
-    SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (
-      SELECT 1 FROM project_checkpoints WHERE issue_id=$1 AND generation=$2
-    ) ON CONFLICT DO NOTHING`,
-    [i.id, i.generation, round, a.id, key, JSON.stringify(d.paths), sourceEventId]
-  )
+  await reserveFileReport(c, i, a)
 }
 
 async function apply(c: Client, flow: Flow, user: string, seq: string, change: any) {

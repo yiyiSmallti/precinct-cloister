@@ -9,15 +9,23 @@ import { type Client, Flow, type Issue } from './flow.ts'
 // The current dispatch's checkpoint and its proposal describe the same round and
 // may arrive in either order. Earlier dispatches keep their reservations even if
 // reassignment prevented their proposals from becoming deliveries.
-export async function nextFileRound(c: Client, project: string, issue: string, generation: number): Promise<number> {
-  const result = await c.query(`SELECT coalesce(max(round), 0) + 1 AS next FROM (
+export async function nextFileRound(
+  c: Client,
+  project: string,
+  issue: string,
+  generation: number
+): Promise<number> {
+  const result = await c.query(
+    `SELECT coalesce(max(round), 0) + 1 AS next FROM (
       SELECT max(round) AS round FROM deliveries WHERE issue_id=$1
       UNION ALL
-      SELECT max(round) FROM project_checkpoints WHERE issue_id=$1 AND generation<$2
+      SELECT max(round) FROM project_checkpoints WHERE issue_id=$1 AND (generation<$2 OR (generation=$2 AND retired))
       UNION ALL
       SELECT max(round) FROM project_revision_proposals
         WHERE project_id=$3 AND workspace_id=$3 AND issue_id=$1 AND generation<$2 AND round>0
-    ) AS reservations`, [issue, generation, project])
+    ) AS reservations`,
+    [issue, generation, project]
+  )
   return result.rows[0].next
 }
 

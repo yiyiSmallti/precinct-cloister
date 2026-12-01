@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import pg from 'pg'
 import { call, resetClock, startCloud, step, steps, type CloudEnv } from './cloud-env.ts'
 import { Engine } from './engine.ts'
@@ -497,6 +498,182 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
     })
   }
 
+  async function checkpoints(id: string) {
+    return (await database.query(`SELECT generation,round,assignment_id,task_id,run,source_event_id,last_error,
+      coalesce((to_jsonb(k)->>'retired')::boolean,false) AS retired,
+      due='-infinity'::timestamptz AS forced_due
+      FROM project_checkpoints k WHERE issue_id=$1 ORDER BY generation,round`, [id])).rows
+  }
+
+  async function pendingFile(name: string) {
+    const project = await createProject('C9 ' + name)
+    const id = await createIssue(project, name)
+    const w = await worker(project, id, name)
+    await w.accept()
+    await state(project, id, 'assigned', w.ticket)
+    return { project, id, w }
+  }
+
+  async function approveOnlyCurrent(project: TestProject, id: string, w: Worker, proposal: any, round: number, source: string | null, contents: string) {
+    const snapshot = await state(project, id, 'review', w.ticket)
+    const items = deliveries(snapshot, id)
+    assert.equal(items.length, 1)
+    const delivery = items[0]
+    assert.equal(delivery.round, round)
+    assert.equal(delivery.generation, 1)
+    assert.equal(delivery.reference.proposal_id, proposal.proposal_id)
+    assert.equal(delivery.reference.assignment_id, w.assignment)
+    assert.equal(delivery.reference.run, proposal.run)
+    assert.equal(delivery.reference.source_event_id ?? null, source)
+    if (source) assert.deepEqual(JSON.parse(delivery.report_key), [w.assignment, source, 'ready'])
+    assert.equal((await latest(cloud, project.id, project.workspace)).revision, 0)
+    ok(await review(project, id, delivery.id, 'approve', '批准唯一有效的文件交付'), '审批当前轮交付')
+    await state(project, id, 'completed', w.ticket)
+    assert.equal(await assertContent(cloud, project.id, project.workspace, 0, contents), 1)
+    return delivery
+  }
+
+  async function waitForCheckpoint(id: string, round: number, expected: Record<string, unknown>) {
+    return within(`检查点 ${round} 已匹配 ${JSON.stringify(expected)}`, async () => {
+      const found = (await checkpoints(id)).find(row => row.round === round)
+      if (found && Object.entries(expected).every(([key, value]) => found[key] === value)) return found
+    })
+  }
+
+  async function supersededCheckpoint(mode: 'unbound' | 'bound' | 'assignment' | 'upgrade') {
+    const names = {
+      unbound: '未绑定检查点在原任务恢复到 run 2 后退休，旧 ready 重播不能拦住新轮',
+      bound: '已绑定检查点在原任务恢复到 run 2 后退休，新 ready 可评审',
+      assignment: '同一 Ticket 更换 Assignment 后，旧检查点退休并保留第 1 轮',
+      upgrade: '升级后恢复已复制且被旧投影标记的最新 ready，不重播该事件'
+    }
+    await check(names[mode], async () => {
+      const { project, id, w } = await pendingFile(names[mode])
+      await w.start(0)
+      await state(project, id, 'running', w.ticket)
+      const old = await w.captureReady('C9 obsolete file bytes\n', '旧检查点报告')
+      const record: Record<string, unknown> = evidence.observed[mode] = { old }
+      if (mode === 'unbound') {
+        // Keep the first reservation queued until the test has advanced the task. Only
+        // this fixture's first round is held; the process and its other jobs stay live.
+        await database.query(`CREATE FUNCTION c9_hold_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.issue_id=TG_ARGV[0] AND NEW.round=1 THEN NEW.due='infinity'; END IF;
+            RETURN NEW;
+          END $$`)
+        await database.query(`CREATE TRIGGER c9_hold_checkpoint BEFORE INSERT ON project_checkpoints
+          FOR EACH ROW EXECUTE FUNCTION c9_hold_checkpoint('${id}')`)
+      }
+      let current = w
+      try {
+        const oldReady = await w.publishReady(old)
+        await consumed(database, workerId, oldReady.seq)
+        record.before = await waitForCheckpoint(id, 1, {
+          task_id: mode === 'unbound' ? null : old.task, run: mode === 'unbound' ? null : 1,
+          source_event_id: old.sourceEventId, retired: false
+        })
+        assert.equal(deliveries(await board(project), id).length, 0)
+        if (mode === 'upgrade') {
+          await database.query("UPDATE project_checkpoints SET due='infinity' WHERE issue_id=$1 AND round=1", [id])
+        }
+        if (mode === 'assignment') {
+          current = await w.replaceAssignment(oldReady.change)
+          assert.equal(current.ticket, w.ticket)
+          assert.notEqual(current.assignment, w.assignment)
+          await current.start(0)
+        } else {
+          record.resumed = await w.pauseAndResume(0)
+          const blocked = await w.capturedProposal(old, 0, 1, 409)
+          assert.equal(blocked.error, 'stale_proposal')
+        }
+        const contents = 'C9 approved bytes after ' + mode + '\n'
+        const next = await current.captureReady(contents, '新检查点报告')
+        record.current = next
+        assert.notEqual(next.sourceEventId, old.sourceEventId)
+        if (mode === 'assignment') {
+          assert.notEqual(next.task, old.task)
+          assert.equal(next.run, 1)
+        } else {
+          assert.equal(next.task, old.task)
+          assert.equal(next.assignment, old.assignment)
+          assert.equal(next.run, 2)
+        }
+
+        if (mode === 'upgrade') {
+          // Recreate the persisted upgrade state: real Sync accepted the latest aggregate,
+          // the previous Project marked its report and advanced the cursor, but reserved no slot.
+          await database.query('SELECT pg_advisory_lock(727501,hashtext($1))', [workerId])
+          try {
+            const copied = await current.publishReady(next)
+            const key = JSON.stringify([next.assignment, next.sourceEventId, 'ready'])
+            await database.query('INSERT INTO project_report_marks VALUES($1,1,$2)', [id, key])
+            await database.query('UPDATE project_bot_cursor SET last_seq=$2 WHERE org_user_id=$1', [workerId, copied.seq])
+            assert.deepEqual((await checkpoints(id)).map(k => [k.round,k.retired,k.source_event_id]),
+              [[1,false,old.sourceEventId]])
+            record.copiedSeq = copied.seq
+          } finally {
+            await database.query('SELECT pg_advisory_unlock(727501,hashtext($1))', [workerId])
+          }
+        } else {
+          const copied = await current.publishReady(next)
+          await consumed(database, workerId, copied.seq)
+          if (mode === 'unbound') {
+            // Re-emit the previous event ID in a new aggregate while round 2 is pending.
+            const replay = await w.publishReady(old)
+            await consumed(database, workerId, replay.seq)
+            record.replaySeq = replay.seq
+          }
+        }
+        await database.query("UPDATE project_checkpoints SET due='-infinity' WHERE issue_id=$1 AND round=1", [id])
+        const proposal = await current.capturedProposal(next, 0, 2)
+        record.proposal = proposal
+        try {
+          record.delivery = await approveOnlyCurrent(project, id, current, proposal, 2, next.sourceEventId, contents)
+          if (mode === 'upgrade') {
+            const head = (await database.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id=$1', [workerId])).rows[0]
+            assert.equal(Number(head.last_seq), record.copiedSeq, '恢复前没有新的 Bot 变更或 ready 重播')
+          }
+          const oldRound = await waitForCheckpoint(id, 1, { source_event_id: old.sourceEventId, retired: true, forced_due: true })
+          assert.equal(oldRound.generation, 1)
+          assert.equal(oldRound.assignment_id, old.assignment)
+          assert.deepEqual((await checkpoints(id)).map(k => [k.round,k.retired,k.source_event_id]),
+            [[1,true,old.sourceEventId]])
+        } finally {
+          record.after = await checkpoints(id)
+          record.state = issue(await board(project), id).state
+        }
+      } finally {
+        if (mode === 'unbound') {
+          await database.query('DROP TRIGGER c9_hold_checkpoint ON project_checkpoints')
+          await database.query('DROP FUNCTION c9_hold_checkpoint()')
+        }
+      }
+    })
+  }
+
+  async function temporarilyMissingCheckpoint() {
+    await check('合法检查点等待任务和 proposal 到达，保留原轮次并审批真实文件', async () => {
+      const { project, id, w } = await pendingFile('暂未到达的任务和 proposal')
+      // A legacy engine can replicate ready before the trusted task is visible and without a source event ID.
+      const ready = await w.report('ready', '旧版复制报告等待任务和 proposal', w.deliverable())
+      await consumed(database, workerId, ready.seq)
+      const waiting = await waitForCheckpoint(id, 1, { task_id: null, run: null, source_event_id: null, retired: false })
+      assert.equal(waiting.assignment_id, w.assignment)
+      await database.query("UPDATE project_checkpoints SET due='-infinity' WHERE issue_id=$1 AND round=1", [id])
+      await waitForCheckpoint(id, 1, { task_id: null, retired: false, forced_due: false })
+      assert.equal(deliveries(await board(project), id).length, 0)
+
+      await w.start(0, false)
+      const bound = await waitForCheckpoint(id, 1, { run: 1, retired: false, source_event_id: null })
+      assert(bound.task_id)
+      assert.equal(deliveries(await board(project), id).length, 0)
+      const contents = 'C9 original queued bytes\n'
+      const proposal = await w.proposal(0, 1, contents)
+      const delivery = await approveOnlyCurrent(project, id, w, proposal, 1, null, contents)
+      evidence.observed.temporarilyMissing = { waiting, bound, delivery }
+    })
+  }
+
   async function collect() {
     for (const project of projects) {
       const current = await board(project)
@@ -536,7 +713,7 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
     })
   }
 
-  return { mainReview, declined, proposalDecision, baselineConflict, rejected, reassigned, existingProposal, collect }
+  return { mainReview, declined, proposalDecision, baselineConflict, rejected, reassigned, existingProposal, supersededCheckpoint, temporarilyMissingCheckpoint, collect }
 }
 
 try {
@@ -576,6 +753,10 @@ try {
     assert.equal(observed.result?.acceptMode, 'observe')
   })
   const run = suite(cloud, database, auth!, assignee, orgBot)
+  for (const mode of ['unbound', 'bound', 'assignment', 'upgrade'] as const) {
+    await scenario(() => run.supersededCheckpoint(mode))
+  }
+  await scenario(run.temporarilyMissingCheckpoint)
   await scenario(run.mainReview)
   await scenario(run.declined)
   await scenario(run.proposalDecision)
@@ -598,15 +779,18 @@ try {
 const failed = steps.some(entry => !entry.ok)
 const coverage = [
   '真实进程为 Project、Access、Sync 和 Bothost，使用独立 PostgreSQL 临时库及真实的 Sync blob、变更流、待定 revision、写回和数据库约束。',
-  '企微为本地 HTTP 替身。Router、总 Bot 引擎与 Worker 由 harness 驱动，走 bothost 的 daily RPC；真实 bothost 把任务交给 fake-orch 进程内替身，后者写入真实 tasks 表。基线冲突后，真实 Project 经内部 HTTP 驱动编排器替身在原会话从最新版本开启新 run。文件字节经 Sync 上传。实际容器内执行和模型行为未运行。'
+  '企微为本地 HTTP 替身。Router、总 Bot 引擎与 Worker 由 harness 驱动，走 bothost 的 daily RPC；真实 bothost 把任务交给 fake-orch 进程内替身，后者写入真实 tasks 表。基线冲突后，真实 Project 经内部 HTTP 驱动编排器替身在原会话从最新版本开启新 run。文件字节经 Sync 上传。实际容器内执行和模型行为未运行。',
+  '本次检查点回归以真实 Bothost task.update 的来源事件 ID 写入 Sync。恢复旧版持久状态的分支用测试库游标与去重标记模拟旧投影已消费最新报告，并在任何新 Bot 变更前验证自动补偿。'
 ]
-writeFileSync(new URL('./c9-evidence.json', import.meta.url), JSON.stringify(evidence, null, 2) + '\n')
-writeFileSync(new URL('./c9-report.md', import.meta.url), [
+const reportPath = (filename: string) => process.env.C9_REPORT_DIR
+  ? resolve(process.env.C9_REPORT_DIR, filename) : new URL('./' + filename, import.meta.url)
+writeFileSync(reportPath('c9-evidence.json'), JSON.stringify(evidence, null, 2) + '\n')
+writeFileSync(reportPath('c9-report.md'), [
   '# C9 文件 Issue 端到端验收', '', `运行于 ${now()} · **${failed ? '失败' : '通过'}** · ${steps.filter(entry => entry.ok).length}/${steps.length} 步`,
-  '', ...coverage, '', '运行命令为 `DATABASE_URL=<隔离 PostgreSQL URL> node e2e/c9.ts`。', '',
+  '', ...coverage, '', '运行命令为 `DATABASE_URL=<隔离 PostgreSQL URL> C9_REPORT_DIR=<现存工件目录> node e2e/c9.ts`。', '',
   '证据见同目录 `c9-evidence.json`，包括实际 API 看板、Issue 时间线、交付差异和 PostgreSQL revision 清单。',
   '', '| 步骤 | 结果 | 耗时 ms |', '| --- | --- | --- |',
   ...steps.map(entry => `| ${entry.name} | ${entry.ok ? '通过' : '失败 · ' + (entry.detail ?? '').replaceAll('|', '\\|')} | ${entry.ms} |`), ''
 ].join('\n'))
-console.log(`\n${failed ? 'C9 FAILED' : 'C9 passed'} — e2e/c9-report.md and e2e/c9-evidence.json`)
+console.log(`\n${failed ? 'C9 FAILED' : 'C9 passed'} — ${String(reportPath('c9-report.md'))} and ${String(reportPath('c9-evidence.json'))}`)
 process.exitCode = failed ? 1 : 0

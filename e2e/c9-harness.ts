@@ -29,6 +29,10 @@ export const filename = 'status.txt'
 export const now = () => new Date().toISOString()
 type HttpResponse = Awaited<ReturnType<typeof call>>
 type Change = { table: string; pk: Record<string, string>; op: 'insert' | 'update'; at: string; row: Record<string, string> }
+type CapturedReady = {
+  task: string; run: number; assignment: string; seq: number; sourceEventId: string; capture: string; summary: string
+}
+type AssignmentHistory = { ticket: string; started: string; assignments: Record<string, unknown>[] }
 type ReportState = 'progress' | 'waiting' | 'blocked' | 'ready' | 'failed'
 
 export function ok(response: { status: number; json?: any }, description: string, codes = [200, 201, 202, 204]) {
@@ -73,7 +77,7 @@ function row(table: string, pk: string, value: Record<string, unknown>, op: Chan
 }
 
 export class Worker {
-  readonly ticket = `tkt_${randomUUID()}`
+  readonly ticket: string
   readonly assignment = `asg_${randomUUID()}`
   private task = ''
   private session = ''
@@ -81,6 +85,7 @@ export class Worker {
   readonly started = now()
   private readonly thread: { source: string; id: string }
   private readonly threadKey: string
+  private readonly history: AssignmentHistory
 
   private readonly env: CloudEnv
   private readonly db: pg.Client
@@ -91,7 +96,9 @@ export class Worker {
   readonly issue: string
   readonly trigger: any
 
-  constructor(env: CloudEnv, db: pg.Client, engine: Engine, user: string, project: string, workspace: string, issue: string, trigger: any) {
+  constructor(env: CloudEnv, db: pg.Client, engine: Engine, user: string, project: string, workspace: string, issue: string, trigger: any, history?: AssignmentHistory) {
+    this.ticket = history?.ticket ?? `tkt_${randomUUID()}`
+    this.history = history ?? { ticket: this.ticket, started: this.started, assignments: [] }
     this.env = env
     this.db = db
     this.engine = engine
@@ -111,7 +118,17 @@ export class Worker {
     })])
   }
 
-  async start(parent: number) {
+  async replaceAssignment(previous: Change) {
+    const ticket = JSON.parse(previous.row.value)
+    assert.equal(ticket.id, this.ticket)
+    const history = { ticket: this.ticket, started: this.history.started,
+      assignments: ticket.assignments.map((assignment: object) => ({ ...assignment, state: 'ended', endedAt: now() })) }
+    const worker = new Worker(this.env, this.db, this.engine, this.user, this.project, this.workspace, this.issue, this.trigger, history)
+    await worker.push([worker.ticketRow(undefined, false)])
+    return worker
+  }
+
+  async start(parent: number, announce = true) {
     const response = await this.engine.request('task.launch', {
       taskId: this.assignment, assignmentId: this.assignment, ticketId: this.ticket, triggerId: this.trigger.id,
       title: this.trigger.meta.title, prompt: this.trigger.text
@@ -129,20 +146,20 @@ export class Worker {
     assert.equal(launch.spec.ticket_id, this.ticket)
     this.task = launch.task_id
     this.session = launch.session_id
-    await this.report('progress', '开始修改 status.txt')
+    if (announce) await this.report('progress', '开始修改 status.txt')
   }
 
   private ticketRow(report?: Record<string, unknown>, running = true) {
     const at = typeof report?.at === 'string' ? report.at : now()
     return row('ticket', this.ticket, {
       id: this.ticket, title: this.trigger.text, decisionId: `dcs_${this.ticket}`,
-      assignments: [{
+      assignments: [...this.history.assignments, {
         id: this.assignment, state: running ? 'running' : 'pending', createdAt: this.started,
         ...(running ? { startedAt: this.started } : {}), ...(report ? { report } : {})
       }],
       origin: { triggerId: this.trigger.id, triggerIds: [this.trigger.id] },
       follows: [{ thread: this.threadKey, own: true }], inputs: [], undelivered: [], channels: [],
-      createdAt: this.started, updatedAt: at
+      createdAt: this.history.started, updatedAt: at
     })
   }
 
@@ -181,27 +198,60 @@ export class Worker {
     return response
   }
 
-  async capturedReady(parent: number, round: number, content: string) {
-    const bytes=Buffer.from(content), checksum=sha(bytes), capture=randomUUID()
-    const entries=[{path:filename,sha256:checksum,size:bytes.length}]
-    await sync(this.env,this.project,'PUT','/v1/sync/blobs/'+checksum,bytes)
-    const summary='文件已归档，等待评审'
-    const event=await this.env.fakeOrch!.emit(this.task,{
-      type:'report',run:this.run,summary,report_capture_id:capture,
-      report:{state:'ready',summary,deliverable:this.deliverable()}
+  async captureReady(content: string, summary = '文件已归档，等待评审'): Promise<CapturedReady> {
+    const bytes = Buffer.from(content)
+    const checksum = sha(bytes)
+    const capture = randomUUID()
+    const entries = [{ path: filename, sha256: checksum, size: bytes.length }]
+    await sync(this.env, this.project, 'PUT', '/v1/sync/blobs/' + checksum, bytes)
+    const event = await this.env.fakeOrch!.emit(this.task, {
+      type: 'report', run: this.run, summary, report_capture_id: capture,
+      report: { state: 'ready', summary, deliverable: this.deliverable() }
     })
     assert(event)
-    // The container scenario verifies the real producer. Here its recorded event and manifest
-    // drive the real Sync, Project, device and approval paths, including the event-to-round join.
+    // The worker stand-in provides the immutable manifest the real orchestrator would save with this event.
     await this.db.query('INSERT INTO project_task_report_captures(task_id,seq,run,capture_id,entries) VALUES($1,$2,$3,$4,$5)',
-      [this.task,event.seq,this.run,capture,JSON.stringify(entries)])
-    const proposal=await sync(this.env,this.project,'POST',
-      '/internal/v1/sync/projects/'+this.project+'/workspaces/'+this.workspace+'/proposals',
-      {...this.proposalIdentity(round),parent,report_seq:event.seq})
-    assert.equal(proposal.report_capture_id,capture)
-    const eventId=this.task+':'+event.seq
-    await this.report('ready',summary,this.deliverable(),eventId)
-    return eventId
+      [this.task, event.seq, this.run, capture, JSON.stringify(entries)])
+    const sourceEventId = this.task + ':' + event.seq
+    await within('真实 Bothost 转发 ready 的来源事件 ' + sourceEventId, () => this.engine.got.find(frame =>
+      frame.method === 'task.update' && frame.params.taskId === this.assignment && frame.params.ticketId === this.ticket &&
+      frame.params.event?.id === sourceEventId && frame.params.event?.state === 'ready'))
+    return { task: this.task, run: this.run, assignment: this.assignment, seq: event.seq, sourceEventId, capture, summary }
+  }
+
+  publishReady(report: CapturedReady) {
+    assert.equal(report.assignment, this.assignment)
+    return this.report('ready', report.summary, this.deliverable(), report.sourceEventId)
+  }
+
+  async capturedProposal(report: CapturedReady, parent: number, round: number, status = 201) {
+    const response = await syncRequest(this.env, this.project, 'POST',
+      '/internal/v1/sync/projects/' + this.project + '/workspaces/' + this.workspace + '/proposals', {
+        issue_id: this.issue, task_id: report.task, assignment_id: report.assignment,
+        run: report.run, parent, round, report_seq: report.seq
+      })
+    const proposal = ok(response, 'Sync 写入 ready 来源事件对应的待定版本', [status])
+    if (status === 201) {
+      assert.equal(proposal.report_capture_id, report.capture)
+      assert.equal(proposal.report_seq, report.seq)
+    }
+    return proposal
+  }
+
+  async capturedReady(parent: number, round: number, content: string) {
+    const report = await this.captureReady(content)
+    await this.capturedProposal(report, parent, round)
+    await this.publishReady(report)
+    return report.sourceEventId
+  }
+
+  async pauseAndResume(parent: number) {
+    const path = '/internal/v1/tasks/' + this.task
+    ok(await this.env.svc('POST', path + '/pause', { expected_run: this.run }), '暂停原任务')
+    assert.equal(ok(await this.env.svc('GET', path), '读取暂停状态').state, 'paused')
+    await this.env.fakeOrch!.resume(this.task)
+    assert.equal(ok(await this.env.svc('GET', path), '读取恢复状态').state, 'running')
+    return this.expectRebase(parent)
   }
 
   async expectRebase(parent: number) {
