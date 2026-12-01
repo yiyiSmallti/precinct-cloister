@@ -148,7 +148,6 @@ async function start() {
   await load()
   addEventListener('hashchange', () => {
     S.diff = null
-    scrollTo(0, 0)
     load().catch(fail)
   })
   setInterval(() => {
@@ -163,12 +162,18 @@ function fail(e) {
 
 // ---------- sign-in ----------
 function signIn(login, error) {
-  $('bar').hidden = true
+  $('side').hidden = $('band').hidden = true
   const back = '/board/' + location.hash
   const to = (login || '/v1/access/web/login') + '?return=' + encodeURIComponent(back)
   $('main').replaceChildren(empty('登录项目看板', '用企业微信登录。在 Alcove 加入组织、设备获批的成员可以进入，看到的项目和在 Alcove 里一样。',
     [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
-      h('a', { class: 'btn primary', href: to, text: '用企业微信登录' })]))
+      h('a', { class: 'btn primary', href: to, text: '用企业微信登录' })], 'idle'))
+}
+
+function empty(title, text, action, mood = 'idle') {
+  return h('div', { class: 'center' }, h('div', { class: 'box' },
+    h('div', { class: 'portrait', 'aria-hidden': 'true' }, h('img', { src: `/board/index-${mood}.webp`, alt: '' })),
+    h('h1', { text: title }), h('p', { text }), action))
 }
 
 // ---------- the line every Issue travels ----------
@@ -200,40 +205,104 @@ function reached(issue) {
 function track(issue, big = false) {
   const p = position(issue)
   const dates = big ? reached(issue) : {}
-  const tone = TONE[issue.state] ?? 'idle'
   const note = (i) => (i === 3 && p.rounds ? `${p.rounds} 轮` : i === 2 && p.back ? `退回 ${p.back} 次` : '')
-  return h('ol', { class: 'track' + (big ? ' big' : ''), tone, 'aria-label': `走到「${STAGES[p.stop]}」：${STATES[issue.state]?.[0] ?? issue.state}` },
+  return h('ol', { class: 'track' + (big ? ' big' : ''), tone: TONE[issue.state] ?? 'idle', 'aria-label': `走到「${STAGES[p.stop]}」：${STATES[issue.state]?.[0] ?? issue.state}` },
     STAGES.map((stage, i) => h('li', {
-      class: [i < p.stop ? 'past' : i === p.stop ? 'now' : 'next', i === 0 && !p.proposed ? 'skip' : '', i === p.stop && issue.state === 'closed' ? 'closed' : ''].join(' ')
+      class: [i < p.stop ? 'past' : i === p.stop ? 'now' : 'next', i === 0 && !p.proposed ? 'skip' : '', i === p.stop && issue.state === 'closed' ? 'closed' : ''].join(' '),
+      style: { '--s': String(i) }
     },
     h('span', { class: 'stop' }),
     big && h('span', { class: 'name', text: stage }),
-    big && h('span', { class: 'date', text: dates[i] ? when(dates[i]) : i === p.stop ? STATES[issue.state]?.[0] ?? '' : '' }),
+    big && h('span', { class: 'date', text: dates[i] ? when(dates[i]) : '' }),
     note(i) && h('span', { class: 'mark-n', text: note(i) }))))
 }
 
-// ---------- the bar: the mark, the projects, the people, me ----------
-function renderBar() {
-  const bar = $('bar')
+// ---------- icons (Alcove's line icons) ----------
+const ICONS = {
+  plus: 'M12 5v14M5 12h14', inbox: 'M4 13h4l2 3h4l2-3h4M5 6h14l1 7v5H4v-5z', folder: 'M3 7h6l2 2h10v9H3z'
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(ns, 'path')
+  path.setAttribute('d', ICONS[name])
+  svg.append(path)
+  return svg
+}
+
+// ---------- the sidebar: new Issue, what waits, projects, people, me ----------
+let lastWaiting = -1
+function renderSide() {
+  const side = $('side')
   const waiting = S.board ? S.board.issues.filter((i) => NEEDS[i.state]).length : 0
-  bar.replaceChildren(h('div', { class: 'wrap' },
-    h('div', { class: 'mark' }, h('i', { 'aria-hidden': 'true' }), '项目看板'),
-    h('nav', { class: 'projects', 'aria-label': '项目' },
-      S.projects.map((p) => h('button', { 'aria-current': p.id === S.project?.id ? 'true' : null, onclick: () => go(p.id) },
-        p.name, p.id === S.project?.id && waiting > 0 && h('span', { class: 'count', title: waiting + ' 条轮到人', text: String(waiting) }))),
-      h('button', { class: 'add', onclick: newProject, text: '新建项目' })),
-    S.board && h('div', { class: 'people-filter', role: 'group', 'aria-label': '只看某人负责的' }, S.board.members.map((m) => {
-      const label = m.display_name || m.user_id
-      const b = person(label)
-      return h('button', { class: 'person', 'aria-pressed': S.who === m.user_id ? 'true' : 'false', title: '只看' + label + '负责的',
-        onclick: () => { S.who = S.who === m.user_id ? null : m.user_id; S.shown = { ...LIMITS }; render() } }, b.textContent)
-    })),
-    h('div', { class: 'me' }, person(S.me.display_name), h('span', { class: 'name', text: S.me.display_name || S.me.user_id }),
+  const open = {}
+  for (const i of S.board?.issues ?? []) if (!finished(i)) open[i.assignee] = (open[i.assignee] ?? 0) + 1
+  const badge = waiting > 0 && h('span', { class: 'badge' + (lastWaiting >= 0 && waiting !== lastWaiting ? ' bump' : ''), text: String(waiting) })
+  lastWaiting = waiting
+  side.replaceChildren(...[
+    h('div', { class: 'brand' }, h('img', { src: '/board/index-idle.webp', alt: '' }), '项目看板'),
+    S.project && h('button', { class: 'new', onclick: newIssue }, icon('plus'), '新建 Issue'),
+    S.project && h('button', { class: 'item',
+      onclick: () => { S.scope = 'all'; S.who = null; S.q = ''; go(S.project.id); requestAnimationFrame(() => document.querySelector('.card.needs')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) } },
+    icon('inbox'), h('span', { class: 'label', text: '轮到人的事' }), badge),
+    h('h2', {}, '项目', h('button', { title: '新建项目', 'aria-label': '新建项目', onclick: newProject }, icon('plus'))),
+    h('ul', {}, S.projects.map((p) => h('li', {}, h('button', { class: 'item', 'aria-current': p.id === S.project?.id ? 'true' : null, onclick: () => go(p.id) },
+      icon('folder'), h('span', { class: 'label', text: p.name }))))),
+    S.board && [h('h2', { text: '成员' }),
+      h('ul', {}, S.board.members.map((m) => h('li', {}, h('button', {
+        class: 'item', 'aria-current': S.who === m.user_id ? 'true' : null, title: '只看' + (m.display_name || m.user_id) + '负责的',
+        onclick: () => { S.who = S.who === m.user_id ? null : m.user_id; S.shown = { ...LIMITS }; if (S.issue) go(S.project.id); else render() }
+      }, person(m.display_name || m.user_id), h('span', { class: 'label', text: m.display_name || m.user_id }),
+      h('span', { class: 'n', text: open[m.user_id] ? String(open[m.user_id]) : '' })))))],
+    h('div', { class: 'foot' }, person(S.me.display_name), h('span', { class: 'label', text: S.me.display_name || S.me.user_id }),
       h('button', { text: '退出', onclick: async () => {
         await api('POST', '/v1/project/web/logout').catch(() => {})
         location.replace('/board/')
-      } }))))
-  bar.hidden = false
+      } }))].flat().filter(Boolean))
+  side.hidden = false
+}
+
+// ---------- Index's band: how things stand, in her words ----------
+let lastMood = ''
+function renderBand() {
+  const band = $('band')
+  if (!S.board) return void (band.hidden = true)
+  const mine = S.board.issues.filter((i) => NEEDS[i.state])
+  const busy = S.board.issues.filter((i) => i.state === 'running' || i.state === 'assigned').length
+  const issue = S.issue
+  let mood = 'idle', title = '待命', now = '这个项目暂时没有事情在走。', say = '派点活给我吧'
+  if (issue) {
+    const need = NEEDS[issue.state]
+    mood = need ? 'asking' : finished(issue) ? 'done' : issue.state === 'running' ? 'working' : 'idle'
+    title = need ? '轮到人' : finished(issue) ? '已结束' : '在 bot 手上'
+    now = issue.title
+    say = need ? { review: '交付到了，看看吧', waiting: '负责人在等你回话', blocked: '卡住了，得有人帮忙', proposed: '这条提议等你点头' }[issue.state] : finished(issue) ? '这条做完了' : '正在做，别急'
+  } else if (mine.length) {
+    mood = 'asking'
+    title = '轮到人'
+    now = `「${S.project.name}」里有 ${mine.length} 件事等人处理，${busy} 件在 bot 手上。`
+    say = `有 ${mine.length} 件事等你`
+  } else if (busy) {
+    mood = 'working'
+    title = '工作中'
+    now = `bot 手上有 ${busy} 件事。`
+    say = '让我专心一下'
+  } else if (S.board.issues.length) {
+    mood = 'done'
+    title = '都做完了'
+    now = '没有等人处理的事，也没有在做的事。'
+    say = '今天收工'
+  }
+  const fresh = mood !== lastMood
+  lastMood = mood
+  band.replaceChildren(
+    h('span', { class: 'who', text: 'INDEX' }),
+    h('div', { class: 'mood', tone: { asking: 'human', working: 'bot', done: 'done', idle: 'idle' }[mood] }, h('span', { class: 'dot' }), title),
+    h('p', { class: 'now', text: now }),
+    h('div', { class: 'arch' }, h('img', { class: fresh ? 'enter' : '', src: `/board/index-${mood}.webp`, alt: '' }), h('div', { class: 'bubble', text: say })))
+  band.hidden = false
 }
 
 // ---------- the project page ----------
@@ -259,7 +328,7 @@ function narrowed() {
     (S.scope !== 'created' || i.creator === S.me.user_id) &&
     (!q || [i.title, i.body, name(i.assignee), i.assignee, i.repo].some((t) => (t ?? '').toLowerCase().includes(q))))
 }
-/** The first rows of a group, and a 「再显示」 for the rest. */
+/** The first rows of a card, and a 「再显示」 for the rest. */
 function capped(part, items, draw) {
   const shown = items.slice(0, S.shown[part])
   const rest = items.length - shown.length
@@ -267,14 +336,30 @@ function capped(part, items, draw) {
     onclick: () => { S.shown[part] += LIMITS[part] * 3; render() }, text: `再显示 ${Math.min(rest, LIMITS[part] * 3)} 条，还有 ${rest} 条` }))]
 }
 
+// The line draws itself when a page first shows, not on every refresh.
+let drawn = ''
+function topbar(...trail) {
+  return h('div', { class: 'topbar' },
+    h('div', { class: 'title' }, trail),
+    h('div', { class: 'grow' }),
+    S.board && S.board.issues.length > 0 && !S.issue && h('input', { id: 'q', type: 'search', class: 'search', value: S.q, placeholder: '搜索 Issue（按 /）', 'aria-label': '搜索 Issue',
+      oninput: (e) => { S.q = e.target.value; S.shown = { ...LIMITS }; render() } }),
+    S.projects.length > 0 && h('select', { class: 'menu', 'aria-label': '切换项目', onchange: (e) => (e.target.value === '+' ? (e.target.value = S.project.id, newProject()) : go(e.target.value)) },
+      S.projects.map((p) => h('option', { value: p.id, selected: p.id === S.project?.id, text: p.name })), h('option', { value: '+', text: '新建项目…' })),
+    S.project && !S.issue && h('button', { class: 'btn', onclick: settings }, S.project.role === 'owner' ? '项目设置' : '成员'),
+    S.project && h('button', { class: 'btn primary', onclick: newIssue, text: '新建 Issue' }))
+}
+
 function draw() {
-  renderBar()
+  renderSide()
+  renderBand()
   const main = $('main')
   if (!S.project) {
     return main.replaceChildren(empty('还没有项目', '新建一个项目，加入成员，再把工作拆成 Issue 派给成员的 bot。',
       h('button', { class: 'btn primary', onclick: newProject, text: '新建项目' })))
   }
   if (S.issue) return renderIssue()
+  const back = main.dataset.issue !== undefined
   delete main.dataset.issue
   const issues = narrowed().sort(newest)
   const waiting = issues.filter((i) => NEEDS[i.state]).sort((a, b) => NEEDS[a.state].rank - NEEDS[b.state].rank)
@@ -284,67 +369,57 @@ function draw() {
   const active = issues.filter((i) => !NEEDS[i.state] && !finished(i))
   const done = issues.filter(finished)
   const narrowing = S.q.trim() || S.scope !== 'all' || S.who
-  const owner = S.project.role === 'owner'
   const total = S.board.issues.length
-  main.replaceChildren(h('div', { class: 'wrap' },
-    h('div', { class: 'head' },
-      h('div', { class: 'text' },
-        h('h1', { text: S.project.name }),
-        h('p', { text: total
-          ? `${narrowing ? `找到 ${issues.length} 条，共 ${total} 条` : `${total} 条 Issue`}。${waiting.length} 条轮到人，${active.length} 条在 bot 手上，${done.length} 条已结束。`
-          : '本项目暂无 Issue。新建一条，选好负责人和交付方式。' })),
-      h('div', { class: 'actions' },
-        h('button', { class: 'btn', onclick: settings, text: owner ? '项目设置' : '成员' }),
-        h('button', { class: 'btn primary', onclick: newIssue, text: '新建 Issue' }))),
-    total > 0 && h('div', { class: 'tools' },
-      h('input', { id: 'q', type: 'search', class: 'search', value: S.q, placeholder: '搜索标题、说明或负责人（按 / 开始）', 'aria-label': '搜索 Issue',
-        oninput: (e) => { S.q = e.target.value; S.shown = { ...LIMITS }; render() } }),
+  const first = drawn !== 'p:' + S.project.id
+  drawn = 'p:' + S.project.id
+  let n = 0
+  const row2 = (i) => row(i, n++)
+  const stages = h('div', { class: 'stages', 'aria-hidden': 'true' }, h('span', { text: 'Issue' }), h('ol', {}, STAGES.map((s) => h('li', { text: s }))), h('span', { text: '负责人' }), h('span'))
+  main.replaceChildren(topbar(h('b', { text: S.project.name })), h('div', { class: 'page' + (back ? ' back' : '') + (first ? ' draw' : '') },
+    h('div', { class: 'lead' },
+      h('h1', { text: S.project.name }),
+      h('p', { text: total
+        ? `${narrowing ? `找到 ${issues.length} 条，共 ${total} 条` : `${total} 条 Issue`}。${waiting.length} 条轮到人，${active.length} 条在 bot 手上，${done.length} 条已结束。`
+        : '本项目暂无 Issue。新建一条，选好负责人和交付方式。' })),
+    total > 0 && h('div', { class: 'filters' },
       h('div', { class: 'seg', role: 'group', 'aria-label': '范围' }, [['all', '全部'], ['mine', '我负责的'], ['created', '我创建的']].map(([k, label]) =>
         h('button', { 'aria-pressed': S.scope === k ? 'true' : 'false', onclick: () => { S.scope = k; S.shown = { ...LIMITS }; render() }, text: label }))),
-      S.who && h('span', { class: 'who' }, '只看' + name(S.who) + '负责的',
-        h('button', { class: 'btn quiet small', onclick: () => { S.who = null; render() }, text: '看全部' }))),
-    total > 0 && h('div', { class: 'flow' },
-      h('div', { class: 'stages', 'aria-hidden': 'true' }, h('span', { text: 'Issue' }), h('ol', {}, STAGES.map((s) => h('li', { text: s }))), h('span', { text: '负责人' }), h('span')),
-      group('human', '轮到人', waiting.length, '评审交付、回复负责人、处理受阻、确认提议',
-        kinds.length > 1 && h('div', { class: 'seg', role: 'group', 'aria-label': '只看一种' }, kinds.map(([k, n]) => h('button', {
+      S.who && h('span', { class: 'help' }, '只看' + name(S.who) + '负责的 ', h('button', { class: 'btn quiet small', onclick: () => { S.who = null; render() }, text: '看全部' }))),
+    total > 0 && h('section', { class: 'card rows needs', tone: 'human' },
+      h('div', { class: 'head' }, h('h2', {}, h('span', { class: 'dot' }), '轮到人'), h('span', { class: 'n', text: String(waiting.length) }),
+        kinds.length > 1 && h('div', { class: 'seg', role: 'group', 'aria-label': '只看一种' }, kinds.map(([k, c]) => h('button', {
           'aria-pressed': S.need === k ? 'true' : 'false', onclick: () => { S.need = S.need === k ? null : k; S.shown.needs = LIMITS.needs; render() },
-          text: `${STATES[k][0]} ${n}` })))),
-      needs.length ? capped('needs', needs, row) : h('p', { class: 'empty-row', text: narrowing ? '没有符合条件的事项轮到人。' : '现在没有轮到人的事。' }),
-      group('bot', '在 bot 手上', active.length, '待分派、已分派和执行中的'),
-      active.length ? capped('doing', active, row) : h('p', { class: 'empty-row', text: 'bot 手上没有工作。' }),
-      done.length > 0 && group('done', '已结束', done.length, '',
+          text: `${STATES[k][0]} ${c}` })))),
+      needs.length ? [stages, capped('needs', needs, row2)] : h('p', { class: 'empty-row', text: narrowing ? '没有符合条件的事项轮到人。' : '现在没有轮到人的事。' })),
+    total > 0 && h('section', { class: 'card rows', tone: 'bot' },
+      h('div', { class: 'head' }, h('h2', {}, h('span', { class: 'dot' }), '在 bot 手上'), h('span', { class: 'n', text: String(active.length) })),
+      active.length ? [stages.cloneNode(true), capped('doing', active, row2)] : h('p', { class: 'empty-row', text: 'bot 手上没有工作。' })),
+    done.length > 0 && h('section', { class: 'card rows' + (S.open.done ? '' : ' folded'), tone: 'done' },
+      h('div', { class: 'head' }, h('h2', {}, h('span', { class: 'dot' }), '已结束'), h('span', { class: 'n', text: String(done.length) }),
         h('button', { class: 'btn quiet small', onclick: () => { S.open.done = !S.open.done; render() }, text: S.open.done ? '收起' : '展开' })),
-      S.open.done && capped('done', done, row))))
+      S.open.done && capped('done', done, row2))))
+  if (back && S.scrollBack) main.scrollTop = S.scrollBack
 }
 
-function empty(title, text, action) {
-  return h('div', { class: 'center' }, h('div', { class: 'box' },
-    h('div', { class: 'line', 'aria-hidden': 'true' }, h('span'), h('span'), h('span')), h('h1', { text: title }), h('p', { text }), action))
-}
-
-function group(tone, title, n, about, extra) {
-  return h('div', { class: 'group', tone }, h('h2', { text: title }), h('span', { class: 'n', text: String(n) }), about && h('p', { text: about }), extra)
-}
-
-function row(issue) {
+function row(issue, i) {
   const need = NEEDS[issue.state]
   const latest = issue.state === 'review' && latestRound(issue)
   const why = issue.anomaly || (latest ? `第 ${latest.round} 轮${KINDS[latest.kind] ?? ''}交付等评审` : need?.why)
-  const open = () => go(S.project.id, issue.id)
+  const open = () => { S.scrollBack = $('main').scrollTop; go(S.project.id, issue.id) }
   const confirm = (e) => {
     e.stopPropagation()
     act(() => api('POST', `${base()}/issues/${encodeURIComponent(issue.id)}/confirm`, {}), '提议已确认')
   }
   const who = name(issue.assignee)
-  return h('div', { class: 'issue-row' + (finished(issue) ? ' done' : ''), tone: TONE[issue.state], role: 'link', tabindex: '0', onclick: open,
-    onkeydown: (e) => e.key === 'Enter' && open() },
+  return h('div', { class: 'issue-row' + (finished(issue) ? ' done' : ''), tone: TONE[issue.state], role: 'link', tabindex: '0', style: { '--i': String(Math.min(i, 12)) },
+    onclick: open, onkeydown: (e) => e.key === 'Enter' && open() },
   h('div', { class: 'what' }, h('span', { class: 't', text: issue.title }),
     h('span', { class: 'sub' }, stateChip(issue.state), why && h('span', { class: 'note', text: why }), h('span', { text: issue.repo || KINDS[issue.kind] || issue.kind }))),
   track(issue),
   h('div', { class: 'owner' }, who ? [person(who), h('span', { text: who })] : h('span', { text: '还没分派' })),
   h('div', { class: 'next' }, need && (issue.state === 'proposed'
     ? h('button', { class: 'btn nudge small', onclick: confirm, text: '确认并分派' })
-    : h('a', { class: 'btn nudge small', href: href(S.project.id, issue.id), onclick: (e) => e.stopPropagation(), text: need.go }))))
+    : h('a', { class: 'btn nudge small', href: href(S.project.id, issue.id), onclick: (e) => { e.stopPropagation(); S.scrollBack = $('main').scrollTop }, text: need.go }))))
 }
 
 addEventListener('keydown', (e) => {
@@ -376,31 +451,33 @@ function renderIssue() {
   const whose = need ? '轮到人' : finished(issue) ? '已结束' : issue.state === 'pending' ? '等分派' : '在 bot 手上'
   const why = issue.anomaly || (issue.state === 'review' && latest ? `第 ${latest.round} 轮${KINDS[latest.kind] ?? ''}交付等评审` : need?.why ??
     { pending: '还没交给任何人的 bot', assigned: '已分派，等 bot 接手', running: name(issue.assignee) + '的 bot 正在做', completed: '交付已批准或已合并', closed: '已关闭，不再继续' }[issue.state])
-  main.replaceChildren(h('div', { class: 'wrap issue' },
-    h('div', { class: 'issue-head' },
-      h('a', { class: 'crumb', href: href(S.project.id), text: S.project.name }),
-      h('h1', { tabindex: '-1', text: issue.title }),
-      h('div', { class: 'row' }, stateChip(issue.state), chip([(KINDS[issue.kind] ?? issue.kind) + '交付']),
-        issue.review && chip(['需要评审']), issue.repo && chip([issue.repo]), issue.ticket_id && chip(['Ticket ' + issue.ticket_id])),
-      h('div', { class: 'by' }, person(name(issue.assignee) || '?'),
-        issue.assignee ? `${name(issue.assignee)}负责，${name(issue.creator)}创建` : `还没分派，${name(issue.creator)}创建`)),
-    track(issue, true),
-    h('div', { class: 'now-line', tone: TONE[issue.state] }, h('b', { text: whose }), why),
-    h('div', { class: 'split' },
-      h('div', { class: 'content' },
-        issue.body && h('section', {}, h('h2', { text: '要做什么' }), h('p', { class: 'prose', text: issue.body })),
-        h('section', {}, h('h2', {}, '交付', h('span', { class: 'n', text: deliveries.length ? deliveries.length + ' 轮' : '' })),
-          deliveries.length ? deliveries.map((d) => round(d, d === latest)) : h('p', { class: 'help', text: '负责人提交交付后，每一轮都会出现在这里，最新的在最上面。' })),
-        S.diff && diffView(),
-        events.length > 0 && h('section', {}, h('h2', {}, '经过', h('span', { class: 'n', text: events.length + ' 条记录' })),
-          h('ol', { class: 'timeline' }, events.map(step)))),
-      h('aside', { class: 'side-col' }, reviewable && reviewBox(latest, post), !finished(issue) && actions(issue, post),
-        finished(issue) && h('div', { class: 'act' }, h('h3', { text: STATES[issue.state][0] }), h('p', { class: 'help', text: '这条 Issue 已经结束，不能再改动。' }))))))
-  if (!same) main.querySelector('h1')?.focus()
+  main.replaceChildren(
+    topbar(h('a', { href: href(S.project.id), onclick: () => (drawn = 'p:' + S.project.id), text: S.project.name }), h('span', { class: 'slash', text: '/' }), h('b', { text: issue.title })),
+    h('div', { class: 'page' + (same ? '' : ' draw') },
+      h('div', { class: 'lead' },
+        h('h1', { tabindex: '-1', text: issue.title }),
+        h('div', { class: 'issue-head' }, stateChip(issue.state), chip([(KINDS[issue.kind] ?? issue.kind) + '交付']),
+          issue.review && chip(['需要评审']), issue.repo && chip([issue.repo]), issue.ticket_id && chip(['Ticket ' + issue.ticket_id]),
+          person(name(issue.assignee) || '?'), issue.assignee ? `${name(issue.assignee)}负责，${name(issue.creator)}创建` : `还没分派，${name(issue.creator)}创建`)),
+      h('section', { class: 'card journey' }, track(issue, true), h('div', { class: 'now-line', tone: TONE[issue.state] }, h('b', { text: whose }), why)),
+      h('div', { class: 'split' },
+        h('div', { class: 'content' },
+          issue.body && h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', { text: '要做什么' })), h('div', { class: 'body' }, h('p', { class: 'prose', text: issue.body }))),
+          h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', { text: '交付' }), h('span', { class: 'n', text: deliveries.length ? deliveries.length + ' 轮' : '' })),
+            deliveries.length ? deliveries.map((d) => round(d, d === latest)) : h('p', { class: 'empty-row', text: '负责人提交交付后，每一轮都会出现在这里，最新的在最上面。' }),
+            S.diff && diffView()),
+          events.length > 0 && h('section', { class: 'card' }, h('div', { class: 'head' }, h('h2', { text: '经过' }), h('span', { class: 'n', text: events.length + ' 条记录' })),
+            h('ol', { class: 'timeline' }, events.map(step)))),
+        h('aside', { class: 'side-col' }, reviewable && reviewBox(latest, post), !finished(issue) && actions(issue, post),
+          finished(issue) && h('div', { class: 'card act' }, h('h3', { text: STATES[issue.state][0] }), h('p', { class: 'help', text: '这条 Issue 已经结束，不能再改动。' }))))))
+  if (!same) {
+    main.scrollTop = 0
+    main.querySelector('h1')?.focus({ preventScroll: true })
+  }
 }
 
 function reviewBox(delivery, post) {
-  const form = h('form', { class: 'act review', onsubmit: (e) => e.preventDefault() },
+  const form = h('form', { class: 'card act review', onsubmit: (e) => e.preventDefault() },
     h('h3', { text: `评审第 ${delivery.round} 轮交付` }),
     h('textarea', { name: 'text', rows: 4, placeholder: '要求修改时写清楚改哪里', 'aria-label': '评审意见' }),
     h('div', { class: 'row end' },
@@ -433,7 +510,7 @@ function round(d, latest) {
       h('div', { class: 'row' },
         d.kind === 'file' && ref.proposal_id && h('button', { class: 'btn small', text: S.diff?.delivery === d.id ? '收起差异' : '查看文件差异', onclick: () => toggleDiff(d) }),
         d.kind === 'code' && /^https?:\/\//.test(ref.url ?? '') && h('a', { class: 'btn small primary', href: ref.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 打开 PR' }))),
-    body.length > 0 && h('div', { class: 'body' }, body))
+    body)
 }
 
 async function toggleDiff(d) {
@@ -453,14 +530,13 @@ function diffView() {
   const { delivery, data } = S.diff
   const file = (path, side) => `${base()}/deliveries/${encodeURIComponent(delivery)}/file?` + new URLSearchParams({ path, side })
   const changes = { added: ['新增', 'done'], modified: ['修改', 'waiting'], deleted: ['删除', 'danger'] }
-  return h('section', {},
-    h('h2', {}, '文件差异', h('span', { class: 'n', text: `基线版本 ${data.parent}，${data.files.length} 个文件有变化${data.revision != null ? `，已写回版本 ${data.revision}` : ''}` })),
+  return [h('p', { class: 'empty-row', text: `文件差异：基线版本 ${data.parent}，${data.files.length} 个文件有变化${data.revision != null ? `，已写回版本 ${data.revision}` : ''}。` }),
     data.files.map((f) => h('div', { class: 'file' },
       h('div', { class: 'top' }, h('span', { text: f.path }), chip(changes[f.change] ?? [f.change]),
         h('div', { class: 'row' },
           f.before && h('a', { class: 'btn small', href: file(f.path, 'before'), download: '', text: '下载交付前' }),
           f.after && h('a', { class: 'btn small', href: file(f.path, 'after'), download: '', text: '下载交付后' }))),
-      f.lines?.length > 0 && h('pre', {}, f.lines.map((l) => h('span', { class: l.op, text: ({ add: '+ ', remove: '- ' }[l.op] ?? '  ') + String(l.line).replace(/\n$/, '') }))))))
+      f.lines?.length > 0 && h('pre', {}, f.lines.map((l) => h('span', { class: l.op, text: ({ add: '+ ', remove: '- ' }[l.op] ?? '  ') + String(l.line).replace(/\n$/, '') })))))]
 }
 
 function step(ev) {
@@ -476,7 +552,7 @@ function step(ev) {
 }
 
 function actions(issue, post) {
-  const comment = h('form', { class: 'act', onsubmit: (e) => {
+  const comment = h('form', { class: 'card act', onsubmit: (e) => {
     e.preventDefault()
     const text = value(comment, 'text')
     if (!text) return toast('先写下评论', 'danger')
@@ -486,9 +562,9 @@ function actions(issue, post) {
   h('textarea', { name: 'text', rows: 3, placeholder: '补充要求，或回答负责人的问题', 'aria-label': '评论内容' }),
   h('div', { class: 'row end' }, h('button', { class: 'btn primary', text: '提交评论' })))
   const assign = issue.state === 'proposed'
-    ? h('div', { class: 'act' }, h('h3', { text: '确认提议' }), h('p', { class: 'help', text: '确认后这条提议分派给负责人开始执行。' }),
+    ? h('div', { class: 'card act' }, h('h3', { text: '确认提议' }), h('p', { class: 'help', text: '确认后这条提议分派给负责人开始执行。' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') })))
-    : h('form', { class: 'act', onsubmit: (e) => {
+    : h('form', { class: 'card act', onsubmit: (e) => {
       e.preventDefault()
       post('assign', { assignee: value(assign, 'assignee') }, '负责人已更新')
     } }, h('h3', { text: '负责人' }),
@@ -496,7 +572,7 @@ function actions(issue, post) {
       h('select', { name: 'assignee', 'aria-label': '负责人', style: { flex: '1', width: 'auto' } }, S.board.members.map((m) =>
         h('option', { value: m.user_id, selected: m.user_id === issue.assignee, text: m.display_name || m.user_id }))),
       h('button', { class: 'btn', text: '改派' })))
-  const close = h('form', { class: 'act', onsubmit: (e) => {
+  const close = h('form', { class: 'card act', onsubmit: (e) => {
     e.preventDefault()
     const reason = value(close, 'reason')
     if (!reason) return toast('请写下关闭原因', 'danger')
@@ -584,7 +660,7 @@ function settings() {
   h('div', { class: 'row', style: { marginTop: '10px' } }, h('input', { type: 'text', name: 'reviewer', placeholder: '评审人 Gitea 用户名（可选）', 'aria-label': '评审人', style: { flex: '1', width: 'auto' } }), h('button', { class: 'btn', text: '绑定仓库' })))
   const merge = owner && h('input', { type: 'checkbox', checked: S.project.auto_merge, onchange: () =>
     done(() => api('PATCH', base(), { auto_merge: merge.checked }), '自动合并设置已保存') })
-  d.replaceChildren(h('div', { class: 'sheet' },
+  d.replaceChildren(h('div', { class: 'sheet-body' },
     h('h2', { text: owner ? '项目设置' : '成员' }),
     h('h3', { text: '成员' }),
     h('ul', { class: 'people', style: { display: 'grid', gap: '10px' } }, S.board.members.map((m) => h('li', {}, person(m.display_name || m.user_id, 'lg'),

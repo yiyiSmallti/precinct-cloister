@@ -13,7 +13,12 @@ import { SESSION_COOKIE, sessionToken, webMember } from './access.ts'
 
 const SESSION_TTL_S = 12 * 3600
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html', 'board.js': 'text/javascript', 'board.css': 'text/css' }
+// The page, and the painting and Index pictures it shares with Alcove (internal/shell/wallpapers, index/default-*).
+const assets: Record<string, string> = {
+  'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8',
+  'sky-day.jpg': 'image/jpeg', 'sky-night.jpg': 'image/jpeg',
+  ...Object.fromEntries(['idle', 'asking', 'working', 'done'].map((m) => [`index-${m}.webp`, 'image/webp']))
+}
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -29,11 +34,11 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config) {
   const login = cfg.accessPublicUrl + '/v1/access/web/login'
   const page = (reply: FastifyReply, name: string) =>
     reply
-      .type(assets[name] + '; charset=utf-8')
+      .type(assets[name])
       .header('content-security-policy', CSP)
       .header('x-content-type-options', 'nosniff')
       .header('referrer-policy', 'no-referrer')
-      .header('cache-control', 'no-cache')
+      .header('cache-control', assets[name].startsWith('image/') ? 'public, max-age=86400' : 'no-cache')
       .send(files[name])
 
   app.get('/board', (_req, reply) => reply.redirect('/board/', 302))
