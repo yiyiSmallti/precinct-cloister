@@ -513,7 +513,30 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
     evidence.proposals = (await database.query('SELECT * FROM project_revision_proposals ORDER BY project_id, issue_id, round')).rows
   }
 
-  return { mainReview, declined, proposalDecision, baselineConflict, rejected, reassigned, collect }
+  async function existingProposal() {
+    await check('升级后，新代已持有的合法 proposal 仍可评审，即使旧代保留了同号检查点', async () => {
+      const title = '已写入的本代文件'
+      const project = await createProject('C9 已有 proposal')
+      const id = await createIssue(project, title)
+      const old = await worker(project, id, title)
+      await old.accept()
+      await old.start(0)
+      await ready(old, 1)
+      const offset = assignee.triggers.length
+      ok(await action(project, id, 'assign', {assignee: workerId}), '重新分派待归档任务')
+      const current = await worker(project, id, title, offset)
+      await current.accept()
+      await current.start(0)
+      const staged = await current.proposal(0, 1, 'C9 staged before upgrade\n')
+      await ready(current, 1)
+      const published = deliveries(await state(project, id, 'review', current.ticket), id)
+      assert.deepEqual(published.map(d => [d.round,d.reference.proposal_id]), [[1,staged.proposal_id]])
+      ok(await review(project, id, published[0].id, 'approve', '保留既有版本'), '批准本代已有的 proposal')
+      await state(project, id, 'completed', current.ticket)
+    })
+  }
+
+  return { mainReview, declined, proposalDecision, baselineConflict, rejected, reassigned, existingProposal, collect }
 }
 
 try {
@@ -559,6 +582,7 @@ try {
   await scenario(run.baselineConflict)
   await scenario(run.rejected)
   await scenario(run.reassigned)
+  await scenario(run.existingProposal)
   await scenario(() => check('导出实际看板、Issue 时间线和 PostgreSQL revision 清单', run.collect))
 } catch (error) {
   if (!steps.some(entry => !entry.ok)) step('C9 场景执行', false, String(error))

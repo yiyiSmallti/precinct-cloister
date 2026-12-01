@@ -120,13 +120,15 @@ async function checkpoint(db: Db, cfg: Config, flow: Flow) {
       // proposal of this task attached to its round, including when the HTTP reply was lost.
       const floor = await nextFileRound(c, t[0].project_id, k.issue_id, k.generation)
       const updated = await c.query(
-        `UPDATE project_checkpoints SET task_id=$4, run=$5, round=CASE
-           WHEN round >= $6 OR EXISTS (SELECT 1 FROM project_revision_proposals
-             WHERE project_id=$7 AND workspace_id=$7 AND issue_id=$1 AND generation=$2 AND round=$3
-               AND task_id=$4 AND run=$5 AND assignment_id=$8 AND state='proposed')
-           THEN round ELSE $6 END
+        `UPDATE project_checkpoints SET task_id=$4, run=$5, round=coalesce((
+           SELECT max(p.round) FROM project_revision_proposals p
+           WHERE p.project_id=$7 AND p.workspace_id=$7 AND p.issue_id=$1 AND p.generation=$2
+             AND p.task_id=$4 AND p.run=$5 AND p.assignment_id=$8 AND p.state='proposed'
+             AND p.round BETWEEN 1 AND greatest($3,$6) AND p.report_seq IS NOT DISTINCT FROM $9::int
+             AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.issue_id=$1 AND d.round>=p.round)
+         ),greatest($3,$6))
          WHERE issue_id=$1 AND generation=$2 AND round=$3 RETURNING round`,
-        [k.issue_id, k.generation, k.round, t[0].task_id, t[0].run, floor, t[0].project_id, k.assignment_id]
+        [k.issue_id, k.generation, k.round, t[0].task_id, t[0].run, floor, t[0].project_id, k.assignment_id, t[0].report_seq]
       )
       return { ...k, ...t[0], round: updated.rows[0].round }
     })
