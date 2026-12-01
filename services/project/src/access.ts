@@ -13,12 +13,13 @@ export class Problem extends Error {
 /** The web board's session cookie (web.ts); the board's own origin sets it. */
 export const SESSION_COOKIE = 'cloister_board'
 
-export function sessionToken(req: FastifyRequest) {
+export function readCookie(req: FastifyRequest, want: string) {
   for (const part of (req.headers.cookie ?? '').split(';')) {
     const [name, ...value] = part.trim().split('=')
-    if (name === SESSION_COOKIE) return value.join('=') || undefined
+    if (name === want) return value.join('=') || undefined
   }
 }
+export const sessionToken = (req: FastifyRequest) => readCookie(req, SESSION_COOKIE)
 
 /** The member a web session belongs to while it is live, they are in the organization and have an approved device. */
 export async function webMember(q: Queryable, token: string) {
@@ -35,16 +36,17 @@ export async function webMember(q: Queryable, token: string) {
 
 /** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything
  * must carry X-Cloister-Web, which no other site can add without CORS (the services allow none). */
-export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, org: string) {
+export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, org: string, web = false) {
   const match = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')
-  const session = !match && sessionToken(req)
+  // Without the web board configured, no cookie authenticates, however recently it was issued.
+  const session = web && !match && sessionToken(req)
   let sub: string
   if (session) {
     if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['x-cloister-web'] !== '1')
       throw new Problem(403, 'web requests must send X-Cloister-Web')
-    const web = await webMember(q, session)
-    if (!web) throw new Problem(401, 'web session expired or revoked')
-    sub = web.org_user_id
+    const member = await webMember(q, session)
+    if (!member) throw new Problem(401, 'web session expired or revoked')
+    sub = member.org_user_id
   } else {
     const claims = match && verifyOrgToken(key, match[1], Date.now())
     if (!claims || claims.iss !== 'cloister' || claims.org_id !== org)

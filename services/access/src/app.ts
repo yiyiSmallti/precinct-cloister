@@ -178,9 +178,11 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.get('/v1/access/web/login', async (req, reply) => {
     if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
     const q = req.query as Record<string, string>
+    // The board's /v1/project/web/login put the nonce in its cookie; only its hash comes here.
+    if (!/^[0-9a-f]{64}$/.test(q.nonce ?? '')) throw new HttpError(400, 'invalid_request', 'start web sign-in from the board')
     const state = randomBytes(16).toString('hex')
     await db.query('DELETE FROM web_login_states WHERE created_at < now() - make_interval(secs => $1)', [OAUTH_STATE_TTL_S])
-    await db.query('INSERT INTO web_login_states(state, return_to) VALUES ($1, $2)', [state, boardPath(q.return)])
+    await db.query('INSERT INTO web_login_states(state, return_to, nonce_hash) VALUES ($1, $2, $3)', [state, boardPath(q.return), q.nonce])
     // Inside the WeCom client the member is signed in already (web OAuth); a browser elsewhere scans a QR code.
     const mode = /wxwork/i.test(req.headers['user-agent'] ?? '') ? 'web' : 'qr'
     return reply.redirect(wecom.authorizeUrl(mode, new URL('/v1/access/web/callback', cfg.publicUrl).toString(), state), 302)
@@ -189,7 +191,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.get('/v1/access/web/callback', async (req, reply) => {
     if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
     const q = req.query as Record<string, string>
-    const row = (await db.query('DELETE FROM web_login_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING return_to', [q.state ?? '', OAUTH_STATE_TTL_S])).rows[0]
+    const row = (await db.query('DELETE FROM web_login_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING return_to, nonce_hash', [q.state ?? '', OAUTH_STATE_TTL_S])).rows[0]
     if (!row || !q.code) throw new HttpError(400, 'invalid_request', 'unknown or expired state, or missing code')
     const refuse = (why: string) => reply.redirect(new URL('/board/?login_error=' + why, cfg.webBoardUrl).toString(), 302)
     let member: Awaited<ReturnType<Wecom['memberFromCode']>>
@@ -205,8 +207,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     }
     const ticket = secret('wbt')
     await db.query('DELETE FROM web_tickets WHERE expires_at < now()')
-    await db.query('INSERT INTO web_tickets(ticket_hash, org_user_id, return_to, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))',
-      [sha256(ticket), member.userid, row.return_to, WEB_TICKET_TTL_S])
+    await db.query('INSERT INTO web_tickets(ticket_hash, org_user_id, return_to, nonce_hash, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))',
+      [sha256(ticket), member.userid, row.return_to, row.nonce_hash, WEB_TICKET_TTL_S])
     await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}` })
     const to = new URL('/v1/project/web/session', cfg.webBoardUrl)
     to.searchParams.set('ticket', ticket)
@@ -454,6 +456,10 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       await events.publish(deviceId, { type: 'device.state', device_state: next }, c)
       // The hub ends the device's streams right after it has written the wipe frame.
       if (next === 'revoked') await events.publish(deviceId, { type: 'wipe' }, c)
+      // The member's last approved device going ends their web sessions for good: approving a new device later
+      // must not bring an old browser cookie back.
+      if (next === 'revoked' && !(await c.query("SELECT 1 FROM devices WHERE org_user_id = $1 AND state = 'approved'", [d.org_user_id])).rowCount)
+        await c.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1 AND revoked_at IS NULL', [d.org_user_id])
       return d
     })
     return deviceView(d)

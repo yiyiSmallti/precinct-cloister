@@ -55,15 +55,21 @@ try {
 
   const anonymous = await call('GET', board + '/v1/project/web/me')
   assert.equal(anonymous.status, 401)
-  assert.equal(anonymous.json.login, env.access + '/v1/access/web/login')
+  assert.equal(anonymous.json.login, '/v1/project/web/login')
+  assert.equal((await call('GET', `${env.access}/v1/access/web/login?return=%2Fboard%2F`)).status, 400)
   assert.equal((await call('GET', board + '/v1/projects', { raw: undefined })).status, 401)
   ok('without a session the board names the sign-in and the API refuses')
 
   // ---------- sign-in ----------
-  /** The browser's round trip: board → access → WeCom (QR) → access → board, until the board sets its cookie. */
-  async function signIn(userid: string, back = '/board/') {
+  /** The browser's round trip: board → access → WeCom (QR) → access → board, until the board sets its cookie.
+   * redeem false stops at the ticket, as someone would who sends the link on instead of following it. */
+  async function signIn(userid: string, back = '/board/', redeem = true) {
     env.wecom.setLogin(userid)
-    const start = await call('GET', `${env.access}/v1/access/web/login?return=${encodeURIComponent(back)}`)
+    const begin = await call('GET', `${board}/v1/project/web/login?return=${encodeURIComponent(back)}`)
+    assert.equal(begin.status, 302)
+    const nonce = (begin.headers.get('set-cookie') ?? '').split(';')[0]
+    assert.match(nonce, /^cloister_login=wbn_/)
+    const start = await call('GET', begin.headers.get('location')!)
     assert.equal(start.status, 302)
     const wecom = await call('GET', start.headers.get('location')!)
     assert.equal(wecom.status, 302)
@@ -71,10 +77,11 @@ try {
     assert.equal(callback.status, 302)
     const ticketUrl = callback.headers.get('location')!
     if (!ticketUrl.startsWith(board + '/v1/project/web/session')) return { refused: ticketUrl }
-    const session = await call('GET', ticketUrl)
+    if (!redeem) return { ticketUrl, nonce }
+    const session = await fetch(ticketUrl, { redirect: 'manual', headers: { cookie: nonce } })
     assert.equal(session.status, 302)
-    const setCookie = session.headers.get('set-cookie') ?? ''
-    return { ticketUrl, location: session.headers.get('location')!, setCookie, cookie: setCookie.split(';')[0] }
+    const setCookie = session.headers.getSetCookie().find((c) => c.startsWith('cloister_board=')) ?? ''
+    return { ticketUrl, nonce, location: session.headers.get('location')!, setCookie, cookie: setCookie.split(';')[0] }
   }
   const as = (cookie: string, method: string, path: string, body?: unknown, web = true) =>
     fetch(board + path, {
@@ -108,15 +115,20 @@ try {
     assert.equal((await signIn('zhangsan', back)).location, '/board/', back)
   ok('the page to come back to can only be a page of the board')
 
-  const replay = await call('GET', zs.ticketUrl!)
+  const replay = await fetch(zs.ticketUrl!, { redirect: 'manual', headers: { cookie: zs.nonce! } })
   assert.equal(replay.status, 302)
   assert.equal(replay.headers.get('location'), '/board/?login_error=expired')
-  assert.equal(replay.headers.get('set-cookie'), null)
-  await db.query("INSERT INTO web_tickets VALUES ($1, 'zhangsan', '/board/', now() - interval '1 second')", [sha('wbt_late')])
+  assert.ok(!replay.headers.getSetCookie().some((c) => c.startsWith('cloister_board=wbs')))
+  // A ticket link sent to someone else: their browser has no nonce from this sign-in, so it signs them in as nobody.
+  const sent = await signIn('zhangsan', '/board/', false)
+  const elsewhere = await call('GET', sent.ticketUrl!)
+  assert.equal(elsewhere.headers.get('location'), '/board/?login_error=expired')
+  assert.ok(!elsewhere.headers.getSetCookie().some((c) => c.startsWith('cloister_board=wbs')))
+  await db.query("INSERT INTO web_tickets VALUES ($1, 'zhangsan', '/board/', $2, now() - interval '1 second')", [sha('wbt_late'), sha('wbn_late')])
   assert.equal((await call('GET', board + '/v1/project/web/session?ticket=wbt_late')).headers.get('location'), '/board/?login_error=expired')
   const forged = await call('GET', `${env.access}/v1/access/web/callback?state=forged&code=whatever`)
   assert.equal(forged.status, 400)
-  ok('a used ticket, an expired one and a forged state are refused')
+  ok('a used ticket, an expired one, one opened in another browser, a sign-in not started by the board and a forged state are refused')
 
   // ---------- using the board ----------
   const cookie = zs.cookie!
@@ -164,7 +176,9 @@ try {
   const revoked = await call('POST', `${env.access}/v1/admin/devices/${owner.device}/revoke`, { token: env.adminToken })
   assert.equal(revoked.status, 200)
   assert.equal((await as(again.cookie!, 'GET', '/v1/projects')).status, 401)
-  ok('revoking the member\'s last approved device ends their web session too')
+  await env.enroll('zhangsan', 'replacement laptop')
+  assert.equal((await as(again.cookie!, 'GET', '/v1/projects')).status, 401)
+  ok('revoking the member\'s last approved device ends their web session for good, a new device does not bring it back')
   assert.equal((await call('GET', `${board}/v1/projects`, { token: lisi.token })).status, 401)
   ok('org_token callers are checked as before: a removed member\'s device is refused')
 

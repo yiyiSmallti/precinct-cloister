@@ -120,13 +120,20 @@ async function act(fn, done) {
 const value = (form, key) => (form.elements[key]?.value ?? '').trim()
 
 // ---------- loading ----------
+// Each load is numbered; only the newest one applies, so a slow answer for the project just left never lands
+// under the one just opened.
+let loads = 0
 async function load() {
+  const mine = ++loads
   const wanted = route()
-  S.projects = (await api('GET', '/v1/projects')).projects
-  const project = S.projects.find((p) => p.id === wanted.project) ?? S.projects[0] ?? null
+  const projects = (await api('GET', '/v1/projects')).projects
+  const project = projects.find((p) => p.id === wanted.project) ?? projects[0] ?? null
+  const board = project ? await api('GET', '/v1/projects/' + encodeURIComponent(project.id) + '/board') : null
+  if (mine !== loads) return
   if (project?.id !== S.project?.id) Object.assign(S, FRESH())
+  S.projects = projects
   S.project = project
-  S.board = S.project ? await api('GET', base() + '/board') : null
+  S.board = board
   S.issue = S.board?.issues.find((i) => i.id === wanted.issue) ?? null
   if (S.diff && (!S.issue || !S.board.deliveries.some((d) => d.id === S.diff.delivery && d.issue_id === S.issue.id))) S.diff = null
   // The periodic reload redraws only when something changed, so a long board keeps its place and the search its caret.
@@ -165,7 +172,7 @@ function signIn(login, error) {
   $('top').hidden = true
   closePeek()
   const back = '/board/' + location.hash
-  const to = (login || '/v1/access/web/login') + '?return=' + encodeURIComponent(back)
+  const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
   $('main').replaceChildren(empty('登录项目看板', '用企业微信登录。在 Alcove 加入组织、设备获批的成员可以进入，看到的项目和在 Alcove 里一样。',
     [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
       h('a', { class: 'btn primary', href: to, text: '用企业微信登录' })]))
@@ -373,7 +380,8 @@ function draw() {
   } else if (S.view === 'list') {
     main.replaceChildren(listView(issues, first))
   } else if (S.group === 'person') {
-    const people = [...S.board.members.map((m) => m.user_id), '']
+    // Lanes for every current member, then for anyone who still has Issues here after leaving the project.
+    const people = [...new Set([...S.board.members.map((m) => m.user_id), ...issues.map((i) => i.assignee || '')])].sort((a, b) => (a === '') - (b === ''))
     main.replaceChildren(h('div', { class: 'board' + (first ? ' draw' : '') }, people.map((id) => {
       const mine = issues.filter((i) => (i.assignee || '') === id)
       if (!mine.length) return null
@@ -456,7 +464,8 @@ function closePeek() {
 }
 $('scrim').addEventListener('click', () => S.project && go(S.project.id))
 
-function renderPeek() {
+/** force redraws even over a draft, which then comes back in the same boxes (toggling a diff). */
+function renderPeek(force = false) {
   const issue = S.issue
   const peek = $('peek')
   if (!issue) return closePeek()
@@ -464,9 +473,10 @@ function renderPeek() {
   const events = S.board.events.filter((e) => e.issue_id === issue.id).reverse()
   const key = JSON.stringify([issue, deliveries, events, S.diff, S.board.members])
   // Someone writing a comment or a review keeps it while the board refreshes underneath; their own change redraws it.
-  const writing = !S.acted && [...peek.querySelectorAll('textarea, input[type=text]')].some((el) => el.value.trim())
+  const writing = !S.acted && !force && [...peek.querySelectorAll('textarea, input[type=text]')].some((el) => el.value.trim())
   const same = peek.dataset.issue === issue.id && !peek.hidden
   if (same && (key === shown || writing)) return
+  const drafts = same && !S.acted ? [...peek.querySelectorAll('textarea[aria-label]')].map((el) => [el.getAttribute('aria-label'), el.value]) : []
   shown = key
   peek.dataset.issue = issue.id
   const latest = deliveries[0]
@@ -499,6 +509,10 @@ function renderPeek() {
       events.length > 0 && h('section', { class: 'sect' }, h('h2', {}, '经过', h('span', { class: 'n', text: events.length + ' 条' })),
         h('ol', { class: 'timeline' }, events.map(step)))),
     !finished(issue) && dock(issue, latest, reviewable, post))
+  for (const [label, text] of drafts) {
+    const el = peek.querySelector(`textarea[aria-label="${label}"]`)
+    if (el) el.value = text
+  }
   const opening = peek.hidden
   peek.hidden = $('scrim').hidden = false
   if (opening || !same) peek.querySelector('h1')?.focus({ preventScroll: true })
@@ -532,6 +546,8 @@ function dock(issue, latest, reviewable, post) {
   return h('div', { class: 'dock' }, review, comment,
     h('div', { class: 'row split' },
       h('div', { class: 'row' }, who, issue.state === 'proposed' && h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') }),
+        // A bot that failed or declined returns the Issue to 待分派 with the same assignee: give it another go.
+        issue.state === 'pending' && issue.assignee && h('button', { class: 'btn', text: '重新派给' + name(issue.assignee), onclick: () => post('assign', { assignee: issue.assignee }, '已重新分派') }),
         h('button', { class: 'btn quiet danger', text: '关闭 Issue', onclick: close })),
       h('button', { class: 'btn' + (reviewable ? '' : ' primary'), text: '提交评论', onclick: () => comment.requestSubmit() })))
 }
@@ -560,11 +576,15 @@ function round(d, latest) {
 async function toggleDiff(d) {
   if (S.diff?.delivery === d.id) {
     S.diff = null
-    return renderPeek()
+    return renderPeek(true)
   }
+  const from = S.project.id + '/' + S.issue.id
   try {
-    S.diff = { delivery: d.id, data: await api('GET', `${base()}/deliveries/${encodeURIComponent(d.id)}/diff`) }
-    renderPeek()
+    const data = await api('GET', `${base()}/deliveries/${encodeURIComponent(d.id)}/diff`)
+    // The reviewer may have moved to another Issue while it loaded; its diff must not show under that one.
+    if (from !== S.project?.id + '/' + S.issue?.id) return
+    S.diff = { delivery: d.id, data }
+    renderPeek(true)
   } catch (e) {
     toast(e.message, 'danger')
   }

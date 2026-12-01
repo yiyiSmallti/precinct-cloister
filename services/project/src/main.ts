@@ -23,7 +23,7 @@ if (integration) {
   await registerGitea(app, {
     db,
     config: integration,
-    authenticate: (req) => device(db, req, key, cfg.orgId),
+    authenticate: (req) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl),
     onEvent: (c, e) => applyGiteaEvent(c, flow, e)
   })
 }
