@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTaskLaunch, ProjectTaskStop } from '../../../contracts/generated/ts/api.js'
-import type { BotApi } from './bot.ts'
+import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import { HttpError } from './app.ts'
 import { toTaskUpdate, type CloudEvent } from './cloudtask.ts'
@@ -34,10 +34,11 @@ const status = (e: unknown) => (e as { status?: number })?.status
 
 export interface ProjectControl {
   event_id: string
-  method: 'thread.stop' | 'thread.closed'
+  method: 'thread.stop' | 'thread.closed' | 'plan.update'
   params: {
     thread: { source: 'org'; id: string }; eventId: string; expectedTriggerId: string; expectedTicketId: string | null
     generation: number; reason?: string; outcome?: 'merged' | 'closed'; at: string
+    change?: { kind: 'start' } | { kind: 'return'; reason?: string }
   }
 }
 
@@ -52,12 +53,17 @@ interface Deps {
 // Hold the same Issue row that Project locks for withdrawal/reassignment until the
 // host command/launch commits; a service token and trigger ID alone do not grant consent.
 async function currentCloud(q: Queryable, project: string, issue: string, generation: number, user: string, trigger: string) {
-  return !!(await q.query(`SELECT FROM issues i JOIN project_assignment_offers o ON o.issue_id=i.id
-    AND o.generation=i.generation AND o.assignee=i.assignee
+  // Live: the assignee accepted the cloud offer, or the generation went straight to their device
+  // (ADR 0008 决定 6: dispatch_device, no offer at all).
+  return !!(await q.query(`SELECT FROM issues i
     JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
     JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
     WHERE i.project_id=$1 AND i.id=$2 AND i.generation=$3 AND i.assignee=$4 AND i.trigger_id=$5
-      AND i.state NOT IN ('closed','completed') AND o.mode='cloud' AND o.status IN ('accepted','running')
+      AND i.state NOT IN ('closed','completed')
+      AND (EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation
+             AND o.assignee=i.assignee AND o.mode='cloud' AND o.status IN ('accepted','running'))
+        OR (NOT EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation)
+            AND EXISTS (SELECT FROM issue_events e WHERE e.issue_id=i.id AND e.generation=i.generation AND e.event='dispatch_device')))
     FOR SHARE OF i,m,u`, [project,issue,generation,user,trigger])).rowCount
 }
 
@@ -156,11 +162,23 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
           await q.query('UPDATE bot_project_dispatches SET terminal_event_id = $2 WHERE trigger_id = $1', [current.trigger_id, b.event_id])
           await q.query('UPDATE bot_project_tasks SET cancel_requested = true WHERE trigger_id = $1 AND NOT cancelled', [current.trigger_id])
           await bot.projectControl(q, b.org_user_id, { event_id: b.event_id, method: b.kind, params })
+        } else if (b.kind === 'plan.update') {
+          // ADR 0008: the assignee's start/return reaches the engine as a control, never as a
+          // source trigger — it must apply even while no turn is open, like a lifecycle command.
+          const ticketId = b.expected_ticket_id ?? current.ticket_id
+          if (!ticketId) throw stale('plan.update needs the dispatch Ticket')
+          await bot.projectControl(q, b.org_user_id, {
+            event_id: b.event_id, method: 'plan.update',
+            params: { thread: { source: 'org', id: thread }, eventId: b.event_id, expectedTriggerId: current.trigger_id,
+              expectedTicketId: ticketId, generation: b.generation, change: b.change, at }
+          })
         } else {
           await bot.route(q, b.org_user_id, trigger(b, at, current.trigger_id))
           result.trigger_id = projectTriggerId(b.event_id)
         }
       }
+      // ADR 0008 决定 5: project changes are a Source of the org bot — machine-made (human:false), read only.
+      if (b.kind !== 'issue.notify' && b.kind !== 'plan.update') await bot.route(q, ORG_BOT, orgBotTrigger(b, at))
       await q.query('INSERT INTO bot_project_events(event_id,command,response) VALUES ($1,$2,$3)', [b.event_id, b, result])
       return result
     })
@@ -183,6 +201,10 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
     const known = await dispatchByTrigger(db, p.triggerId)
     if (p.taskId !== p.assignmentId) throw new HttpError(400, 'invalid_request', 'taskId must equal assignmentId')
     if (!known || known.org_user_id !== user) throw new HttpError(404, 'not_found', 'project dispatch not found')
+    // ADR 0008: the executor is the ticket's tier. The cloud dispatch runs only the cloud sandbox;
+    // a local executor belongs on the member's device — a wrong-tier launch is a refusal, not a 400.
+    if (p.executor && p.executor !== 'cloud-sandbox')
+      return { accepted: false as const, reason: `executor ${p.executor} runs on the member's device, not in the cloud sandbox` }
     const prepared = await tx(db, async q => {
       await lockIssue(q, known.project_id, known.issue_id)
       const dispatch = (await dispatchByTrigger(q, known.trigger_id))!
@@ -351,6 +373,19 @@ function trigger(b: Extract<ProjectCommand, { kind: 'issue.assigned' | 'issue.co
       kind: b.kind, event_id: b.event_id, project_id: b.project_id, issue_id: b.issue_id, generation: b.generation,
       expected_ticket_id: b.expected_ticket_id, ...(expectedTriggerId ? { expected_trigger_id: expectedTriggerId } : {}), ...(assignment ? { title: b.title, workspace_id: b.project_id, ...(b.repo ? { repo: b.repo } : {}) } : {})
     }
+  }
+}
+
+/** The org bot's view of a project change: which Issue changed how, never an instruction, never a person's request. */
+function orgBotTrigger(b: ProjectCommand, at: string) {
+  const thread = issueKey(b.issue_id)
+  const title = b.kind === 'issue.assigned' ? `「${b.title}」` : ''
+  return {
+    id: 'trg_orgproj_' + sha256(b.event_id).slice(0, 32), source: 'project', threads: [{ source: 'project', id: thread }],
+    actor: { source: 'project', id: 'project' }, human: false, at,
+    text: `项目 ${b.project_id} 的 Issue ${b.issue_id}${title}：${b.kind}`,
+    meta: { cloisterSource: 'project', kind: b.kind, event_id: b.event_id, project_id: b.project_id, issue_id: b.issue_id, generation: b.generation,
+      ...(b.kind === 'issue.assigned' ? { assignee: b.org_user_id } : {}) }
   }
 }
 

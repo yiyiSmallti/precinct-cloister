@@ -48,8 +48,12 @@ try {
   // ---------- the org bot's engine ----------
   const eng = new Engine(env.dailyHost, env.serviceToken)
   const h = await eng.hello(ORG_BOT, 'dr_org_1')
-  step('the org bot\'s engine attaches: accept mode observe, no trusted sources (group content is untrusted) but the group source is named as observed (so it is assessed at all), reports Decisions, no schedules or local tasks',
-    h.result?.acceptMode === 'observe' && h.result.trustedSources.length === 0 && h.result.observedSources?.join() === 'org' && h.result.capabilities.join() === 'decisions' && h.result.mode === 'org', h.result)
+  // ADR 0008 决定 1: the org bot now trusts the machine-made `project` and `schedule` sources (their triggers carry
+  // human:false) and holds the knowledge.write/notify capabilities; group content stays observed, never trusted.
+  step('the org bot\'s engine attaches: accept mode observe, machine sources project+schedule trusted (human:false), the group source named as observed, reports Decisions, no local tasks',
+    h.result?.acceptMode === 'observe' && h.result.trustedSources?.join() === 'project,schedule' && h.result.observedSources?.join() === 'org' &&
+    h.result.capabilities.includes('decisions') && h.result.capabilities.includes('knowledge.write') && h.result.capabilities.includes('notify') &&
+    !h.result.capabilities.includes('task.local') && h.result.mode === 'org' && h.result.primary === 'cloud', h.result)
   const t1 = await eng.waitTrigger(t => t.text.includes('报价单'))
   step('the Trigger is delivered to it for Eval, marked as coming from a WeCom group', !!t1 && t1.meta.cloisterSource === 'wecom-group' && t1.meta.chat_id === CHAT && t1.actor.id === 'lisi', t1)
 
@@ -71,8 +75,10 @@ try {
     workspace_id: 'ws_org', revision: 1, prompt: '发报价单', tier: 'standard', mandate_ref: { mandate_id: 'mdt_org', policy_version: 1, strength: 'inferred' }, data_class: 'internal' } })
   const delivery = await call('POST', `${api}/v1/deliveries`, { token: env.bizToken(ORG_BOT, 'inbox.post:zhangsan'), body: { to_org_user_id: 'zhangsan', text: '请给客户发报价单' } })
   await sleep(2500)
-  step('nothing acts: a reply is dropped, schedules and local tasks are refused, a cloud task and a delivery to a member are 403; nothing was sent on WeCom and no member got a Trigger',
-    reply.result?.status === 'dropped' && sched.error?.code === -32021 && launch.error?.code === -32021 && cloudTask.status === 403 && delivery.status === 403 &&
+  // ADR 0008 决定 1: patrol schedules are the org bot's own machine input — schedule.set is now accepted (the trigger
+  // fires human:false). Everything that would act on people stays refused or dropped.
+  step('nothing acts on people: a reply is dropped, local tasks are refused, a cloud task and a delivery to a member are 403, only the machine patrol schedule is accepted; nothing was sent on WeCom and no member got a Trigger',
+    reply.result?.status === 'dropped' && sched.result?.ok === true && launch.error?.code === -32021 && cloudTask.status === 403 && delivery.status === 403 &&
     wecom.sent.length === sentBefore && Number((await db.query('SELECT count(*) AS n FROM bot_triggers WHERE org_user_id <> $1', [ORG_BOT])).rows[0].n) === 0,
     [reply, sched, launch, cloudTask.json, delivery.json, wecom.sent.slice(sentBefore)])
   const acc = await eng.request('decision.recorded', { decision: { id: 'dcs_acc', triggerId: t1!.id, kind: 'accept', reason: 'explicit request', at } })

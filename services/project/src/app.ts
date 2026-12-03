@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
 import { orgTokenPublicKey } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
@@ -16,6 +16,25 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const key = orgTokenPublicKey(cfg.tokenKeyPem)
   const user = (req: FastifyRequest) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl)
   const params = (req: FastifyRequest) => req.params as Record<string, string>
+  // Without a service token configured, no request is a service's.
+  const serviceToken = Buffer.from(cfg.serviceToken ?? '')
+  const isService = (req: FastifyRequest) => {
+    if (!serviceToken.length) return false
+    const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
+    return bearer.length === serviceToken.length && timingSafeEqual(bearer, serviceToken)
+  }
+  const serviceAuth = (req: FastifyRequest) => {
+    if (!isService(req)) throw new Problem(401, 'service token required')
+  }
+  // ADR 0008 决定 1: the org bot reads but never acts — every dispatch/state-change/approve call in
+  // its name is refused and audited. Internal service endpoints (views, propose) are exempt; they are its lane.
+  app.addHook('preHandler', async (req) => {
+    if (!isService(req)) return
+    if ((req.headers['x-cloister-on-behalf-of'] ?? '') !== 'org:bot') return
+    if (req.method === 'GET' || req.url.startsWith('/internal/v1/project/')) return
+    await audit(db, { origin: 'project', actor: 'org:bot', action: 'orgbot.forbidden', resource: `${req.method} ${req.url}`, result: 'denied' })
+    throw new Problem(403, 'the org bot only reads; it cannot act')
+  })
   app.setErrorHandler((err, _req, reply) => {
     const status = (err as Error & { statusCode?: number }).statusCode ?? 500
     if (status >= 500) console.error('project request failed:', (err as Error).name, (err as any).code ?? '')
@@ -58,6 +77,180 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
        ORDER BY p.name, p.id, r.repo`, [actor]
     )
     return reply.header('cache-control', 'private, no-store').send({ sources: sources.rows })
+  })
+
+  // ADR 0008 决定 5 (device file delivery): the assignee's device submits the worktree manifest as a
+  // pending revision after a local run. Blobs were uploaded to the member's own sync namespace; the refs are
+  // mirrored into the project namespace here (bytes are content-addressed and stored once). The ticket row's
+  // ready report then names this proposal as deliverable.revision and the projection forms the delivery.
+  app.post('/v1/projects/:project/issues/:id/file-delivery', async (req, reply) => {
+    const actor = await user(req)
+    const { project, id } = params(req)
+    const b = obj(req.body)
+    if (!Array.isArray(b.entries) || !b.entries.length || b.entries.length > 2000) throw new Problem(400, 'entries must be a non-empty array')
+    const entries = b.entries.map((e: any) => {
+      if (!e || typeof e.path !== 'string' || !/^[0-9a-f]{64}$/.test(e.sha256 ?? '') || !Number.isInteger(e.size))
+        throw new Problem(400, 'entries need path, sha256 and size')
+      return { path: e.path, sha256: e.sha256, size: e.size, ...(Number.isInteger(e.mode) ? { mode: e.mode } : {}) }
+    })
+    if (b.parent !== undefined && (!Number.isInteger(b.parent) || b.parent < 0)) throw new Problem(400, 'parent must be a revision number')
+    const result = await tx(db, async (c) => {
+      await member(c, project, actor)
+      const i = await lockIssue(c, project, id)
+      if (i.assignee !== actor) throw new Problem(403, 'only the assignee may deliver for this issue')
+      if (i.kind !== 'file') throw new Problem(409, 'issue is not a file delivery')
+      if (!['running', 'waiting', 'blocked', 'review'].includes(i.state)) throw new Problem(409, 'issue not started')
+      if (!i.ticket_id) throw new Problem(409, 'issue has no dispatch ticket')
+      const ns = 'project:' + project
+      const shas = [...new Set(entries.map((e: any) => e.sha256))] as string[]
+      // The member must own every blob ref; they are mirrored into the project namespace for the proposal.
+      const owned = (await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id=$1 AND sha256=ANY($2)', [actor, shas])).rows.length
+      if (owned !== shas.length) throw new Problem(400, 'upload every file blob to sync first')
+      await c.query(
+        `INSERT INTO blob_refs(org_user_id,sha256) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING`,
+        [ns, shas]
+      )
+      const proposalId = randomUUID()
+      const ins = await c.query(
+        `INSERT INTO project_revision_proposals
+        (project_id,workspace_id,issue_id,task_id,assignment_id,run,round,proposal_id,parent,generation,ticket_id,org_user_id,entries)
+        VALUES ($1,$1,$2,$3,$4,1,0,$5,$6,$7,$8,$9,$10) RETURNING proposal_id`,
+        [project, id, 'device:' + i.ticket_id, i.ticket_id, proposalId, b.parent ?? 0, i.generation, i.ticket_id, actor, JSON.stringify(entries)]
+      )
+      await audit(c, { origin: 'project', actor, action: 'project.file_delivery', resource: 'issue:' + id })
+      return { revision: ins.rows[0].proposal_id }
+    })
+    return reply.code(201).send(result)
+  })
+
+  // ADR 0008 决定 1: the board's 知识 tab. Members read the review queue; only directory permission
+  // knowledge.review approves or rejects — services/project checks it, sync applies.
+  const syncCall = async (method: string, path: string, onBehalf: string, body?: unknown) => {
+    const r = await fetch(cfg.syncUrl + path, {
+      method,
+      headers: { authorization: 'Bearer ' + cfg.serviceToken, 'x-cloister-on-behalf-of': onBehalf, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15000)
+    })
+    const json = await r.json().catch(() => undefined)
+    if (r.status >= 400) throw new Problem(r.status === 404 ? 404 : 502, json?.message ?? 'sync knowledge error')
+    return json
+  }
+  const mayReview = async (actor: string) =>
+    !!(await db.query("SELECT 1 FROM users WHERE org_user_id=$1 AND left_at IS NULL AND permissions \? 'knowledge.review'", [actor])).rowCount
+  app.get('/v1/org/knowledge/revisions', async (req) => {
+    const actor = await user(req)
+    const state = typeof (req.query as Record<string, string>).state === 'string' ? (req.query as Record<string, string>).state : 'proposed'
+    const r = await syncCall('GET', '/internal/v1/sync/knowledge/revisions?state=' + encodeURIComponent(state), actor)
+    return { ...r, may_review: await mayReview(actor) }
+  })
+  app.get('/v1/org/knowledge/revisions/:id', async (req) => {
+    const actor = await user(req)
+    const r = await syncCall('GET', '/internal/v1/sync/knowledge/revisions/' + encodeURIComponent(params(req).id), actor)
+    return { ...r, may_review: await mayReview(actor) }
+  })
+  app.post('/v1/org/knowledge/revisions/:id/:action', async (req) => {
+    const actor = await user(req)
+    const { id, action } = params(req)
+    if (!['approve', 'reject'].includes(action)) throw new Problem(404, 'unknown knowledge action')
+    if (!(await mayReview(actor))) {
+      await audit(db, { origin: 'project', actor, action: 'knowledge.' + action, resource: 'knowledge_revision:' + id, result: 'denied', reason: 'no knowledge.review permission' })
+      throw new Problem(403, '需要知识评审权限')
+    }
+    return syncCall('POST', `/internal/v1/sync/knowledge/revisions/${encodeURIComponent(id)}/${action}`, actor, {})
+  })
+
+  // ADR 0008: the org bot's project.read — read-only board views. Keyset pagination on id, untrusted content.
+  app.get('/internal/v1/project/views/:view', async (req) => {
+    serviceAuth(req)
+    const { view } = params(req)
+    const q = req.query as Record<string, string>
+    const project = typeof q.project === 'string' && q.project ? q.project : null
+    const cursor = typeof q.cursor === 'string' && q.cursor ? q.cursor : null
+    const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 200)
+    const page = async (sql: string, args: unknown[], order = '1', key = (r: any) => String(r.id)) => {
+      const rows = (await db.query(sql + ' ORDER BY ' + order + ' LIMIT ' + (limit + 1), args)).rows
+      const items = rows.slice(0, limit)
+      return { items, ...(rows.length > limit ? { cursor: key(items.at(-1)) } : {}) }
+    }
+    const where = (extra: string, args: unknown[]) => {
+      const parts = [extra]
+      if (project) { args.push(project); parts.push(`project_id=$${args.length}`) }
+      if (cursor) { args.push(cursor); parts.push(`id>$${args.length}`) }
+      return 'WHERE ' + parts.filter(Boolean).join(' AND ')
+    }
+    switch (view) {
+      case 'issues': {
+        const args: unknown[] = []
+        return page(`SELECT id,project_id,creator,assignee,kind,title,state,parent,blocked_by,proposed_by,created_at,updated_at FROM issues ${where('true', args)}`, args)
+      }
+      case 'deliveries': {
+        const args: unknown[] = []
+        const w = ['true']
+        if (project) { args.push(project); w.push(`i.project_id=$${args.length}`) }
+        if (cursor) { args.push(cursor); w.push(`d.id>$${args.length}`) }
+        return page(`SELECT d.id,d.issue_id,d.round,d.kind,d.state,d.ci,d.created_at FROM deliveries d JOIN issues i ON i.id=d.issue_id WHERE ${w.join(' AND ')}`, args)
+      }
+      case 'reviews': {
+        const args: unknown[] = []
+        const w = ["d.state IN ('open','changes_requested')"]
+        if (project) { args.push(project); w.push(`i.project_id=$${args.length}`) }
+        if (cursor) { args.push(cursor); w.push(`d.id>$${args.length}`) }
+        return page(`SELECT d.id,d.issue_id,d.round,d.kind,d.state,d.created_at FROM deliveries d JOIN issues i ON i.id=d.issue_id WHERE ${w.join(' AND ')}`, args)
+      }
+      case 'ci': {
+        const args: unknown[] = []
+        const w = ['true']
+        if (project) { args.push(project); w.push(`project_id=$${args.length}`) }
+        // gitea_pulls is keyed by (issue_id, generation); the cursor is that pair.
+        if (cursor) {
+          const at = cursor.lastIndexOf(':')
+          const gen = Number(cursor.slice(at + 1))
+          if (at < 1 || !Number.isInteger(gen)) throw new Problem(400, 'invalid cursor')
+          args.push(cursor.slice(0, at), gen)
+          w.push(`(issue_id,generation)>($${args.length - 1},$${args.length})`)
+        }
+        return page(`SELECT issue_id,generation,project_id,repo,pr,branch,base,ci,terminal FROM gitea_pulls WHERE ${w.join(' AND ')}`, args,
+          'issue_id,generation', (r) => r.issue_id + ':' + r.generation)
+      }
+      case 'signals': {
+        const args: unknown[] = []
+        const w = ['anomaly IS NOT NULL']
+        if (project) { args.push(project); w.push(`project_id=$${args.length}`) }
+        if (cursor) { args.push(cursor); w.push(`id>$${args.length}`) }
+        return page(`SELECT id,project_id,title,state,assignee,anomaly,updated_at FROM issues WHERE ${w.join(' AND ')}`, args)
+      }
+      default:
+        throw new Problem(404, 'unknown view')
+    }
+  })
+  // ADR 0008 设计第 7 节: an engine's issue.propose. The proposal attaches to the project (and parent
+  // Issue) of the dispatch the ticket belongs to; the confirming member becomes creator on confirm.
+  app.post('/internal/v1/project/propose', async (req, reply) => {
+    serviceAuth(req)
+    const b = obj(req.body)
+    const ticketId = field(b.ticket_id, 'ticket_id', 128),
+      title = field(b.title, 'title', 300),
+      body = b.body === '' || b.body === undefined ? '' : field(b.body, 'body')
+    const proposedBy = field(b.proposed_by, 'proposed_by', 128)
+    const result = await tx(db, async (c) => {
+      const src = (
+        await c.query('SELECT * FROM issues WHERE ticket_id=$1 AND state NOT IN ($2,$3) ORDER BY updated_at DESC LIMIT 1 FOR UPDATE', [ticketId, 'completed', 'closed'])
+      ).rows[0]
+      if (!src) throw new Problem(404, 'the ticket is not a project dispatch')
+      const assignee = b.assignee === undefined ? src.assignee : field(b.assignee, 'assignee', 128)
+      await member(c, src.project_id, assignee)
+      const id = randomUUID()
+      const ins = await c.query(
+        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,parent,proposed_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'proposed',$10,$11) RETURNING *`,
+        [id, src.project_id, proposedBy, assignee, title, body, src.kind, src.review, src.repo, src.id, proposedBy]
+      )
+      const issue = ins.rows[0]
+      await flow.record(c, issue, 'proposed', 'proposed', proposedBy, { ticket_id: ticketId })
+      return { proposalId: id }
+    })
+    return reply.code(201).send(result)
   })
 
   app.post('/v1/projects', async (req, reply) => {
@@ -219,6 +412,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       throw new Problem(400, 'invalid deliverable or review flag')
     if (kind === 'code' && b.review === false) throw new Problem(400, 'code requires review')
     const repo = kind === 'code' ? field(b.repo, 'repo', 256) : null
+    // ADR 0008 决定 3: parent/sub-issue and blocked_by dependencies. A blocked Issue waits in state
+    // blocked — outside every dispatch loop — until all blockers complete (flow.finish unblocks it).
+    const parent = b.parent === undefined || b.parent === null ? null : field(b.parent, 'parent', 128)
+    const blockedBy = b.blocked_by === undefined ? [] : b.blocked_by
+    if (!Array.isArray(blockedBy) || blockedBy.some((x: unknown) => typeof x !== 'string' || (x as string).length > 128) || blockedBy.length > 50)
+      throw new Problem(400, 'invalid blocked_by')
     const id = randomUUID(),
       decision = b.decision_id === undefined ? null : field(b.decision_id, 'decision_id', 128)
     const result = await tx(db, async (c) => {
@@ -238,9 +437,22 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           throw new Problem(409, 'decision already proposed')
       }
       if (repo) await requireRepo(c, project, repo)
+      if (parent) {
+        const p = (await c.query('SELECT 1 FROM issues WHERE id=$1 AND project_id=$2', [parent, project])).rowCount
+        if (!p) throw new Problem(404, 'parent issue not found')
+      }
+      let openBlockers: string[] = []
+      if (blockedBy.length) {
+        const rows = (
+          await c.query(`SELECT id,state FROM issues WHERE id=ANY($1::text[]) AND project_id=$2`, [blockedBy, project])
+        ).rows
+        if (rows.length !== new Set(blockedBy).size) throw new Problem(404, 'a blocking issue was not found')
+        openBlockers = rows.filter((r: { state: string }) => r.state !== 'completed').map((r: { id: string }) => r.id)
+      }
+      const state = decision ? 'proposed' : openBlockers.length ? 'blocked' : 'pending'
       const ins = await c.query(
-        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,decision_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (decision_id) DO NOTHING RETURNING *`,
+        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,decision_id,parent,blocked_by,blocked_reason)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (decision_id) DO NOTHING RETURNING *`,
         [
           id,
           project,
@@ -251,14 +463,17 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           kind,
           b.review ?? true,
           repo,
-          decision ? 'proposed' : 'pending',
-          decision
+          state,
+          decision,
+          parent,
+          JSON.stringify(blockedBy),
+          openBlockers.length ? '等待 ' + openBlockers.join('、') : null
         ]
       )
       if (!ins.rowCount) throw new Problem(409, 'decision already proposed')
       const issue = ins.rows[0]
-      await flow.record(c, issue, issue.state, decision ? 'proposed' : 'created', actor)
-      if (!decision) await flow.offer(c, issue)
+      await flow.record(c, issue, issue.state, decision ? 'proposed' : openBlockers.length ? 'blocked' : 'created', actor, openBlockers.length ? { blocked_by: openBlockers } : {})
+      if (!decision && !openBlockers.length) await flow.offer(c, issue)
       return issue
     })
     return reply.code(201).send(result)
@@ -275,6 +490,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       switch (action) {
         case 'confirm':
           if (i.state !== 'proposed') throw new Problem(409, 'issue is not a proposal')
+          // An engine proposal keeps the engine in proposed_by; the confirming member owns it from here.
+          if ((i as any).proposed_by) {
+            await c.query('UPDATE issues SET creator=$2 WHERE id=$1', [i.id, actor])
+            i.creator = actor
+          }
+          if (await holdBlocked(c, flow, i, 'confirmed', actor)) break
           await flow.record(c, i, 'pending', 'confirmed', actor)
           await flow.offer(c, i)
           break
@@ -292,6 +513,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
             await flow.unassign(c, i, actor, 'reassigned')
           await c.query('UPDATE issues SET assignee=$2 WHERE id=$1', [i.id, assignee])
           i.assignee = assignee
+          if (await holdBlocked(c, flow, i, 'reassigned', actor, { assignee })) break
           await flow.record(c, i, 'pending', 'reassigned', actor, { assignee })
           await flow.offer(c, i)
           break
@@ -315,6 +537,22 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
             )
           }
           await flow.record(c, i, 'closed', 'withdrawn', actor, { reason })
+          break
+        }
+        case 'start': {
+          // ADR 0008 决定 3: only the assignee may take the Issue out of 待确认. The command
+          // reaches the engine as plan.update through bothost; the state flip itself arrives with
+          // the ticket row turning running.
+          if (i.state !== 'awaiting') throw new Problem(409, 'issue is not awaiting start')
+          if (actor !== i.assignee) throw new Problem(403, 'only the assignee may start the dispatch')
+          await flow.command(c, i, 'plan.update', actor, { change: { kind: 'start' } })
+          break
+        }
+        case 'return': {
+          if (i.state !== 'awaiting') throw new Problem(409, 'issue is not awaiting start')
+          if (actor !== i.assignee) throw new Problem(403, 'only the assignee may return the dispatch')
+          const reason = b.reason === undefined ? '' : field(b.reason, 'reason')
+          await flow.command(c, i, 'plan.update', actor, { change: { kind: 'return', ...(reason ? { reason } : {}) } })
           break
         }
         case 'reviews':
@@ -341,6 +579,18 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
   registerWeb(app, db, cfg, flow)
   return app
+}
+
+// ADR 0008 决定 3: confirmation and reassignment keep an Issue with unfinished blockers in blocked;
+// flow.finish offers it once the last blocker completes.
+async function holdBlocked(c: import('pg').PoolClient, flow: Flow, i: any, event: string, actor: string, detail: Record<string, unknown> = {}) {
+  const blockers = Array.isArray(i.blocked_by) ? i.blocked_by : []
+  if (!blockers.length) return false
+  const open = (await c.query(`SELECT id FROM issues WHERE id=ANY($1::text[]) AND state<>'completed'`, [blockers])).rows.map((r: { id: string }) => r.id)
+  if (!open.length) return false
+  await c.query('UPDATE issues SET blocked_reason=$2 WHERE id=$1', [i.id, '等待 ' + open.join('、')])
+  await flow.record(c, i, 'blocked', event, actor, { ...detail, blocked_by: open })
+  return true
 }
 
 async function requireRepo(c: import('pg').PoolClient, project: string, repo: string) {

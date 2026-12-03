@@ -11,11 +11,18 @@ const machineUsers = new Set([2, 3, 4, 13, 20, 24])
 export const marker = (row: any) =>
   '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
 export function ours(pr: any, row: any, client: GiteaClient) {
-  return (
+  // Machine rows predate per-repo default branches and stay on the legacy 'main' check. Human rows compare
+  // against the base recorded at discovery: a Gitea PR's target branch can be edited after opening.
+  const bound =
     pr.head?.ref === row.branch &&
-    pr.base?.ref === 'main' &&
+    (row.opened_by_human ? pr.base?.ref === row.base : pr.base?.ref === 'main') &&
     String(pr.base.repo?.id) === String(row.upstream_id) &&
-    String(pr.head.repo?.id) === String(row.upstream_id) &&
+    String(pr.head.repo?.id) === String(row.upstream_id)
+  if (!bound) return false
+  // ADR 0008: members push and open the PR themselves (no machine credential exists). Discovery binds
+  // branch+generation at webhook time, so author and marker checks apply only to machine-opened rows.
+  if (row.opened_by_human) return true
+  return (
     pr.user?.login?.toLowerCase() === client.config.bot.toLowerCase() &&
     pr.body?.includes(marker(row))
   )
@@ -148,7 +155,7 @@ export async function snapshot(
     ])
     return
   }
-  const contexts = await ciContexts(client, row.repo)
+  const contexts = await ciContexts(client, row.repo, row.base ?? 'main')
   const statuses = await client.pages(base + '/commits/' + sha + '/statuses')
   const latest = new Map<string, any>()
   for (const s of statuses.sort((a, b) => b.id - a.id)) if (!latest.has(s.context)) latest.set(s.context, s)

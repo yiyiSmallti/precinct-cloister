@@ -187,6 +187,18 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
       evidence.boards.assigned = snapshot
     })
 
+    await check('ADR 0008: 本机执行器的 project launch 被按层拒绝（accepted:false 给出原因），cloud-sandbox 照常接受', async () => {
+      const refusal = await assignee.request('task.launch', {
+        taskId: w.assignment + '_local', assignmentId: w.assignment + '_local', ticketId: w.ticket, triggerId: w.trigger.id,
+        title: w.trigger.meta.title, prompt: w.trigger.text, executor: 'pi'
+      }, 10_000)
+      assert.equal(refusal.result?.accepted, false, JSON.stringify(refusal))
+      assert(String(refusal.result?.reason).includes('pi'), '拒绝原因应点名执行器: ' + JSON.stringify(refusal.result))
+      assert.equal(refusal.error, undefined, '按层拒绝不应是协议错误')
+      const dup = (await database.query('SELECT count(*) AS n FROM bot_project_tasks WHERE assignment_id=$1', [w.assignment + '_local'])).rows[0]
+      assert.equal(Number(dup.n), 0, '按层拒绝不登记任务')
+    })
+
     await check('Worker 在同一 Ticket 上报告进行中、等人和受阻，评论经 bothost 到同一线程', async () => {
       await w.start(0)
       evidence.boards.running = await state(project, id, 'running', w.ticket)
@@ -736,6 +748,13 @@ try {
     assert(env.fakeOrch)
     db = new pg.Client({ connectionString: env.databaseUrl })
     await db.connect()
+    // The edition policy holds proactive WeCom pushes outside 08:00-21:00 (Asia/Shanghai); e2e/wecom.ts covers
+    // that window. The notices checked here would be held, rightly, whenever C9 runs at night, so it is lifted.
+    const policy = (path: string, body?: object) => call(body ? 'PUT' : 'GET', env!.access + path, { token: env!.adminToken, body })
+    const layer = ok(await policy('/v1/admin/policy/layers'), '读取版本策略').find((l: any) => l.level === 'edition')
+    const rules = structuredClone(layer.rules)
+    delete rules.daily_bot.proactive_push_hours
+    ok(await policy(`/v1/admin/policy/layers/edition/${layer.target}`, { rules }), '取消企微主动推送时段')
   })
   const cloud = env!
   const database = db!

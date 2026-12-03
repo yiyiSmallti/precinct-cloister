@@ -112,13 +112,17 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   if (!i.ticket_id) {
     i.ticket_id = t.id
     await c.query('UPDATE issues SET ticket_id=$2,anomaly=NULL WHERE id=$1', [i.id, t.id])
-    await flow.record(c, i, 'assigned', 'accepted', 'project', { ticket_id: t.id })
+    // ADR 0008: a dispatch the engine holds in awaiting_start puts the Issue into 待确认;
+    // it leaves for running only when the assignee starts it (plan.update start).
+    await flow.record(c, i, t.awaitingStart ? 'awaiting' : 'assigned', 'accepted', 'project', { ticket_id: t.id })
+  } else if (t.awaitingStart && i.state === 'assigned') {
+    await flow.record(c, i, 'awaiting', 'awaiting_start', 'project')
   }
   const a = Array.isArray(t.assignments) && t.assignments.at(-1)
   if (!a?.id) return
   const r = a.report
   const retired = i.kind === 'file' && (await retireObsolete(c, i, t))
-  if (!r && a.state === 'running' && i.state === 'assigned') {
+  if (!r && a.state === 'running' && (i.state === 'assigned' || i.state === 'awaiting')) {
     await c.query("UPDATE project_assignment_offers SET status='running' WHERE issue_id=$1 AND generation=$2 AND mode='cloud' AND status='accepted'",[i.id,i.generation])
     await flow.record(c, i, 'running', 'started', 'project')
   }
@@ -134,6 +138,11 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
     await flow.unassign(c, i, 'project', String(r.summary || r.state))
     return
   }
+  // ADR 0008 决定 4: the ticket row's executors aggregation (split parent settlement) becomes a timeline note.
+  if (Array.isArray(r.executors) && r.executors.length)
+    await flow.record(c, i, i.state, 'executors', 'project', {
+      executors: r.executors.filter((e: any) => e && typeof e === 'object').slice(0, 20)
+    })
   if (i.state === 'review') return
   if (r.state !== 'ready') {
     const state: Record<string, string> = { progress: 'running', waiting: 'waiting', blocked: 'blocked' }
@@ -167,6 +176,39 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
     })
     return
   }
+  // ADR 0008 (device delivery): a report naming the proposal it just submitted is matched to it
+  // directly — the proposal is already pinned to this Issue's generation and the assignee's ticket,
+  // so the checkpoint's cloud-task join is not needed on this path.
+  if (typeof d.revision === 'string') {
+    const proposal = (
+      await c.query(
+        `SELECT * FROM project_revision_proposals WHERE proposal_id=$1 AND project_id=$2 AND issue_id=$3
+        AND generation=$4 AND ticket_id=$5 AND org_user_id=$6 AND state='proposed'`,
+        [d.revision, i.project_id, i.id, i.generation, i.ticket_id, i.assignee]
+      )
+    ).rows[0]
+    if (!proposal) {
+      await flow.record(c, i, 'blocked', 'invalid_delivery', 'project', { reason: 'named revision is not a pending proposal of this dispatch' })
+      return
+    }
+    const paths = Array.isArray(d.paths) && d.paths.every((p: any) => typeof p === 'string') ? d.paths : proposal.entries.map((e: any) => e.path)
+    // The proposal takes the delivery's round, and the reference carries the identity preview and
+    // sync_promote_project_revision match on (its device: task, no cloud task row).
+    const round = await nextRound(c, i)
+    if (proposal.round !== round)
+      await c.query('UPDATE project_revision_proposals SET round=$2 WHERE proposal_id=$1', [proposal.proposal_id, round])
+    await deliver(c, flow, i, round, key, {
+      kind: 'file',
+      paths,
+      proposal_id: proposal.proposal_id,
+      task_id: proposal.task_id,
+      assignment_id: proposal.assignment_id,
+      run: proposal.run,
+      device: true,
+      note: typeof r.summary === 'string' ? r.summary : ''
+    })
+    return
+  }
   if (!Array.isArray(d.paths) || d.paths.some((p: any) => typeof p !== 'string')) {
     await flow.record(c, i, 'blocked', 'invalid_delivery', 'project', { reason: 'file list missing' })
     return
@@ -193,7 +235,22 @@ async function apply(c: Client, flow: Flow, user: string, seq: string, change: a
         [v.threadKey.slice(10), user, v.triggerIds]
       )
     ).rows[0]
-    if (!i) return
+    if (!i) {
+      // ADR 0008: the start gate's return path — an ignore Decision whose evalId is the
+      // synthesized return-<ticketId> (HOST-INTERFACE §9) ends the dispatch and the Issue
+      // goes back to 待分派. The ticket exists by then, so the query above does not match.
+      if (v.kind === 'ignore' && typeof v.evalId === 'string' && v.evalId.startsWith('return-') && v.threadKey?.startsWith('org:issue:')) {
+        const ret = (
+          await c.query(
+            `SELECT * FROM issues WHERE id=$1 AND assignee=$2 AND ticket_id=$3 AND trigger_id=ANY($4::text[])
+            AND state IN ('awaiting','assigned','running','waiting','blocked') FOR UPDATE`,
+            [v.threadKey.slice(10), user, v.evalId.slice('return-'.length), v.triggerIds]
+          )
+        ).rows[0]
+        if (ret) await flow.unassign(c, ret, 'project', 'returned: ' + JSON.stringify(v.reason ?? ''))
+      }
+      return
+    }
     if (v.kind === 'accept')
       await c.query('UPDATE issues SET accepted_at=coalesce(accepted_at,now()) WHERE id=$1', [i.id])
     if (['ignore', 'unavailable'].includes(v.kind) && !v.requeued?.includes(i.trigger_id))
@@ -278,5 +335,28 @@ export async function projectChanges(db: Db, flow: Flow) {
         )
       ).rows[0]
       if (i) await flow.record(c, i, i.state, 'dispatch_timeout', 'project')
+    })
+  // ADR 0008 决定 2 watchdog rule: a dispatch idle in 待确认 past the stall limit (default 24 h) raises a
+  // signal once and reminds the assignee. The board NEEDS entry keeps it visible in between.
+  const stallHours = Math.max(1, Number(process.env.CLOISTER_AWAITING_STALL_H ?? 24) || 24)
+  const stalled = await db.query(
+    `SELECT id FROM issues WHERE state='awaiting' AND anomaly IS NULL
+    AND updated_at < now() - make_interval(hours => $1) LIMIT 100`,
+    [stallHours]
+  )
+  for (const { id } of stalled.rows)
+    await tx(db, async (c) => {
+      const i = (
+        await c.query(
+          `UPDATE issues SET anomaly='awaiting_stall' WHERE id=$1 AND state='awaiting' AND anomaly IS NULL
+      AND updated_at < now() - make_interval(hours => $2) RETURNING *`,
+          [id, stallHours]
+        )
+      ).rows[0]
+      if (!i) return
+      await flow.record(c, i, i.state, 'awaiting_stall', 'project', { hours: stallHours })
+      await flow.command(c, i, 'issue.notify', 'project', {
+        text: `派单「${i.title}」已在待确认停留超过 ${stallHours} 小时，请在看板或确认卡上选择开工或退回。`
+      })
     })
 }

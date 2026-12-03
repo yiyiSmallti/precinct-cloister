@@ -180,6 +180,17 @@
           "properties": {
             "allow_local_primary": { "type": "boolean" },
             "default_primary": { "enum": ["cloud", "device"] },
+            "org_caps": {
+              "description": "总 bot 能力开关（ADR 0008 决定 1）：按能力授权宿主方法，默认全开",
+              "type": "object",
+              "properties": {
+                "project_read": { "type": "boolean" },
+                "knowledge_write": { "type": "boolean" },
+                "notify": { "type": "boolean" },
+                "issues_propose": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            },
             "max_device_instances": { "type": "integer", "minimum": 0 },
             "wecom_conversation": { "type": "boolean" },
             "proactive_push_hours": { "description": "Local time window, e.g. 08:00-21:00.", "type": "string", "pattern": "^\\d{2}:\\d{2}-\\d{2}:\\d{2}$" },

@@ -67,6 +67,10 @@ export type ProjectCommand = {
        */
       workspace_id?: string
       repo?: string
+      /**
+       * device when the assignee's bot runs on their device (ADR 0008 决定 6): no inbox offer, the start gate is on the panel.
+       */
+      primary?: 'device' | 'cloud'
     }
   | {
       /**
@@ -100,6 +104,21 @@ export type ProjectCommand = {
       expected_ticket_id: string | null
       kind: 'issue.notify'
       text: string
+    }
+  | {
+      expected_ticket_id: string | null
+      kind: 'plan.update'
+      /**
+       * ADR 0008 start gate: the assignee confirms (start) or returns the dispatch.
+       */
+      change:
+        | {
+            kind: 'start'
+          }
+        | {
+            kind: 'return'
+            reason?: string
+          }
     }
 )
 
@@ -251,7 +270,7 @@ export interface ProjectControlEvent {
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
   event_id: string
-  method: 'thread.stop' | 'thread.closed'
+  method: 'thread.stop' | 'thread.closed' | 'plan.update'
   params: {
     thread: {
       source: 'org'
@@ -273,6 +292,17 @@ export interface ProjectControlEvent {
     at: string
     reason?: string
     outcome?: 'merged' | 'closed'
+    /**
+     * plan.update (ADR 0008 start gate): start, or return with an optional reason.
+     */
+    change?:
+      | {
+          kind: 'start'
+        }
+      | {
+          kind: 'return'
+          reason?: string
+        }
   }
 }
 /**
@@ -310,6 +340,26 @@ export interface ProjectTaskLaunch {
   title: string
   policyVersion?: number
   origin?: 'project' | 'daily' | 'schedule'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  executor?: string
+  worktree?: {
+    name: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    reuse?: string
+  }
+  /**
+   * Sent with a local executor only: the device host runs such a launch. An older device plugin may still forward it here, where the executor refusal answers it.
+   */
+  project?: {
+    projectId: string
+    issueId: string
+    generation: number
+    deliverable?: 'file' | 'code'
+  }
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
@@ -367,6 +417,10 @@ export interface TaskRequest {
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
   ticket_id?: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  issue_id?: string
   session_id?: string
   prompt: string
   attachments?: FileRef[]
@@ -848,6 +902,10 @@ export interface OutboxMessage {
    * "report": once the person chose a confirm/reject/later action, the host tells the engine with action.settled { messageId, actionId, kind, at } (the engine is started for it if need be). Only the host can say so; the engine applies a proposed change of its settings or prompts on nothing else.
    */
   settlement?: 'report'
+  /**
+   * Host-routing metadata (ADR 0008: `plan` marks the start-gate card).
+   */
+  meta?: {}
 }
 /**
  * Write-only address on a thread (dsh-superagent ChannelRef). The address format belongs to the Source.

@@ -117,8 +117,8 @@ export function humanGiteaAction() {
   return new Problem(403, 'This Gitea action requires a human account in the Gitea web interface')
 }
 
-export async function ciContexts(client: GiteaClient, repo: string) {
-  const branch = await client.request('/repos/' + repo + '/branches/main')
+export async function ciContexts(client: GiteaClient, repo: string, base = 'main') {
+  const branch = await client.request('/repos/' + repo + '/branches/' + encodeURIComponent(base))
   // Branch protection settings require repository administration. Effective
   // status contexts are also available in the read-only branch response.
   if (branch.protected !== true || branch.enable_status_check !== true || !Array.isArray(branch.status_check_contexts))

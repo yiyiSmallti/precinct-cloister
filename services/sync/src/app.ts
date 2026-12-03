@@ -17,6 +17,7 @@ import type { EventHub } from '@precinct/cloister-access/events'
 import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
 import type { Config } from './config.ts'
 import { registerProjectRevisions } from './project-revisions.ts'
+import { registerKnowledge } from './knowledge.ts'
 import { HttpError } from './errors.ts'
 
 export { HttpError } from './errors.ts'
@@ -105,6 +106,14 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
 
   registerProjectRevisions(app, { db, blobs, isService, orgAuth })
+  registerKnowledge(
+    app,
+    db,
+    (req) => {
+      if (!isService(req)) throw new HttpError(401, 'unauthorized', 'service token required')
+    },
+    (req) => String(req.headers['x-cloister-on-behalf-of'] ?? '')
+  )
 
   /** Raw body as a buffer, at most `max` bytes. */
   async function rawBody(req: FastifyRequest, max: number): Promise<Buffer> {

@@ -1,6 +1,6 @@
 # Cloister API v1
 
-版本 1.8.0 · 2026-11-18（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`；1.8.0 增加邀请码：没有企微扫码登录的组织由管理员发单次有效的邀请码，`join_request` 可以带 `invite_code` 代替 `code`）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.9.0 · 2026-12-04（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`；1.8.0 增加邀请码：没有企微扫码登录的组织由管理员发单次有效的邀请码，`join_request` 可以带 `invite_code` 代替 `code`；1.9.0 ADR 0008 三层执行：待确认状态与开工/退回（`POST /v1/projects/{p}/issues/{id}/{start|return}`）、`GET …/issues/{id}/branch`（成员自己推送）、`POST …/issues/{id}/file-delivery`（设备文件交付）、`POST /v1/tasks` 接受 `issue_id`、`project_task_launch` 接受 `executor`/`worktree`（云端只认 `cloud-sandbox`，其余拒绝而非 400）、知识修订 `POST /v1/sync/knowledge/revisions` 与看板评审 `GET|POST /v1/org/knowledge/revisions…`、目录权限 `PUT /v1/admin/users/{id}/permissions`、总 bot 能力 project.read/knowledge.write/notify 与 issue.propose（`/internal/v1/project/propose`）、bot 实例首次注册按 `daily_bot.default_primary`（默认 device）自动成为主力）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
@@ -49,6 +49,10 @@
 | GET | `/v1/sync/bot/changes?after=<seq>&limit=` | org | — | `api#/$defs/bot_changes_page` |
 | POST | `/v1/sync/bot/log` | org | `api#/$defs/bot_log_push` | `api#/$defs/bot_log_length`（1.6.0）；不持有 bot 租约 409 `lease_conflict`；`offset` 不等于日志现在的长度 409 `offset_conflict`，`current` 为 `{length}`；`events[i].seq` 不等于 `offset + i` 400 |
 | GET | `/v1/sync/bot/log?offset=&limit=` | org | — | `api#/$defs/bot_log_page`（1.6.0）；`limit` 默认 200、至多 1000，一页另按大小截在约 1 MiB |
+| POST | `/v1/sync/knowledge/revisions` | org | `{target, content, reason}`（content 为完整新内容） | 201 `{id, state:"pending"}`（1.9.0 ADR 0008 决定 1/5）：组织知识 `org:knowledge` 的待评审修订；覆盖式，批准即整体替换目标；记录提交时目标版本，评审卡片提示「内容已在提交后变化」 |
+| GET | `/v1/org/knowledge/revisions?state=` | member（`knowledge.review` 权限） | — | 待/已评审修订数组（1.9.0） |
+| GET | `/v1/org/knowledge/revisions/{id}` | member（`knowledge.review`） | — | 修订详情含新旧内容（1.9.0） |
+| POST | `/v1/org/knowledge/revisions/{id}/approve\|reject` | member（`knowledge.review`） | `{reason?}` | 批准覆盖目标 / 驳回，记审计（1.9.0） |
 
 `{stream}` 需 URL 编码（如 `sessions%2F<session_id>.jsonl`）。
 
@@ -71,7 +75,7 @@ bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件�
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| POST | `/v1/tasks` | org 或 biz:`task.launch` | `api#/$defs/task_request` | 201 `api#/$defs/task_state`；租约随之转给任务 |
+| POST | `/v1/tasks` | org 或 biz:`task.launch` | `api#/$defs/task_request` | 201 `api#/$defs/task_state`；租约随之转给任务。1.9.0：`issue_id` 把任务绑到项目 Issue（本人为受托人、Issue 未了结且已开工，否则 403/409），spec.project 记录 `{project_id, issue_id, generation, kind}` |
 | GET | `/v1/tasks/{task_id}` | org | — | `api#/$defs/task_state` |
 | GET | `/v1/tasks/{task_id}/events?after=<seq>` | org | — | `event.schema.json` 数组，按 seq 升序 |
 | POST | `/v1/tasks/{task_id}/pause` | org | — | `snapshot.schema.json`；租约归还发起设备 |
@@ -134,6 +138,7 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 | --- | --- | --- | --- | --- |
 | GET | `/v1/admin/devices?state=` | admin | — | `api#/$defs/device` 数组 |
 | POST | `/v1/admin/devices/{device_id}/approve\|reject\|revoke` | admin | — | `api#/$defs/device`；推 `device.state`，revoke 另推 `wipe` |
+| PUT | `/v1/admin/users/{org_user_id}/permissions` | admin | `{permissions: string[]}` | 目录权限整体替换（1.9.0，首个权限 `knowledge.review`：评审组织知识修订），记审计 |
 | GET | `/v1/admin/audit?actor=&action=&since=&limit=` | admin | — | `audit-record.schema.json` 数组，按时间倒序 |
 | GET | `/v1/admin/health` | admin | — | watchdog 最近一次探测：`{ target, ok, detail?, checked_at, changed_at }` 数组；`watchdog` 一行是它自己的心跳。没有 watchdog 在跑时为空数组 |
 | GET | `/v1/admin/org-bot/decisions?would_accept=true\|false\|all&limit=` | admin | — | 总 bot 的决策，默认只列"would accept"：`{ decision_id, trigger_id, kind, would_accept, reason?, at, source, chat_id, actor, text, addressed? }` 数组，按时间倒序 |

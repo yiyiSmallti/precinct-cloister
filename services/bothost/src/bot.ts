@@ -17,6 +17,7 @@ import { id, sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import { ends, lockPush, relayCloud } from './cloudtask.ts'
+import { snapshot } from '@precinct/cloister-access/policy'
 import type { Config } from './config.ts'
 import type { ProjectControl } from './project.ts'
 import { SWITCH_ACTION, type WecomChannel } from './wecom.ts'
@@ -189,14 +190,35 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     const b = d.body(req, 'api#/$defs/bot_instance_register')
     const dev = (await db.query('SELECT org_user_id, state, name FROM devices WHERE device_id = $1', [b.device_id])).rows[0]
     if (!dev || dev.org_user_id !== a.user || dev.state !== 'approved') throw new HttpError(403, 'forbidden', 'device must be an approved device of the caller')
-    const row = await tx(db, async c => {
+    const result = await tx(db, async c => {
       await lockUser(c, a.user); await ensureCloud(c, a.user)
-      await c.query(`INSERT INTO bot_instances(instance_id, org_user_id, kind, device_id, display_name, state) VALUES ($1, $2, 'device', $3, $4, 'standby')
-        ON CONFLICT (org_user_id, device_id) DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, bot_instances.display_name), last_seen = now()`,
-      [id('bi'), a.user, b.device_id, b.display_name ?? dev.name])
-      return (await c.query('SELECT * FROM bot_instances WHERE org_user_id = $1 AND device_id = $2', [a.user, b.device_id])).rows[0]
+      const instanceId = id('bi')
+      const inserted = await c.query(`INSERT INTO bot_instances(instance_id, org_user_id, kind, device_id, display_name, state) VALUES ($1, $2, 'device', $3, $4, 'standby')
+        ON CONFLICT (org_user_id, device_id) DO UPDATE SET display_name = COALESCE(EXCLUDED.display_name, bot_instances.display_name), last_seen = now()
+        RETURNING (xmax = 0) AS fresh`,
+      [instanceId, a.user, b.device_id, b.display_name ?? dev.name])
+      const row = (await c.query('SELECT * FROM bot_instances WHERE org_user_id = $1 AND device_id = $2', [a.user, b.device_id])).rows[0]
+      // A member whose cloud bot is active and has already run (a runner was claimed or a turn taken) keeps it.
+      const cloudInUse = (await c.query(`SELECT 1 FROM bot_instances WHERE instance_id = $1 AND state = 'active'
+        AND (EXISTS (SELECT 1 FROM bot_daily_runners WHERE org_user_id = $2) OR EXISTS (SELECT 1 FROM bot_turns WHERE instance_id = $1))`,
+      [cloudId(a.user), a.user])).rowCount! > 0
+      return { row, fresh: inserted.rows[0]?.fresh === true, cloudInUse }
     })
-    return reply.code(201).send(view(row))
+    // ADR 0008 决定 7: policy daily_bot.default_primary defaults to device — a member's first approved
+    // device registers as primary when they have never run one before (fresh insert of the first device
+    // instance). Explicit later switches are honoured because re-registration updates in place instead.
+    if (result.fresh && !result.cloudInUse) {
+      try {
+        const rules = (await snapshot(db, d.cfg.orgId, { org_user_id: a.user })).rules?.daily_bot ?? {}
+        if (rules.default_primary !== 'cloud') {
+          const siblings = await db.query("SELECT 1 FROM bot_instances WHERE org_user_id=$1 AND kind='device' AND instance_id<>$2", [a.user, result.row.instance_id])
+          if (!siblings.rowCount) await activate(a, result.row.instance_id, {}, 'first-device')
+        }
+      } catch (e) {
+        app.log.warn(`first-device primary activation of ${result.row.instance_id}: ${(e as Error).message}`)
+      }
+    }
+    return reply.code(201).send(view(result.row))
   })
   app.post('/v1/bot/instances/:id/activate', async req => {
     const a = await d.deviceAuth(req)

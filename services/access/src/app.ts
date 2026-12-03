@@ -498,6 +498,20 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     }
     await audit(db, { ...rec, reason: what })
   }
+  // ADR 0008 决定 1: directory permissions granted by admins — knowledge.review first. The board's
+  // 知识 tab reads them to decide who may approve the org bot's knowledge revisions.
+  app.put('/v1/admin/users/:id/permissions', async req => {
+    adminAuth(req)
+    const id = (req.params as Record<string, string>).id
+    const b = (req.body ?? {}) as Record<string, unknown>
+    if (!Array.isArray(b.permissions) || b.permissions.some((x: unknown) => typeof x !== 'string' || !/^[a-z][a-z0-9_.]{0,63}$/.test(x as string)))
+      throw new HttpError(400, 'invalid_request', 'permissions must be an array of permission names')
+    const r = await db.query('UPDATE users SET permissions=$2 WHERE org_user_id=$1 AND left_at IS NULL RETURNING org_user_id', [id, JSON.stringify(b.permissions)])
+    if (!r.rowCount) throw new HttpError(404, 'not_found', 'member not found')
+    await audit(db, { origin: 'access', actor: 'admin', action: 'directory.permissions', resource: 'user:' + id, reason: (b.permissions as string[]).join(',') })
+    return { org_user_id: id, permissions: b.permissions }
+  })
+
   app.get('/v1/admin/users/:id/export', async req => {
     adminAuth(req)
     const user = (req.params as { id: string }).id
