@@ -244,7 +244,9 @@ def switch(src):
     for key, mode in FILES.items():
         install(src / key, live(key), mode if src.name == "candidate" else None)
     run("nginx", "-t")
-    for mcp, names in ((False, APPS), (True, ("mcp",))):
+    # Upgrade the gateway before restarting Project. The new gateway can then
+    # report temporary upstream loss without consuming members' refresh tokens.
+    for mcp, names in ((True, ("mcp",)), (False, APPS)):
         compose(ROOT, mcp, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
                 "--force-recreate", "--wait", "--wait-timeout", "120", *names)
     run("systemctl", "reload", "nginx")

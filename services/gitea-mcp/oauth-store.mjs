@@ -85,6 +85,29 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
       AND access_until>? AND expires>?`).get(hash(raw),resource,now(),now());
     return row ? {grantId:row.id,principal:row.uid,credential:unseal(grantLabel(row),row.sealed)} : null;
   }
+  function refreshDigest(raw) {
+    if (!matches(raw,refreshPrefix)) throw invalidGrant();
+    return hash(raw);
+  }
+  function revokeReplay(digest,client) {
+    // Only reuse by the bound client and resource invalidates the current family.
+    db.prepare(`DELETE FROM oauth_grants WHERE id IN
+      (SELECT grant_id FROM oauth_used_refresh WHERE hash=? AND client=? AND resource=?)`).run(digest,client,resource);
+  }
+  function consumeRefresh(digest,client) {
+    const grant=db.prepare(`UPDATE oauth_grants SET refresh_hash=NULL
+      WHERE refresh_hash=? AND client=? AND resource=? AND expires>? RETURNING *`).get(digest,client,resource,now());
+    if (grant) {
+      db.prepare('INSERT INTO oauth_used_refresh VALUES (?,?,?,?,?)').run(digest,grant.id,client,resource,grant.expires);
+    } else {
+      revokeReplay(digest,client);
+    }
+    return grant;
+  }
+  function refreshEntry(row) {
+    if (!row) throw invalidGrant();
+    return {row,upstream:unseal(grantLabel(row),row.sealed)};
+  }
   return {
     put, pending, transaction,
     addClient(client) {
@@ -101,22 +124,28 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
       return issue(row,upstream);
     },
     takeRefresh(raw, client) {
-      if (!matches(raw,refreshPrefix)) throw invalidGrant();
-      const digest = hash(raw);
-      const row = transaction(() => {
-        const grant = db.prepare(`UPDATE oauth_grants SET refresh_hash=NULL
-          WHERE refresh_hash=? AND client=? AND resource=? AND expires>? RETURNING *`).get(digest,client,resource,now());
-        if (grant) {
-          db.prepare('INSERT INTO oauth_used_refresh VALUES (?,?,?,?,?)').run(digest,grant.id,client,resource,grant.expires);
-        } else {
-          // Reuse by the bound client invalidates the whole token family, including its current access token.
-          db.prepare(`DELETE FROM oauth_grants WHERE id IN
-            (SELECT grant_id FROM oauth_used_refresh WHERE hash=? AND client=? AND resource=?)`).run(digest,client,resource);
-        }
-        return grant;
+      const digest=refreshDigest(raw);
+      return refreshEntry(transaction(()=>consumeRefresh(digest,client)));
+    },
+    readRefresh(raw,client) {
+      const digest=refreshDigest(raw);
+      return refreshEntry(transaction(()=>{
+        const row=db.prepare(`SELECT * FROM oauth_grants
+          WHERE refresh_hash=? AND client=? AND resource=? AND expires>?`).get(digest,client,resource,now());
+        if (!row) revokeReplay(digest,client);
+        return row;
+      }));
+    },
+    rotateRefresh(row,upstream) {
+      // Recheck the exact generation after the network call. Consumption, replay history
+      // and both replacement tokens commit together, or roll back together.
+      const tokens=transaction(()=>{
+        const current=consumeRefresh(row.refresh_hash,row.client);
+        return current && issue(current,upstream);
       });
-      if (!row) throw invalidGrant();
-      return {row,upstream:unseal(grantLabel(row),row.sealed)};
+      // Let a replay revocation commit before reporting invalid_grant.
+      if (!tokens) throw invalidGrant();
+      return tokens;
     },
     finishRefresh:issue,
     revoke(id) { db.prepare('DELETE FROM oauth_grants WHERE id=?').run(id); },

@@ -185,7 +185,7 @@ export async function runInbox(argv=process.argv.slice(2),{routed=false}={}){
         try{await next.init?.();}catch(error){next.close();throw error;}
         adapter=next;
       }
-      let wait=1000,wasOffline=false;
+      let wait=1000,lastNotice=null;
       while(!stop.signal.aborted){
         try{
           progress='OAuth or receiver reconnect';
@@ -195,11 +195,14 @@ export async function runInbox(argv=process.argv.slice(2),{routed=false}={}){
           if(!adapter)await openAdapter();
           progress='inbox delivery or execution receipt';
           await updates.core.cycle(state,call,adapter,opts['only-offer']);
-          if(wasOffline)console.log('收件连接已恢复。');
-          wait=2000;wasOffline=false;
-        }catch{
-          if(!wasOffline)console.error('收件暂缓（'+progress+'）。将重连；登录过期时请停止并重新运行 login。');
-          wasOffline=true;await updates.disconnect();adapter?.close();adapter=null;
+          if(lastNotice)console.log('收件连接已恢复。');
+          wait=2000;lastNotice=null;
+        }catch(error){
+          const needsLogin=['login_required','invalid_grant'].includes(error?.inboxReason);
+          const notice=needsLogin?'原成员授权需要重新登录。请停止收件后用原 profile 登录。':
+            '收件暂缓（'+progress+'），将使用原账号和对话自动重连。';
+          if(notice!==lastNotice)console.error(notice);
+          lastNotice=notice;await updates.disconnect();adapter?.close();adapter=null;
           wait=Math.min(30000,wait*2);
         }
         await delay(wait,undefined,{signal:stop.signal}).catch(()=>{});
