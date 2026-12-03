@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from source import ReleaseSource
+from receiver_feed import publish
 
 STATE = Path("/srv/cloister/update/state")
 CONFIG = Path("/srv/cloister/update/config.json")
@@ -174,6 +175,11 @@ def main():
         source = ReleaseSource(config)
         refresh_mirror(source, STATE)
         result = reconcile(source, STATE, deploy, args.retry, args.check)
+        # Only sign the release that passed source reconciliation and activation.
+        # A signing failure is retried on the next tick without restarting the apps.
+        if not args.check and (result == "up-to-date" or result.startswith("deployed ")):
+            if publish(STATE / "current.json"):
+                logging.info("Published signed receiver release")
         print(result)
         if result.startswith("blocked "):
             sys.exit(1)

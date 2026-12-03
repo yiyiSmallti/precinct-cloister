@@ -1,6 +1,18 @@
 import { offerMessage, startMessage, startReceiver } from './presentation.mjs';
 
-export default function activate(pi) {
+export default async function activate(pi) {
+  if (!process.env.CLOISTER_AGENT_INBOX_MODULE) {
+    const {loadActiveReceiverEntry} = await import('../agent-inbox/inbox.mjs');
+    const entry = await loadActiveReceiverEntry('agent-channels/pi-extension.mjs', module => {
+      if (typeof module.activatePi !== 'function') throw Error('Incompatible Pi entry');
+      return module.activatePi;
+    });
+    if (entry) return entry(pi);
+  }
+  return activatePi(pi);
+}
+
+export function activatePi(pi) {
   let active;
   pi.on('tool_call', () => active?.confirmed ? undefined : {
     block: true,

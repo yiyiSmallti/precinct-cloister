@@ -1,12 +1,31 @@
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { stableInstallRoot } from '../agent-inbox/oauth.mjs';
+import { loadActiveReceiverEntry, receiverUpdates } from '../agent-inbox/inbox.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { cycle, exclusive, openState } from '../agent-inbox/state.mjs';
+import { exclusive, openState } from '../agent-inbox/state.mjs';
 import { defaultStateDir } from '../agent-inbox/storage.mjs';
 
+const installRoot = stableInstallRoot(import.meta.url);
 const hostEntrypoint = {
-  claude: fileURLToPath(new URL('./claude.mjs', import.meta.url)),
-  pi: fileURLToPath(new URL('./pi-extension.mjs', import.meta.url))
+  claude: join(installRoot, 'agent-channels', 'claude.mjs'),
+  pi: join(installRoot, 'agent-channels', 'pi-extension.mjs')
 };
+
+// The launchers consult the local pointer once before opening a new host.
+// On a missing or unreadable pointer the pinned launcher's own copy is usable.
+if (import.meta.main) {
+  const runtime = process.argv[2];
+  const entry = runtime === 'claude' ? 'claude-channel.mjs' : 'pi-extension.mjs';
+  const start = runtime === 'claude' ? 'runClaudeChannel' : 'activatePi';
+  const directory = await loadActiveReceiverEntry('agent-channels/' + entry, async (module, root) => {
+    if (typeof module[start] !== 'function') throw Error('Incompatible channel entry');
+    const bridge = await import(pathToFileURL(join(root, 'agent-channels', 'inbox-bridge.mjs')).href);
+    if (typeof bridge.startReceiver !== 'function') throw Error('Incompatible channel bridge');
+    return join(root, 'agent-channels');
+  });
+  process.stdout.write(directory ?? import.meta.dirname);
+}
 
 // Receipts are tied to one open conversation. If it exits after an ambiguous
 // submission, the shared inbox stops and requires human inspection on restart.
@@ -47,31 +66,30 @@ export async function startReceiver({offer, start, ready, signal, runtime}) {
     if (!state.get('member') || bound?.type !== 'stdio' || bound.executable !== hostEntrypoint[runtime] ||
         bound.conversation !== conversation) throw Error('Inbox was not bound to this isolated host');
     release = await exclusive(state);
-    const {connectRemote} = await import('../agent-inbox/oauth.mjs');
+    const updates = receiverUpdates();
     const adapter = makeAdapter({offer, start, ready});
     const stop = new AbortController();
     if (signal.aborted) stop.abort();
-    else signal.addEventListener('abort', () => stop.abort(), {once:true});
+    else signal.addEventListener('abort', () => stop.abort(), {once:true, signal:stop.signal});
     const work = (async () => {
-      let remote;
       let available = true;
       try {
         while (!stop.signal.aborted) {
           try {
-            remote ??= await connectRemote(state);
+            const call = await updates.atBoundary(state);
             if (stop.signal.aborted) break;
-            await cycle(state, remote.call, adapter);
+            updates.check();
+            await updates.core.cycle(state, call, adapter);
             available = true;
           } catch {
             if (available) process.stderr.write('Cloister inbox is paused. Check the isolated profile and browser login.\n');
             available = false;
-            await remote?.close().catch(() => {});
-            remote = undefined;
+            await updates.disconnect();
           }
           await delay(available ? 2000 : 8000, undefined, {signal:stop.signal}).catch(() => {});
         }
       } finally {
-        await remote?.close().catch(() => {});
+        await updates.close();
         release();
         state.db.close();
       }

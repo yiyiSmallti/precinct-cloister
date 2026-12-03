@@ -9,3 +9,8 @@ stdio.mjs
 keychain.swift
 npm/package.json
 npm/package-lock.json
+update.mjs
+update-archive.mjs
+release-key.mjs
+adopt.mjs
+update-probe.mjs

@@ -2,6 +2,8 @@
 
 接收器把派给当前成员的连廊任务通知送到一个明确绑定的对话。Codex 会先问“收到这个任务，是否开始？”，并显示本人确认链接。打开链接后可在看板查看派单人提供的标题和正文。只有本人在已登录的看板上确认并选择该接收器后，它才领取本代任务、发送执行内容并回报结果。同一成员的不同桌面可同时收件，由看板决定唯一执行端。
 
+已经登录并绑定过对话的用户，请先看下方“已安装 v0.1.0 或 v0.1.1”。完成一次原地接入后，继续用原目录和原启动命令即可。
+
 ## 安装和登录
 
 需要 Node.js 24 或更高、npm。macOS 需 Apple Command Line Tools，登录默认使用 Mac 登录钥匙串。Linux 需桌面浏览器及 xdg-open，首次使用私有文件存储须显式同意。实际 Codex 终端验收在 macOS、Codex CLI 0.172.0 上完成。Linux 的 POSIX 文件存储有权限检查，尚无 Linux 真机全流程验收。Windows 尚不支持。
@@ -19,9 +21,25 @@ Linux 将登录命令换成：
 node inbox.mjs login --profile my-inbox --credential-store file
 ```
 
-安装脚本使用本目录 npm/package-lock.json 单独执行 npm ci。macOS 会编译本地钥匙串助手。安装不会注册登录项、后台服务或修改系统 Codex 配置。
+安装脚本使用本目录 npm/package-lock.json 单独执行 npm ci。macOS 会编译本地钥匙串助手。接收器在线时检查正式版更新。
 
 登录使用生产资源 https://xjrckj.com:18081/cloister-mcp，接受本站客户端同意、看板登录及成员确认。回调只监听本机临时端口，校验 OAuth state、issuer 和 PKCE。另一位成员使用独立 profile。需要重新网页登录时，先停止 run，再用原 profile 运行 login。会话内的刷新由同一进程完成。
+
+## 正式版自动更新
+
+收件端启动后使用原成员授权，每五分钟检查一次 xjrckj 已验证上线的连廊正式 Release。更新包先校验 Ed25519 签名、版本和 SHA-256，再安装到原安装根的 `.cloister-updates/`。下载或安装失败时，本轮继续使用当前版本。已完成的程序包会保留，两个 profile 可以共用同一个安装目录。
+
+收件端在两次收件轮询之间切换。Codex 使用原 socket 和 thread，其他适配器使用原会话标识。账号、OAuth、receiver proof、投递记录和待确认任务继续使用原 profile。Mac 钥匙串继续由原路径上的助手读取。关闭收件端期间错过的更新，会在下次运行时检查。
+
+### 已安装 v0.1.0 或 v0.1.1
+
+旧版需要一次接入。先在连廊看板的“接入 Agent”下载新版到**另一个目录**，核对页面上的 SHA-256 并解压。等当前轮询或任务到达可暂停的位置，停止旧收件进程。Codex 的 app-server 和对话可以继续打开。在新解压目录运行下列命令，把路径和 profile 换成之前实际使用的值：
+
+```sh
+node ./agent-inbox/adopt.mjs "/原安装根目录" --profile my-inbox
+```
+
+原安装根目录应同时包含 `agent-inbox/` 和 `agent-channels/`。曾经用过 `--state-dir` 的接收器，在命令末尾加上相同的绝对路径。看到“已为原安装启用正式版自动更新”后，回到**原目录**用以前的启动命令继续收件。该操作复用现有登录和绑定。每个安装目录接入一次即可，共用这个目录的其他 profile 仍使用各自的账号和对话。
 
 ## 接到 Codex 专用对话
 

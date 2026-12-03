@@ -6,7 +6,11 @@ fi
 profile=$1 conversation=$2 binary=$3 workdir=$4
 if [[ ! "$profile" =~ ^[A-Za-z0-9_-]{1,50}$ || ! "$conversation" =~ ^[A-Za-z0-9_.@:-]{1,200}$ ||
       "$binary" != /* || ! -x "$binary" || "$workdir" != /* || ! -d "$workdir" ]]; then exit 64; fi
-dir=$(cd -- "$(dirname -- "$0")" && pwd)
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+if active_dir=$(node "$dir/inbox-bridge.mjs" claude) &&
+   [[ "$active_dir" != "$dir" && -x "$active_dir/run-claude.sh" ]]; then
+  exec "$active_dir/run-claude.sh" "$@"
+fi
 umask 077
 root=$(mktemp -d "${TMPDIR:-/tmp}/cloister-claude-channel.XXXXXXXX")
 trap 'rm -rf -- "$root"' EXIT

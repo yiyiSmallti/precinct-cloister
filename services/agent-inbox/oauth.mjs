@@ -2,7 +2,8 @@ import {spawnSync,spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {randomBytes} from 'node:crypto';
-import {isAbsolute,join} from 'node:path';
+import {basename,dirname,isAbsolute,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {lstatSync,unlinkSync} from 'node:fs';
 import {readPrivate,atomicPrivate,verifyFile} from './storage.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -43,6 +44,15 @@ export function safeFailure(stage,error){
   }
   return diagnostic(stages.has(error?.inboxStage)?error.inboxStage:stage,reasonFor(error));
 }
+// Release modules can live several levels below the original unpacked clients.
+export function stableInstallRoot(fileURL=import.meta.url) {
+  const root=dirname(dirname(fileURLToPath(fileURL)));
+  const parent=dirname(root);
+  const store=basename(root)==='bootstrap'?parent:
+    /^[a-f0-9]{64}$/.test(basename(root)) && basename(parent)==='versions'?dirname(parent):null;
+  return store && basename(store)==='.cloister-updates'?dirname(store):root;
+}
+const keychainHelper=join(stableInstallRoot(),'agent-inbox','bin','keychain');
 function vault(state,operation,value){
   const backend=state.get('credentialStore') ?? (process.platform==='darwin'?'keychain':null);
   if(backend==='file'){
@@ -53,7 +63,7 @@ function vault(state,operation,value){
     return;
   }
   if(backend!=='keychain' || process.platform!=='darwin')throw Error('Select --credential-store file explicitly on Linux');
-  const p=spawnSync(join(import.meta.dirname,'bin/keychain'),[operation,state.receiver],{
+  const p=spawnSync(keychainHelper,[operation,state.receiver],{
     ...(value && {input:JSON.stringify(value)}),stdio:['pipe','pipe','ignore'],encoding:'utf8',timeout:60000
   });
   if(operation==='get' && p.status===3)return {};
@@ -98,7 +108,7 @@ function launchBrowser(url,helper) {
   return child;
 }
 
-export async function connectRemote(state,interactive=false,loginHelper=null,onStage=()=>{}) {
+export async function connectRemote(state,interactive=false,loginHelper=null,onStage=()=>{},{preparing=false}={}) {
   let stage='credential_read',lastHttpReason;
   function enter(next){stage=next;lastHttpReason=undefined;onStage(next);}
   enter('credential_read');
@@ -113,7 +123,7 @@ export async function connectRemote(state,interactive=false,loginHelper=null,onS
   if(interactive){delete data.tokens;data.redirect=loop.url;}
   let verifier,discovery,authorization,browserChild,consented=!interactive;
   enter('initialize');
-  const persist=()=>{if(consented)vault(state,'set',data);};
+  const persist=()=>{if(consented && !preparing)vault(state,'set',data);};
   const provider={
     get redirectUrl(){return data.redirect;},
     get clientMetadata(){return {client_name:'连廊成员桌面收件端',redirect_uris:[data.redirect],token_endpoint_auth_method:'none'};},
@@ -127,6 +137,7 @@ export async function connectRemote(state,interactive=false,loginHelper=null,onS
     },
     discoveryState:()=>discovery,saveDiscoveryState:v=>{discovery=v;},
     invalidateCredentials(scope){
+      if(!interactive)throw diagnostic(stage,'login_required');
       if(scope==='all'||scope==='tokens')delete data.tokens;
       if(scope==='all'||scope==='client')delete data.client;
       persist();
@@ -135,6 +146,10 @@ export async function connectRemote(state,interactive=false,loginHelper=null,onS
   async function request(url,init={}){
     const dest=new URL(url instanceof Request?url.url:url).href;
     if(!allowed.has(dest))throw diagnostic(stage,'unexpected_destination');
+    // A candidate may prove it can use the current token. Token refresh and
+    // registration during this probe could invalidate the live connection.
+    if((preparing && dest!==endpoint.href) || (!interactive && dest===issuer+'/register'))
+      throw diagnostic(stage,'login_required');
     const headers=new Headers(init.headers??(url instanceof Request?url.headers:undefined));
     if(dest===endpoint.href)headers.set('X-Cloister-Receiver-Proof',state.proof);
     try{
@@ -169,19 +184,27 @@ export async function connectRemote(state,interactive=false,loginHelper=null,onS
       enter('authenticated_initialize');
       sdk=client();t=transport();await sdk.connect(t);
     }
-    const call=async(name,args)=>{
+    async function invoke(name,args){
       const result=await sdk.callTool({name,arguments:args});
       if(result.isError)throw diagnostic(name==='cloister_inbox'?'cloister_inbox':stage,'tool_rejected');
       const value=result.structuredContent??JSON.parse(result.content.find(c=>c.type==='text').text);
       if(!value || typeof value!=='object')throw Error('Invalid MCP response');
       return value;
-    };
+    }
+    let previous=Promise.resolve();
+    function call(name,args){
+      // The release checker and the inbox share this SDK client and its OAuth
+      // provider. Two simultaneous RPCs must not refresh the same token.
+      const result=previous.then(()=>invoke(name,args));
+      previous=result.catch(()=>{});
+      return result;
+    }
     enter('member_verification');
     const who=await call('whoami',{}),pinned=state.get('member');
     if(who.platform!=='cloister' || typeof who.member!=='string' || !who.member || (pinned && who.member!==pinned))
       throw diagnostic(stage,'member_mismatch');
     if(interactive){enter('credential_storage');consented=true;persist();state.set('member',who.member);}
-    return {call,close:()=>sdk.close()};
+    return {call,close:()=>sdk.close(),activate(){preparing=false;}};
   }catch(e){
     await sdk.close().catch(()=>{});
     const safe=safeFailure(stage,e);

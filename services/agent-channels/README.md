@@ -23,6 +23,8 @@ QA 使用合成事件和临时目录，输出只包含断言结果。Claude 的 
 
 ## 正式下载包
 
+Claude Code 和 Pi 共用桌面收件端的正式版更新。在线时，收件轮询在当前宿主会话内切换版本，保留已展示通知和等待确认的状态。宿主启动器与界面扩展的修改会在下次正常启动时加载。原有 profile、conversation 和可执行文件路径继续有效。旧版本首次接入见[桌面收件端的原地升级说明](../agent-inbox/README.md#已安装-v010-或-v011)。
+
 将看板下载的目录展开，保持 `agent-inbox/` 和 `agent-channels/` 并排。需要 Node.js 24、npm、已安装的宿主 CLI、终端和可访问的浏览器。macOS 的共享接收器安装会用 Xcode Command Line Tools 编译钥匙串辅助程序。登录使用被允许接单的本人 Cloister 账号。
 
 ```sh

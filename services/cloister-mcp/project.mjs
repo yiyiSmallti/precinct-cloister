@@ -3,9 +3,33 @@ import { z } from 'zod';
 const project = z.string().uuid();
 const user = z.string().min(1).max(128);
 const note = z.string().trim().min(1).max(16000);
+const receiverReleasePath = '/v1/project/receivers/release';
+const receiverPackagePath = '/v1/project/receivers/package/';
+const maxReceiverPackage = 2 * 1024 * 1024;
+const maxPackageResponse = 4 * Math.ceil(maxReceiverPackage / 3) + Buffer.byteLength('{"data":""}');
 
 export class ProjectError extends Error {
   constructor(message, status) { super(message); this.status = status; }
+}
+
+async function readReceiverResponse(response, limit) {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    if (Number(response.headers.get('content-length')) > limit)
+      throw new ProjectError('连廊收件端响应超过大小限制');
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+      size += value.byteLength;
+      if (size > limit) throw new ProjectError('连廊收件端响应超过大小限制');
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 export function projectClient(session, base = 'http://127.0.0.1:18085', receiverProof) {
@@ -22,7 +46,10 @@ export function projectClient(session, base = 'http://127.0.0.1:18085', receiver
       const messages = {400:'参数不符合连廊接口要求',401:'连廊登录已过期或撤销',403:'当前成员没有操作权限',404:'资源不存在或当前成员不可见',409:'当前状态不允许该操作'};
       throw new ProjectError(messages[result.status] || '连廊服务返回 HTTP ' + result.status, result.status);
     }
-    return result.status === 204 ? null : result.json();
+    if (result.status === 204) return null;
+    if (path === receiverReleasePath) return readReceiverResponse(result, 4096);
+    if (path.startsWith(receiverPackagePath)) return readReceiverResponse(result, maxPackageResponse);
+    return result.json();
   };
 }
 
@@ -54,6 +81,11 @@ export function registerProjectTools(ctx) {
   tool('cloister_issue_assign','按现有项目权限重新指派 Issue。',{...issue,assignee:user},a => call('POST',target(a)+'/assign',{assignee:a.assignee}));
   tool('cloister_issue_close','按现有项目权限关闭 Issue。',{...issue,reason:note},a => call('POST',target(a)+'/close',{reason:a.reason}));
   tool('cloister_release_sources','列出成员可见的项目及已绑定发布仓库。',{},async () => (await call('GET','/v1/project/release-sources')).sources);
+  tool('cloister_receiver_release','读取当前连廊收件端发布的签名清单。',z.strictObject({}),() =>
+    call('GET',receiverReleasePath));
+  tool('cloister_receiver_package','按签名清单中的 SHA-256 下载当前连廊收件端归档。',z.strictObject({
+    sha256:z.string().length(64).regex(/^[a-f0-9]{64}$/)
+  }),({sha256}) => call('GET',receiverPackagePath+sha256));
   tool('cloister_versions','按仓库读取正式版本和预发布版本。',{
     upstream_id:z.string().regex(/^\d{1,19}$/),page:z.number().int().min(1).max(1000000).default(1)
   },a => call('GET','/v1/project/release-sources/'+a.upstream_id+'/versions?page='+a.page));
