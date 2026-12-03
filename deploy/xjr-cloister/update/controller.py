@@ -143,7 +143,8 @@ def reconcile(source, state, activate, retry=None, preview=False):
 
 def deploy(tree, release):
     subprocess.run([sys.executable, "-IB", str(HERE / "activate.py"), "--source", str(tree),
-                    "--tag", release.tag, "--commit", release.commit], check=True)
+                    "--tag", release.tag, "--commit", release.commit, "--release-id", str(release.release_id),
+                    "--tag-object", release.tag_object], check=True)
 
 
 def main():

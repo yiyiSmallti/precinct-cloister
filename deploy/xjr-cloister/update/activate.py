@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _migrations as migrations
 import _runtime as rt
 from _compat import approvals
+from source import Release, ReleaseSource
 from source_verify import GitTree
 
 ROOT = rt.ROOT
@@ -200,6 +201,9 @@ def activate(args):
         save(directory / "previous.json", current)
         save(directory / "candidate.json", next_state)
         pending = {"current": current, "pending": {"directory": str(directory), "migrations": schema}}
+        # Builds and backups can outlast a withdrawal or tag edit. Recheck the exact
+        # published identity before marking the runtime as pending and touching it.
+        ReleaseSource(cfg).verify(Release(args.tag, args.commit, args.release_id, args.tag_object))
         save(STATE, pending)
         try:
             log("Switching both Compose projects, receiver package and Cloister site fragment")
@@ -218,12 +222,16 @@ def main():
     p.add_argument("--source", type=Path)
     p.add_argument("--tag")
     p.add_argument("--commit")
+    p.add_argument("--release-id", type=int)
+    p.add_argument("--tag-object")
     p.add_argument("--recover-only", action="store_true")
     args = p.parse_args()
     if not args.recover_only and (not args.source or
             not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", args.tag or "")
-            or not re.fullmatch(r"[0-9a-f]{40}", args.commit or "")):
-        p.error("expected --source <verified tree> --tag vX.Y.Z --commit <full SHA>")
+            or not re.fullmatch(r"[0-9a-f]{40}", args.commit or "")
+            or not args.release_id or args.release_id < 1
+            or not re.fullmatch(r"[0-9a-f]{40}", args.tag_object or "")):
+        p.error("expected verified source, tag, commit, release ID and tag object")
     os.umask(0o077)
     def interrupted(signum, frame):
         raise InterruptedError("activation interrupted")
