@@ -75,7 +75,20 @@ export function registerDirectoryTools(_server, ctx) {
       return { invite_id: row.invite_id, org_user_id: row.org_user_id, device_state: row.device_state };
     });
 
-  tool('cloister_directory_members', '由目录管理员列出已获设备批准的连廊组织成员 ID 和显示名称。', {
+  const approvalId = z.string().regex(/^mad_[0-9a-f]{32}$/);
+  tool('cloister_directory_member_requests', '查看本人邀请关联的成员网页与 MCP 准入申请。', {
+    state: z.enum(['pending', 'approved', 'rejected', 'revoked', 'all']).default('pending'),
+    limit: pageSize, before: approvalId.optional()
+  }, async ({ state, limit, before }) => {
+    const query = new URLSearchParams({ state, limit: String(limit), ...(before ? { before } : {}) });
+    return call('GET', '/member-requests?' + query);
+  });
+
+  tool('cloister_directory_member_decide', '批准、拒绝或撤销本人邀请关联的成员网页与 MCP 准入。', {
+    approval_id: approvalId, action: z.enum(['approve', 'reject', 'revoke'])
+  }, async ({ approval_id, action }) => call('POST', '/member-requests/' + approval_id + '/' + action));
+
+  tool('cloister_directory_members', '由目录管理员列出已获设备批准或成员准入批准的组织成员 ID 和显示名称。', {
     limit: pageSize, after: z.string().min(1).max(128).optional()
   }, async ({ limit, after }) => {
     const query = new URLSearchParams({ limit: String(limit), ...(after ? { after } : {}) });

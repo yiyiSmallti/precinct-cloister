@@ -258,7 +258,9 @@ export function installAuth(app, {
     const data=session && store.pending('consent',session,session);
     if (!data || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
     res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+new URL(data.redirect).origin);
-    res.type('html').send(consentPage(data));
+    // Chrome serializes Origin as null on form navigation under no-referrer.
+    // Keep the same-origin POST verifiable and omit referrers to other origins.
+    res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data));
   });
   routes.post('/consent',form,(req,res)=>{
     if (req.headers.origin!==origin || !req.is('application/x-www-form-urlencoded')) return jsonError(res,403,'access_denied');
@@ -275,7 +277,7 @@ export function installAuth(app, {
   });
   function showMember(res,data) {
     res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+new URL(data.redirect).origin);
-    res.type('html').send(consentPage(data,true));
+    res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data,true));
   }
   function finishError(res,error) {
     const status=error instanceof BoardStatus ? error.status : 503;

@@ -16,7 +16,8 @@ export const inviteView = (r: any) => ({
   invite_id: r.invite_id, org_user_id: r.org_user_id, display_name: r.display_name, ...(r.department ? { department: r.department } : {}),
   state: r.used_at ? 'used' : r.revoked_at ? 'revoked' : new Date(r.expires_at).getTime() <= Date.now() ? 'expired' : 'open',
   created_at: new Date(r.created_at).toISOString(), expires_at: new Date(r.expires_at).toISOString(),
-  ...(r.used_at ? { used_at: new Date(r.used_at).toISOString(), used_by_device: r.used_by_device } : {}),
+  ...(r.used_at ? { used_at: new Date(r.used_at).toISOString() } : {}),
+  ...(r.used_at && r.used_by_device ? { used_by_device: r.used_by_device } : {}),
   ...(r.revoked_at ? { revoked_at: new Date(r.revoked_at).toISOString() } : {})
 })
 
@@ -63,6 +64,6 @@ export async function revokeInvite(db: Db, actor: string, inviteId: string, dire
     const cur = (await c.query(`SELECT used_at FROM org_invites WHERE invite_id = $1
       AND (NOT $3::boolean OR (directory_managed AND created_by = $2))`, [inviteId, actor, directory])).rows[0]
     if (!cur) throw new HttpError(404, 'not_found', 'no such invite')
-    if (cur.used_at) throw new HttpError(409, 'conflict', 'the invite was already used; revoke the device it registered instead')
+    if (cur.used_at) throw new HttpError(409, 'conflict', 'the invite has already been used')
   })
 }

@@ -1,6 +1,6 @@
 // Run auth-acceptance.sh with Node 24+, the service dependencies and PostgreSQL tools installed.
 // Project, Access, native session issuance, policy checks and PostgreSQL run locally.
-// The repository's WeCom test provider stands in for the external identity provider.
+// Local WeCom and Gitea fixtures stand in for the external identity providers.
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomBytes, createHash } from 'node:crypto';
@@ -11,10 +11,11 @@ import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import express from 'express';
 import Fastify from 'fastify';
-import { enrollmentProof } from '@precinct/cloister-project/src/browser-enrollment.ts';
-import { registerBrowserEnrollment } from '@precinct/cloister-project/src/web-enrollment.ts';
+import { connect } from '@precinct/cloister-access/db';
+import { registerWeb } from '@precinct/cloister-project/src/web.ts';
 import { rejects } from 'node:assert/strict';
 import { auth } from '@modelcontextprotocol/sdk/client/auth.js';
+import { startIdentityProvider } from '../../e2e/browser-enrollment.fixture.mjs';
 import { startCloud } from '../../e2e/cloud-env.ts';
 import { TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createApp } from './server.mjs';
@@ -27,8 +28,11 @@ const callback='http://127.0.0.1:43567/callback';
 const opaque=()=>randomBytes(32).toString('base64url');
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const me='00013';
+const applicant={id:13,uid:'gitea-member',name:'Gitea member'};
+const enrollmentPath='/v1/project/web/enroll';
 const attestPath='/internal/v1/browser-enrollment/attest';
-let enrollmentApi,attestStatus;
+let enrollmentApi,enrollmentDb,enrollmentUrl,forge,attestStatus;
+const cleanup=[];
 let env, sql, server, as, store, binaryDir, pgStarted=false, stage='initialize';
 let peer, peerDb, peerUrl, faultServer, faultUrl, faultPath, heldRequest;
 let local, target, client, verifier, tokens;
@@ -39,7 +43,8 @@ const provider={
   codeVerifier:()=>verifier,saveCodeVerifier:v=>{verifier=v;},
   tokens:()=>tokens,saveTokens:t=>{tokens=t;},state:()=>clientState,redirectToAuthorization:u=>{target=u;}
 };
-function check(value,label){if(!value)throw Error(label);}
+class CheckError extends Error {}
+function check(value,label){if(!value)throw new CheckError(label);}
 function call(url,options={}) {
   const u=new URL(url,origin);
   check(u.origin===origin,'MCP origin');
@@ -47,9 +52,9 @@ function call(url,options={}) {
 }
 const sdk=extra=>auth(provider,{serverUrl:resource,resourceMetadataUrl:new URL(origin+'/.well-known/oauth-protected-resource/cloister-mcp'),fetchFn:call,...extra});
 function takeCookie(r,name) {
-  const line=r.headers.getSetCookie().find(v=>v.startsWith(name+'='));
-  check(line,'expected cookie');
-  return line.split(';')[0];
+  const cookie=r.headers.getSetCookie().findLast(v=>v.startsWith(name+'='))?.split(';')[0];
+  check(cookie && cookie.length>name.length+1,'expected live '+name+' cookie');
+  return cookie;
 }
 function boardGet(url,headers={}) {
   const u=new URL(url,env.project);
@@ -138,19 +143,44 @@ async function grant(flow) {
   check(await sdk({authorizationCode:uri.searchParams.get('code')})==='AUTHORIZED','SDK code exchange');
   return tokens;
 }
+async function forgeLogin(location) {
+  const url=new URL(location,origin);
+  check(url.origin===origin && url.pathname==='/v1/project/web/login','local Forge login destination');
+  const start=await fetch(enrollmentUrl+url.pathname+url.search,{redirect:'manual'});
+  check(start.status===302,'Gitea login started');
+  const authorize=new URL(start.headers.get('location'));
+  check(authorize.origin===forge.url && authorize.pathname==='/login/oauth/authorize','local Gitea authorize destination');
+  const authorized=await fetch(authorize,{headers:{'X-Fixture-Gitea-Account':String(applicant.id)},redirect:'manual'});
+  check(authorized.status===302,'Gitea authorized the fixture identity');
+  const callback=new URL(authorized.headers.get('location'));
+  check(callback.origin===origin && callback.pathname==='/v1/project/web/gitea/callback','local Project callback');
+  return fetch(enrollmentUrl+callback.pathname+callback.search,{headers:{Cookie:takeCookie(start,'cloister_login')},redirect:'manual'});
+}
+function enrollmentRequest(path,cookie,proof) {
+  return fetch(enrollmentUrl+enrollmentPath+path,{
+    headers:proof ? {Cookie:cookie,Origin:origin,'X-Cloister-CSRF':proof,'Content-Type':'application/json'} : {Cookie:cookie},
+    ...(proof ? {method:'POST',body:'{}'} : {}),redirect:'error'
+  });
+}
+async function enrollmentStatus(cookie,attempt) {
+  const response=await enrollmentRequest('/status',cookie);
+  check(response.status===200,'Project enrollment status');
+  const status=await response.json();
+  check(status.member===applicant.uid && status.mcpAttempt===attempt && status.returnTo===finish &&
+    /^[a-f0-9]{64}$/.test(status.csrf),'Project status bound to original applicant and attempt');
+  return status;
+}
 async function waiting(previous,authorizationUrl=target) {
   const start=await beginConsent('allow',previous,authorizationUrl);
   check(start.headers.getSetCookie().some(line=>line.includes('Max-Age=600;')),'initial finish cookie TTL');
   const flow=loginHandoff(await call(finish,{headers:{Cookie:takeCookie(start,'cloister_mcp_oauth')}}));
-  // Seed the Forge login result beside the real WeCom flow, then read the applicant's actual /status proof.
-  const token='wbe_'+opaque();
-  await sql.query(`INSERT INTO project_browser_enrollments
-    (token_hash,proof_hash,forge_uid,org_user_id,return_to,mcp_attempt,departure_count)
-    VALUES ($1,$2,'13',$3,$4,$5,0)`,[digest(token),digest(enrollmentProof(token)),me,finish,flow.attempt]);
-  const status=await enrollmentApi.inject({method:'GET',url:'/v1/project/web/enroll/status',
-    headers:{cookie:'cloister_enrollment='+token}});
-  check(status.statusCode===200 && status.json().mcpAttempt===flow.attempt,'Project enrollment status');
-  return {...flow,proof:status.json().csrf};
+  const signed=await forgeLogin(flow.login);
+  const page=new URL(signed.headers.get('location'),origin);
+  check(signed.status===302 && page.origin===origin && page.pathname===enrollmentPath,'Gitea applicant reached member request');
+  const cookie=takeCookie(signed,'cloister_enrollment');
+  const status=await enrollmentStatus(cookie,flow.attempt);
+  check(status.state==='new' && !status.approvalId && page.hash==='#'+status.pageId,'fresh member request');
+  return {...flow,cookie,proof:status.csrf};
 }
 function context(flow,attempt=flow.attempt) {
   return call(finish,{headers:{Cookie:flow.binding,'X-Cloister-Enrollment':attempt}});
@@ -187,17 +217,57 @@ async function startAuthorizationServer() {
   await once(server,'listening');
   local='http://127.0.0.1:'+server.address().port;
 }
-async function enrolledSession(attempt) {
-  const cookie=await boardLogin('/v1/project/web/login?return='+encodeURIComponent(finish),me);
-  const raw=cookie.slice('cloister_board='.length);
-  const updated=await sql.query(`UPDATE web_sessions s SET enrollment_attempt=$1,enrollment_device_id=d.device_id
-    FROM devices d WHERE s.session_hash=$2 AND s.org_user_id=d.org_user_id AND d.state='approved'`,[attempt,digest(raw)]);
-  check(updated.rowCount===1,'seed Project-issued enrollment session');
+async function startEnrollmentProject() {
+  const clientId=opaque(),clientSecret=opaque();
+  forge=await startIdentityProvider(cleanup,clientId,clientSecret,[applicant]);
+  enrollmentDb=connect(env.databaseUrl);
+  enrollmentApi=Fastify();
+  registerWeb(enrollmentApi,enrollmentDb,{orgId:'org_e2e',webBoardUrl:origin,accessPublicUrl:env.access,
+    forgeLogin:{publicUrl:forge.url,apiUrl:forge.url,clientId,clientSecret,members:{[applicant.id]:applicant.uid}}});
+  enrollmentUrl=await enrollmentApi.listen({host:'127.0.0.1',port:0});
+}
+async function decideMember(approvalId,action,state) {
+  const response=await fetch(env.access+'/v1/admin/member-requests/'+encodeURIComponent(approvalId)+'/'+action,{
+    method:'POST',headers:{Authorization:'Bearer '+env.adminToken},redirect:'error'
+  });
+  check(response.status===200,'Access member '+action+' returned HTTP '+response.status);
+  const result=await response.json();
+  check(result.approval_id===approvalId && result.org_user_id===applicant.uid && result.state===state,
+    'Access decision matches the member request');
+}
+async function approveMember(flow,otherBrowsers) {
+  let approvalId;
+  for (const browser of [flow,...otherBrowsers]) {
+    const submitted=await enrollmentRequest('/submit',browser.cookie,browser.proof);
+    check(submitted.status===200,'Project submitted a member request without device fields');
+    const pending=await enrollmentStatus(browser.cookie,browser.attempt);
+    check(pending.state==='pending' && typeof pending.approvalId==='string' && pending.approvalId,'member request pending');
+    approvalId ??= pending.approvalId;
+    check(pending.approvalId===approvalId,'separate browsers share the same member request');
+  }
+  const early=await enrollmentRequest('/complete',flow.cookie,flow.proof);
+  check(early.status===409 && !early.headers.getSetCookie().some(line=>line.startsWith('cloister_board=')),
+    'pending request cannot issue a board session');
+  await decideMember(approvalId,'approve','approved');
+  return approvalId;
+}
+async function enrolledSession(flow,approvalId) {
+  const approved=await enrollmentStatus(flow.cookie,flow.attempt);
+  check(approved.state==='approved' && approved.approvalId===approvalId,'Project status recognizes the Access approval');
+  const completed=await enrollmentRequest('/complete',flow.cookie,flow.proof);
+  check(completed.status===200 && (await completed.json()).next===finish+'?enrollment='+flow.attempt,
+    'Project completes the original enrollment attempt');
+  const cookie=takeCookie(completed,'cloister_board');
+  const session=await sql.query(`SELECT org_user_id,enrollment_attempt,member_approval_id FROM web_sessions WHERE session_hash=$1`,
+    [digest(cookie.slice('cloister_board='.length))]);
+  const row=session.rows[0];
+  check(row?.org_user_id===applicant.uid && row.enrollment_attempt===flow.attempt && row.member_approval_id===approvalId,
+    'Project issued a session for this attempt and member approval');
   return cookie;
 }
 async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
   const old=await waiting();
-  await preapprove(old,me);
+  await preapprove(old,applicant.uid);
   const nextAuthorization=new URL(target);
   const nextState=opaque();
   nextAuthorization.searchParams.set('state',nextState);
@@ -206,9 +276,8 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
     'superseded tab cannot read enrollment');
   const stale=await resume(live,boardCookie,old.attempt);
   check(stale.status===400 && !stale.headers.has('location') && (await stale.text()).includes('原 Agent'),'stale tab restart');
-  await preapprove(live,me);
+  await preapprove(live,applicant.uid);
   check((await resume(live,otherBoardCookie)).status===403,'other member session rejected');
-  check((await resume(live,boardCookie)).status===403,'ordinary session of attested member rejected');
 
   const deny=(query,binding=live.binding)=>call(issuer+'/denied?'+query,{headers:{Cookie:binding}});
   const query='enrollment='+live.attempt;
@@ -216,7 +285,7 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
     const mismatch=await deny(invalid);
     check(mismatch.status===400 && !mismatch.headers.has('location'),'mismatched or malformed denial');
   }
-  check((await deny(query,old.binding)).status===400 && (await (await context(live)).json()).preapprovedMember===me,
+  check((await deny(query,old.binding)).status===400 && (await (await context(live)).json()).preapprovedMember===applicant.uid,
     'stale denial preserves the current flow');
   const denied=await deny(query);
   check(denied.status===303,'matching Gitea denial');
@@ -230,20 +299,14 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
   check((await context(expired)).status===400 && (await resume(expired,boardCookie)).status===400,'expired enrollment');
   const manual=await waiting();
   check((await resume(manual,boardCookie)).status===403,'manual fallback also requires enrollment session');
-  const manualSession=await enrolledSession(manual.attempt);
-  const confirmation=await resume(manual,manualSession);
-  check(confirmation.status===200 && (await confirmation.text()).includes('确认连廊成员身份'),'matching return without preapproval');
-  const native=await waiting();
-  await preapprove(native,me);
-  check((await call(finish,{headers:{Cookie:native.binding+'; '+boardCookie}})).status===403,
-    'omitting the query must not authorize with a different board session');
-  const plain=await call(finish,{headers:{Cookie:native.binding+'; '+await enrolledSession(native.attempt)}});
-  check(plain.status===200 && (await plain.text()).includes('确认连廊成员身份') &&
-    plain.headers.getSetCookie().some(line=>line.includes('Max-Age=600;')),'native return still requires short-lived confirmation');
+  const plainFlow=await waiting();
+  await preapprove(plainFlow,applicant.uid);
+  const logoutFlow=await waiting();
+  await preapprove(logoutFlow,applicant.uid);
 
   const superseded=await waiting();
   const info=await (await context(superseded)).json();
-  const params={decision:'approve_enrollment',enrollment_attempt:superseded.attempt,member:me,
+  const params={decision:'approve_enrollment',enrollment_attempt:superseded.attempt,member:applicant.uid,
     csrf:info.csrf,applicant_proof:superseded.proof};
   for (const [upstream,expected] of [[410,410],[503,503],[200,503]]) {
     attestStatus=upstream;
@@ -257,16 +320,39 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
   let approved;
   await whilePaused(attesting,async()=>{approved=await waiting(superseded.binding);});
   check((await late).status===410,'superseded during Project attestation');
-  await preapprove(approved,me);
+  await preapprove(approved,applicant.uid);
+
+  // The browsers share one member decision and keep their own Agent attempts.
+  const approvalId=await approveMember(approved,[manual,plainFlow,logoutFlow]);
+  const manualSession=await enrolledSession(manual,approvalId);
+  const confirmation=await resume(manual,manualSession);
+  check(confirmation.status===200 && (await confirmation.text()).includes('确认连廊成员身份'),'matching return without preapproval');
+  const signed=await forgeLogin('/v1/project/web/login?return='+encodeURIComponent(finish));
+  check(signed.status===302 && signed.headers.get('location')===finish,'approved Gitea member can sign in again');
+  const ordinary=takeCookie(signed,'cloister_board');
+  check((await resume(plainFlow,ordinary)).status===403,'ordinary session of attested member rejected');
+  check((await call(finish,{headers:{Cookie:plainFlow.binding+'; '+ordinary}})).status===403,
+    'omitting the query must not authorize with a different board session');
+  const plainSession=await enrolledSession(plainFlow,approvalId);
+  const plain=await call(finish,{headers:{Cookie:plainFlow.binding+'; '+plainSession}});
+  check(plain.status===200 && (await plain.text()).includes('确认连廊成员身份') &&
+    plain.headers.getSetCookie().some(line=>line.includes('Max-Age=600;')),'plain return requires short-lived confirmation');
+
+  const logoutSession=await enrolledSession(logoutFlow,approvalId);
+  const logout=await fetch(enrollmentUrl+'/v1/project/web/logout',{
+    method:'POST',headers:{Cookie:logoutSession,'X-Cloister-Web':'1'},redirect:'error'
+  });
+  check(logout.status===204 && (await resume(logoutFlow,logoutSession)).status===401,
+    'logged-out enrollment cannot issue a code');
   check((await resume(approved,manualSession)).status===403,'same member session from another enrollment rejected');
-  const approvedSession=await enrolledSession(approved.attempt);
+  const approvedSession=await enrolledSession(approved,approvalId);
   server.closeAllConnections();
   await new Promise(done=>server.close(done));
   as.close();
   store.close();
   await startAuthorizationServer();
   const restored=await (await context(approved)).json();
-  check(restored.clientId===client.client_id && restored.preapprovedMember===me,'enrollment restored after MCP restart');
+  check(restored.clientId===client.client_id && restored.preapprovedMember===applicant.uid,'enrollment restored after MCP restart');
   faultPath='/v1/projects';
   try { check((await resume(approved,approvedSession)).status===503,'policy must be available'); }
   finally { faultPath=null; }
@@ -283,11 +369,18 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
     redirect_uri:callback,code,code_verifier:v,resource});
   await expectInvalid(await exchange(opaque()));
   check(await sdk({authorizationCode:code})==='AUTHORIZED','enrollment code exchanged by original SDK client');
-  check((await as.resolveBearer(tokens.access_token))?.member===me && (await initialize(tokens.access_token)).status===200,
+  const issued=await as.resolveBearer(tokens.access_token);
+  check(issued?.member===applicant.uid && approvedSession==='cloister_board='+issued.session &&
+    (await initialize(tokens.access_token)).status===200,
     'enrollment token initializes MCP as the approved member');
   await expectInvalid(await exchange(verifier));
+  check(!(await sql.query('SELECT 1 FROM devices WHERE org_user_id=$1',[applicant.uid])).rowCount,
+    'Gitea enrollment authorized without creating a device');
+  await decideMember(approvalId,'revoke','revoked');
+  check((await initialize(tokens.access_token)).status===401,'revoked member approval invalidates MCP access');
+  await expectInvalid(await refresh(tokens.refresh_token));
 }
-// Use Project's Forge-only routes alongside its running WeCom instance, with the same local database.
+// The Forge and WeCom Project instances use the same isolated database.
 async function boardFetch(input, init) {
   const url=new URL(input);
   const path=url.pathname;
@@ -295,8 +388,11 @@ async function boardFetch(input, init) {
   if (path===attestPath) {
     check(url.origin===env.project && !url.search && init.method==='POST' && init.redirect==='error' &&
       init.headers['Content-Type']==='application/json' && !init.headers.Cookie,'trusted Project attestation request');
-    const result=await enrollmentApi.inject({method:init.method,url:path,headers:init.headers,payload:init.body});
-    response=new Response(null,{status:attestStatus ?? result.statusCode});
+    response=await fetch(enrollmentUrl+path,init);
+    if (attestStatus!==undefined) {
+      await response.body?.cancel();
+      response=new Response(null,{status:attestStatus});
+    }
   } else {
     response=await fetch(path===faultPath ? faultUrl+path : input, init);
   }
@@ -355,8 +451,7 @@ try {
   const enrolled=await env.enroll(me,'acceptance device');
   await env.enroll('member-b','second member device');
   sql=new pg.Client({connectionString:env.databaseUrl});await sql.connect();
-  enrollmentApi=Fastify();
-  registerBrowserEnrollment(enrollmentApi,sql,{'13':me},env.project);
+  await startEnrollmentProject();
   await writeFile(join(work,'oauth-key'),randomBytes(32),{mode:0o600});
   await startAuthorizationServer();
   const options={secretDir:work,projectUrl:env.project,fetchImpl:boardFetch};
@@ -378,8 +473,9 @@ try {
   const initial=await consent(null);
   const realSession=initial.boardCookie.slice('cloister_board='.length);
   const second=await boardLogin('/v1/project/web/login?return='+encodeURIComponent(finish),'member-b');
-  stage='enrollment handoff, preapproval and original Agent callback';
+  stage='Gitea member approval, preapproval and original Agent callback';
   await enrollmentAcceptance(initial.boardCookie,second);
+  console.log('PASS Gitea member OAuth: real application and Access approval, no device, attempt-bound sessions, status and attestation, tab isolation, idempotent preapproval, concurrent original Agent callback, restart, PKCE, logout and member revocation.');
   stage='member switch';
   const switched=await form('finish',initial.binding+'; '+second,{decision:'allow',csrf:initial.csrf});
   check(switched.status===403,'board session switch denied');
@@ -392,6 +488,8 @@ try {
   const row=store.prepare('SELECT uid,expires,access_until FROM oauth_grants WHERE access_hash=?').get(
     createHash('sha256').update(granted.access_token).digest('base64url'));
   check(row.uid===me && row.expires<=Math.floor(Date.now()/1000)+120 && row.access_until<=row.expires,'family lifetime bounded by board');
+  const nativeSession=await sql.query('SELECT member_approval_id FROM web_sessions WHERE session_hash=$1',[digest(realSession)]);
+  check(nativeSession.rows[0]?.member_approval_id===null,'WeCom session uses native device authorization');
   check(!await as.resolveBearer('mca_'+opaque()),'Gitea bearer excluded');
   stage='healthy MCP initialize and transient Project failures';
   check((await initialize(granted.access_token)).status===200,'valid receiver initialize');
@@ -466,8 +564,6 @@ try {
   stage='native logout';
   await sql.query("UPDATE devices SET state='approved' WHERE device_id=$1",[enrolled.device]);
   await grant(await consent(initial.boardCookie));
-  const loggedOut=await waiting();
-  await preapprove(loggedOut,me);
   const beforeLogout=tokens;
   const logoutRefresh=await grant(await consent(initial.boardCookie));
   const delayed=pauseRequest();
@@ -475,21 +571,22 @@ try {
   await whilePaused(delayed,async()=>{
     const logout=await fetch(env.project+'/v1/project/web/logout',{method:'POST',headers:{Cookie:initial.boardCookie,'X-Cloister-Web':'1'}});
     check(logout.status===204 && (await initialize(beforeLogout.access_token)).status===401,'board logout revoked access');
-    check((await resume(loggedOut,initial.boardCookie)).status===401,'logged-out enrollment cannot issue a code');
     await expectInvalid(await refresh(logoutRefresh.refresh_token));
   });
   await expectInvalid(await refreshing);
   await expectInvalid(await refresh(beforeLogout.refresh_token));
-  console.log('PASS native member OAuth: SDK login, enrollment context after restart, applicant attestation, same-member session isolation, in-flight preapproval replacement, idempotent preapproval, tab isolation, attempt-bound Gitea denial, single-use original Agent return, consent, browser-bound login denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation, in-flight logout.');
+  console.log('PASS WeCom/native OAuth: SDK login, consent, browser-bound denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation and in-flight logout.');
 } catch(error) {
   // The OAuth SDK and browser transports may include sensitive URLs in exception messages.
-  console.error('FAIL '+stage);process.exitCode=1;
+  console.error('FAIL '+stage+(error instanceof CheckError ? ': '+error.message : ' ('+error.name+')'));process.exitCode=1;
 } finally {
   if(server){server.closeAllConnections();await new Promise(done=>server.close(done));}
   for(const listener of [peer,faultServer]) if(listener){
     listener.closeAllConnections();await new Promise(done=>listener.close(done));
   }
   await enrollmentApi?.close();
+  await enrollmentDb?.end();
+  for (const close of cleanup.reverse()) await close();
   peerDb?.close();
   as?.close();store?.close();await sql?.end();await env?.stop();
   if(pgStarted)execFileSync(join(binaryDir,'pg_ctl'),['-D',join(work,'pg'),'-m','immediate','-w','stop'],{stdio:'ignore'});

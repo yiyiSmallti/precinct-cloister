@@ -7,6 +7,7 @@ import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
+import { decideMemberRequest, listMemberRequests, webAdmissionDecisionAllows } from './member-admission.ts'
 import { registerDirectory } from './directory.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
@@ -156,8 +157,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   // ---------- web sign-in for the project board ----------
   // The board (services/project at CLOISTER_WEB_BOARD_URL) sends the browser here. WeCom signs the member in; access
   // hands the board a ticket good once and for a minute, which the board trades for its own session cookie
-  // (services/project/src/web.ts), so the cookie is the board's whatever hosts the two services sit on. Only a member
-  // with an approved device gets in: the web is one more way into what their devices can already reach.
+  // (services/project/src/web.ts). Both services recheck device and web authorization.
   app.get('/v1/access/web/login', async (req, reply) => {
     if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
     const q = req.query as Record<string, string>
@@ -183,9 +183,10 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       throw e
     }
     const known = await db.query(`SELECT 1 FROM users u WHERE u.org_user_id = $1 AND u.left_at IS NULL
-      AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')`, [member.userid])
+      AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
+      AND ${webAdmissionDecisionAllows('u.org_user_id')}`, [member.userid])
     if (!known.rowCount) {
-      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'no approved device' })
+      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'device or web authorization denied' })
       return refuse('not_member')
     }
     const ticket = secret('wbt')
@@ -295,6 +296,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
    * die, and a job is left for the bot host to treat their cloud data as policy says (memory.on_leave).
    */
   async function depart(c: Queryable, user: string, by: string, action: 'org.leave' | 'org.remove', origin: 'access' | 'console') {
+    await lockInviteIdentity(c, user)
     const u = (await c.query('SELECT department, left_at FROM users WHERE org_user_id = $1 FOR UPDATE', [user])).rows[0]
     if (!u) throw new HttpError(404, 'not_found', 'no such member')
     if (u.left_at) throw new HttpError(409, 'invalid_state', 'the member has already left')
@@ -310,6 +312,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     await c.query('UPDATE workspace_keys SET retired_at = now() WHERE org_user_id = $1 AND retired_at IS NULL', [user])
     await c.query('DELETE FROM gateway_tokens WHERE org_user_id = $1', [user])
     await c.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1 AND revoked_at IS NULL', [user])
+    await c.query(`UPDATE member_admissions SET state='revoked', decided_at=clock_timestamp(), decided_by=$2
+      WHERE org_user_id=$1 AND state IN ('pending','approved')`, [user, by])
     await c.query('DELETE FROM web_tickets WHERE org_user_id = $1', [user])
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
     await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
@@ -443,6 +447,10 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   async function decideDevice(c: Queryable, deviceId: string, action: string, actor: string, origin: string) {
     const next = ({ approve: 'approved', reject: 'rejected', revoke: 'revoked' } as Record<string, string>)[action]
     if (!next) throw new HttpError(400, 'invalid_request', 'action must be approve, reject or revoke')
+    // Serialize decisions for the same member so two concurrent revocations
+    // cannot each see the other's device as still approved and leave a cookie live.
+    await c.query(`SELECT u.org_user_id FROM devices d JOIN users u USING(org_user_id)
+      WHERE d.device_id=$1 FOR UPDATE OF u`, [deviceId])
     // State change, audit and events commit together: a failure rolls all back, success leaves a replayable wipe.
     const r = await c.query(`UPDATE devices SET state = $2, decided_by = $3, approved_at = CASE WHEN $2 = 'approved' THEN now() ELSE approved_at END
       WHERE device_id = $1 AND (state = 'pending' OR ($2 = 'revoked' AND state = 'approved')) RETURNING *`, [deviceId, next, actor])
@@ -452,10 +460,11 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     await events.publish(deviceId, { type: 'device.state', device_state: next }, c)
     // The hub ends the device's streams right after it has written the wipe frame.
     if (next === 'revoked') await events.publish(deviceId, { type: 'wipe' }, c)
-    // The member's last approved device going ends their web sessions for good: approving a new device later
-    // must not bring an old browser cookie back.
-    if (next === 'revoked' && !(await c.query("SELECT 1 FROM devices WHERE org_user_id = $1 AND state = 'approved'", [d.org_user_id])).rowCount)
-      await c.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1 AND revoked_at IS NULL', [d.org_user_id])
+    // End device-dependent cookies permanently; member-approved sessions have their own revocation path.
+    if (next === 'revoked') await c.query(`UPDATE web_sessions SET revoked_at=now()
+      WHERE org_user_id=$1 AND (member_approval_id IS NULL OR web_auth_method='legacy') AND revoked_at IS NULL
+        AND (enrollment_device_id=$2 OR NOT EXISTS (SELECT FROM devices WHERE org_user_id=$1 AND state='approved'))`,
+      [d.org_user_id, deviceId])
     return deviceView(d)
   }
 
@@ -593,6 +602,16 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
     const r = await db.query(`SELECT record FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`, args)
     return r.rows.map(x => x.record)
+  })
+
+  app.get('/v1/admin/member-requests', async req => {
+    adminAuth(req)
+    return listMemberRequests(db, req.query as Record<string, string>)
+  })
+  app.post('/v1/admin/member-requests/:id/:action', async req => {
+    const actor = adminAuth(req)
+    const { id, action } = req.params as { id: string; action: string }
+    return tx(db, c => decideMemberRequest(c, id, action, actor))
   })
 
   // ---------- invites (1.8.0) ----------

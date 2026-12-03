@@ -42,7 +42,7 @@ const EVENT_TONES = {
   blocked: 'danger', withdrawn: 'danger', closed: 'danger', delivery: 'waiting', running: 'running', assigned: 'running', confirmed: 'running'
 }
 const LOGIN_ERRORS = {
-  not_member: '此账号尚未关联具备已批准设备的组织成员。',
+  not_member: '此账号尚未取得看板访问权限，请与组织管理员核对账号和成员审批状态。',
   expired: '登录链接已经过期，请重新登录。',
   wecom: '企业微信登录没有完成，请重试。'
 }

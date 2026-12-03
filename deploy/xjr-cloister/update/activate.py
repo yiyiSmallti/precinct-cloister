@@ -98,7 +98,8 @@ def build(source, stage, suffix, commit, tag, schema, release_site_files):
     for svc, ref in refs.items():
         log("Building " + svc)
         directory = "cloister-mcp" if svc == "mcp" else svc
-        rt.run("docker", "build", "--quiet", "--label", "org.opencontainers.image.revision=" + commit,
+        mode = ["--build-arg", "CLOISTER_MEMBER_ADMISSION_ACTIVATION=verified-release"] if svc == "project" else []
+        rt.run("docker", "build", "--quiet", *mode, "--label", "org.opencontainers.image.revision=" + commit,
                "--label", "org.opencontainers.image.version=" + tag, "--file",
                source / "services" / directory / "Dockerfile", "--tag", ref, source)
         images[svc] = {"ref": ref, "id": rt.image_id(ref)}

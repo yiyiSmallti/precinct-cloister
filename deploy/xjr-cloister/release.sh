@@ -25,6 +25,24 @@ exec 9>"$root/release.lock"
 flock 9
 
 # Each image gets the exact source archive's ID, including current uncommitted project changes.
+# The first switch on a release-managed site needs a verified, member-aware
+# rollback image. The legacy per-service path does not establish that receipt.
+if [[ -f "$root/update/config.json" && -f "$staging/source/services/access/migrations/010_member_admission.sql" ]] &&
+    grep -Eq '^[[:space:]]+CLOISTER_WEB_LOGIN_PROVIDER: "?gitea"?[[:space:]]*$' "$dist/compose.yaml"; then
+    if [[ " ${selected[*]} " == *" project "* ]]; then
+        ready=$(docker exec --user postgres xjr-cloister-postgres-1 psql -XAt -v ON_ERROR_STOP=1 -U cloister_bootstrap -d cloister \
+            -c "SELECT to_regclass('member_admission_baseline') IS NOT NULL")
+        if [[ "$ready" == t ]]; then
+            ready=$(docker exec --user postgres xjr-cloister-postgres-1 psql -XAt -v ON_ERROR_STOP=1 -U cloister_bootstrap -d cloister \
+                -c "SELECT EXISTS (SELECT FROM member_admission_baseline)")
+        fi
+        if [[ "$ready" != t ]]; then
+            echo 'Use the installed member-aware updater and a formal Release for the first Gitea member-admission cutover.' >&2
+            exit 1
+        fi
+    fi
+fi
+
 pids=()
 for service in "${selected[@]}"; do
     (

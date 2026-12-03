@@ -1,5 +1,6 @@
 #!/bin/sh
 # Install the workspace, MCP npm, and MCP acceptance lockfiles before running.
+# Usage: sh e2e/browser-enrollment.sh [evidence.json]
 set -eu
 umask 077
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,7 +13,10 @@ for dep in "$repo/node_modules/pg" "$mcp/npm/node_modules/express" "$mcp/accepta
 done
 pg_bin=${PG_BINDIR:-}
 if [ -z "$pg_bin" ]; then
-  pg_bin=$(pg_config --bindir)
+  pg_bin=$(pg_config --bindir 2>/dev/null) || {
+    printf 'Set PG_BINDIR to the PostgreSQL binary directory or put pg_config on PATH.\n' >&2
+    exit 1
+  }
 fi
 if [ ! -x "$pg_bin/initdb" ] || [ ! -x "$pg_bin/pg_ctl" ]; then
   printf 'Set PG_BINDIR to the directory containing initdb and pg_ctl.\n' >&2
@@ -44,7 +48,7 @@ env -i PATH="$PATH" LC_ALL=C "$pg_bin/initdb" -D "$stage/pg" -A trust -U enrollm
   exit 1
 }
 env -i PATH="$PATH" LC_ALL=C "$pg_bin/pg_ctl" -D "$stage/pg" -l "$stage/postgres.log" \
-  -o "-k $stage -p 5432 -c listen_addresses=''" -w start >/dev/null || {
+  -o "-k $stage -p 5432 -c listen_addresses='' -c unix_socket_permissions=0700" -w start >/dev/null || {
   if [ -f "$stage/postgres.log" ]; then
     tail -n 20 "$stage/postgres.log" >&2
   fi

@@ -1,25 +1,21 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>设备登记 · 连廊</title><link rel="stylesheet" href="/v1/project/web/enroll/style.css">
+<title>成员审批 · 连廊</title><link rel="stylesheet" href="/v1/project/web/enroll/style.css">
 <script type="module" src="/v1/project/web/enroll/app.js"></script>
 </head><body><main>
 <header>连廊</header>
-<h1 id="title">设备登记</h1>
+<h1 id="title">成员审批</h1>
 <p id="message" role="status" aria-live="polite">正在读取登录状态…</p>
 <dl id="details" hidden>
   <dt>组织账号</dt><dd id="member"></dd>
   <dt class="agent" hidden>授权客户端</dt><dd class="agent" id="client" hidden></dd>
   <dt class="agent" hidden>回调地址</dt><dd class="agent" id="redirect" hidden></dd>
-  <dt class="receipt" hidden>设备编号</dt><dd class="receipt" id="device" hidden></dd>
+  <dt class="receipt" hidden>申请编号</dt><dd class="receipt" id="approval" hidden></dd>
 </dl>
 <form id="enroll" hidden>
-  <label for="name">设备名称</label>
-  <input id="name" name="name" maxlength="96" required placeholder="例如：我的 Windows 笔记本" autocomplete="off">
-  <label for="platform">操作系统</label>
-  <select id="platform" required><option value="">请选择</option><option value="windows">Windows</option><option value="macos">macOS</option><option value="linux">Linux</option></select>
   <p id="scope" hidden>批准后，此客户端可在你的成员权限内使用连廊 MCP。</p>
-  <button id="submit" type="submit">提交设备审批</button>
+  <button id="submit" type="submit">申请成员访问</button>
 </form>
 <p id="notice" role="alert"></p>
 <button id="refresh" type="button" hidden>刷新状态</button>

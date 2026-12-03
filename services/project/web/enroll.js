@@ -5,11 +5,7 @@ let record, client, timer, busy = false, leaving = false
 
 async function json(url, options = {}) {
   const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...options })
-  if (!response.ok) {
-    const problem = await response.json().catch(() => ({}))
-    throw Object.assign(new Error(), {status:response.status,
-      otherDevice:response.status === 409 && problem.message === 'device_pending_elsewhere'})
-  }
+  if (!response.ok) throw Object.assign(new Error(), {status:response.status})
   return response.json()
 }
 function setVisible(selector, visible) {
@@ -23,17 +19,9 @@ function post(action, body = {}) {
 }
 function showError(err) {
   clearTimeout(timer)
-  if (err.otherDevice) {
-    $('title').textContent = '已有同名设备正在等待审批'
-    $('message').textContent = '请返回原申请页面查看进度。如果原页面已关闭，等管理员批准后从原 Agent 重新登录。'
-    $('notice').textContent = ''
-    $('enroll').hidden = true
-    $('refresh').hidden = true
-    return
-  }
   const restart = [401,403,404,410].includes(err.status) || err.changed
   $('notice').textContent = restart ? '本次登录已结束或已切换账号。请回到发起登录的 Agent 或看板重新连接。' :
-    err.status === 400 ? '请检查设备名称和操作系统。' :
+    err.status === 400 ? '申请无效，请从原登录入口重新连接。' :
     err.status === 409 ? '申请状态已经变化，请刷新查看。' : '暂时无法连接连廊，请刷新状态后重试。'
   $('refresh').hidden = restart
   if (restart) {
@@ -63,8 +51,8 @@ async function refresh() {
     $('notice').textContent = ''
     $('details').hidden = false
     $('member').textContent = record.member
-    $('device').textContent = record.deviceId || ''
-    setVisible('.receipt', Boolean(record.deviceId))
+    $('approval').textContent = record.approvalId || ''
+    setVisible('.receipt', Boolean(record.approvalId))
     if (record.mcpAttempt && !client) {
       try {
         client = await json(finish, { headers: {'X-Cloister-Enrollment':record.mcpAttempt} })
@@ -80,27 +68,24 @@ async function refresh() {
     const pending = record.state === 'pending'
     const needsConsent = Boolean(client && client.preapprovedMember !== record.member)
     $('enroll').hidden = !(fresh || (pending && needsConsent))
-    setVisible('label, #name, #platform', fresh)
-    $('name').required = fresh
-    $('platform').required = fresh
     $('scope').hidden = !client
-    $('submit').textContent = fresh ? (client ? '提交审批，批准后授权此客户端' : '提交设备审批') : '批准后授权此客户端'
+    $('submit').textContent = fresh ? (client ? '申请成员访问，批准后授权此客户端' : '申请成员访问') : '批准后授权此客户端'
     $('refresh').hidden = !pending
     if (fresh) {
-      $('title').textContent = '登记这台设备'
-      $('message').textContent = '请给设备起一个管理员能辨认的名称。'
+      $('title').textContent = '申请加入连廊'
+      $('message').textContent = '首次使用需要管理员批准你的组织账号。批准后，换电脑或 Agent 可直接登录。'
     } else if (pending) {
       $('title').textContent = '等待管理员批准'
-      $('message').textContent = '已提交「' + (record.deviceName || '当前设备') + '」。保持此页打开，审批通过后将继续本次登录。'
+      $('message').textContent = '账号 ' + record.member + ' 的成员申请正在等待审批。保持此页打开，批准后会继续本次登录。'
     } else if (record.state === 'approved') {
-      $('title').textContent = '设备已获批准'
+      $('title').textContent = '成员访问已获批准'
       $('message').textContent = '正在继续本次登录…'
       const {next} = await post('complete')
       if (new URL(next, location.origin).origin !== location.origin) throw new Error()
       leaving = true
       location.replace(next)
     } else {
-      $('title').textContent = record.state === 'rejected' ? '设备申请已被拒绝' : '设备申请已撤销'
+      $('title').textContent = record.state === 'rejected' ? '成员申请已被拒绝' : '成员访问已撤销'
       $('message').textContent = '请联系组织管理员核对这次申请。'
       if (record.mcpAttempt) {
         leaving = true
@@ -127,7 +112,7 @@ $('enroll').addEventListener('submit', async event => {
       if (!response.ok) throw Object.assign(new Error(), { status:response.status, changed:[400,403,410].includes(response.status) })
       client.preapprovedMember = record.member
     }
-    if (record.state === 'new') await post('submit', {name:$('name').value.trim(),platform:$('platform').value})
+    if (record.state === 'new') await post('submit')
   } catch (err) {
     showError(err)
     if (!err.changed && (!err.status || err.status >= 500)) schedule()
@@ -136,6 +121,4 @@ $('enroll').addEventListener('submit', async event => {
   await refresh()
 })
 $('refresh').addEventListener('click', refresh)
-const os = navigator.userAgentData?.platform || navigator.platform || ''
-$('platform').value = /win/i.test(os) ? 'windows' : /mac/i.test(os) ? 'macos' : /linux/i.test(os) ? 'linux' : ''
 refresh()
