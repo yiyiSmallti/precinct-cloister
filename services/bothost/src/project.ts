@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTaskLaunch, ProjectTaskStop } from '../../../contracts/generated/ts/api.js'
-import type { BotApi } from './bot.ts'
+import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import { HttpError } from './app.ts'
 import { toTaskUpdate, type CloudEvent } from './cloudtask.ts'
@@ -172,6 +172,8 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
           result.trigger_id = projectTriggerId(b.event_id)
         }
       }
+      // ADR 0008 决定 5: project changes are a Source of the org bot — machine-made (human:false), read only.
+      if (b.kind !== 'issue.notify' && b.kind !== 'plan.update') await bot.route(q, ORG_BOT, orgBotTrigger(b, at))
       await q.query('INSERT INTO bot_project_events(event_id,command,response) VALUES ($1,$2,$3)', [b.event_id, b, result])
       return result
     })
@@ -366,6 +368,19 @@ function trigger(b: Extract<ProjectCommand, { kind: 'issue.assigned' | 'issue.co
       kind: b.kind, event_id: b.event_id, project_id: b.project_id, issue_id: b.issue_id, generation: b.generation,
       expected_ticket_id: b.expected_ticket_id, ...(expectedTriggerId ? { expected_trigger_id: expectedTriggerId } : {}), ...(assignment ? { title: b.title, workspace_id: b.project_id, ...(b.repo ? { repo: b.repo } : {}) } : {})
     }
+  }
+}
+
+/** The org bot's view of a project change: which Issue changed how, never an instruction, never a person's request. */
+function orgBotTrigger(b: ProjectCommand, at: string) {
+  const thread = issueKey(b.issue_id)
+  const title = b.kind === 'issue.assigned' ? `「${b.title}」` : ''
+  return {
+    id: 'trg_orgproj_' + sha256(b.event_id).slice(0, 32), source: 'project', threads: [{ source: 'project', id: thread }],
+    actor: { source: 'project', id: 'project' }, human: false, at,
+    text: `项目 ${b.project_id} 的 Issue ${b.issue_id}${title}：${b.kind}`,
+    meta: { cloisterSource: 'project', kind: b.kind, event_id: b.event_id, project_id: b.project_id, issue_id: b.issue_id, generation: b.generation,
+      ...(b.kind === 'issue.assigned' ? { assignee: b.org_user_id } : {}) }
   }
 }
 

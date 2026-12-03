@@ -1,5 +1,6 @@
 import { showReleases } from './releases.js'
 import { showAgents } from './agents.js'
+import { showKnowledge } from './knowledge.js'
 
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
 // (src/web.ts). Every change sends X-Cloister-Web; text from the server only ever goes in as text.
@@ -86,7 +87,7 @@ const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: 
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
 // Pages beside the board, by their hash.
-const PAGES = { '#/releases': 'releases', '#/agents': 'agents' }
+const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge' }
 const route = () => {
   const m = /^#\/p\/([^/]+)(?:\/i\/([^/]+))?/.exec(location.hash)
   return { project: m && decodeURIComponent(m[1]), issue: m && m[2] && decodeURIComponent(m[2]) }
@@ -163,6 +164,7 @@ async function load() {
       return true
     }
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
+    if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
     return showReleases($('main'), { h, api, boardLink: href, unauthorized, refresh: () => { S.loaded = ''; load().catch(fail) } })
   }
   const wanted = route()
@@ -344,6 +346,7 @@ function renderSide(page) {
     h('a', { class: 'brand', href: href(S.project?.id ?? S.projects[0]?.id) }, h('b', { 'aria-hidden': 'true' }), h('span', {}, h('strong', { text: '连廊' }), h('small', { text: '人和 Agent 一起做项目' }))),
     h('nav', { class: 'nav-group', 'aria-label': '页面' },
       link(href(S.project?.id ?? S.projects[0]?.id), '看板', icon('board'), page === 'board'),
+      link('#/knowledge', '知识', icon('list'), page === 'knowledge'),
       link('#/releases', '发布版本', icon('tag'), page === 'releases'),
       link('#/agents', '接入 Agent', icon('plug'), page === 'agents')),
     h('div', { class: 'nav-title' }, h('span', { text: '项目' }),

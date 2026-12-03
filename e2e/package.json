@@ -27,7 +27,8 @@
     "serve-check": "node serve-check.ts",
     "c9": "node c9.ts",
     "c10": "sh c10/run.sh",
-    "web-board": "node web-board.ts"
+    "web-board": "node web-board.ts",
+    "c11": "node c11.ts"
   },
   "dependencies": {
     "@precinct/cloister-contracts": "1.0.0",
