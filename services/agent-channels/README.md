@@ -1,5 +1,7 @@
 # 连廊隔离 Agent 会话接入
 
+按 [ADR 0008](https://github.com/yiyiSmallti/precinct-charter/blob/main/docs/adr/0008-three-tiers-and-alcove-as-ade.md) 的设计，装了 Alcove 的成员（有已批准的设备，且注册过设备上的 bot 实例）不用本目录：派单以 `issue.assigned` Trigger 经 `cloister` 插件送到本机的 Index，也不再给他发收件邀请。这里把派单直接送进 Pi 或 Claude Code 对话的方式降为兜底，只供没装 Alcove 的成员。这是设计，还没有实现，在那之前本目录仍是现行的收件方式。
+
 接收器负责在在线对话里显示邀请。真正的开始权限由连廊浏览器决策页授予。同一个派单有多个在线接收器时，服务端选择本人确认的接收器。
 
 ## 接入边界
