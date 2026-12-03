@@ -9,6 +9,7 @@ import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
 import { registerWeb } from './web.ts'
+import { registerReceiverRelease } from './receiver-release.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
@@ -35,6 +36,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     })
   })
   app.get('/v1/health', async () => ({ status: 'ok' }))
+  if (cfg.webBoardUrl && cfg.receiverArchive) registerReceiverRelease(app, db, cfg.receiverArchive)
   app.get('/v1/projects', async (req) => {
     const actor = await user(req)
     return {

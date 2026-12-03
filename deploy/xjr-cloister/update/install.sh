@@ -9,7 +9,7 @@ install -d -m 0755 -o root -g root "$root"
 install -d -m 0700 -o root -g root "$root/state" "$root/secret" "$root/verification"
 exec 9>"$root/state/update.lock"
 flock 9
-modules=(controller.py github_hook.py source.py source_verify.py activate.py _runtime.py _migrations.py _compat.py)
+modules=(controller.py github_hook.py source.py source_verify.py activate.py _runtime.py _migrations.py _compat.py receiver_feed.py)
 python3 -IB - "${modules[@]}" <<'PY'
 import sys
 from pathlib import Path
