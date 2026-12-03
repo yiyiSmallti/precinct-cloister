@@ -81,8 +81,9 @@ def public(base):
     assert status == 302 and headers["location"] == "/board/?login_error=expired"
     print("public web callback rejects unmatched state")
     assert request(base, "/v1/project/gitea/oauth/start", method="POST")[0] == 401
-    assert request(base, "/v1/project/gitea/oauth/callback")[0] == 400
-    print("public code integration route requires the Cloister admin and valid callback parameters")
+    status, _, body = request(base, "/v1/project/gitea/oauth/callback")
+    assert status == 403 and json.loads(body)["error"] == "forbidden"
+    print("public code OAuth start requires authentication and the retired callback denies access")
 
 
 def loopback():
