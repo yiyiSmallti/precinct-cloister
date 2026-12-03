@@ -34,10 +34,11 @@ const status = (e: unknown) => (e as { status?: number })?.status
 
 export interface ProjectControl {
   event_id: string
-  method: 'thread.stop' | 'thread.closed'
+  method: 'thread.stop' | 'thread.closed' | 'plan.update'
   params: {
     thread: { source: 'org'; id: string }; eventId: string; expectedTriggerId: string; expectedTicketId: string | null
     generation: number; reason?: string; outcome?: 'merged' | 'closed'; at: string
+    change?: { kind: 'start' } | { kind: 'return'; reason?: string }
   }
 }
 
@@ -156,6 +157,16 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
           await q.query('UPDATE bot_project_dispatches SET terminal_event_id = $2 WHERE trigger_id = $1', [current.trigger_id, b.event_id])
           await q.query('UPDATE bot_project_tasks SET cancel_requested = true WHERE trigger_id = $1 AND NOT cancelled', [current.trigger_id])
           await bot.projectControl(q, b.org_user_id, { event_id: b.event_id, method: b.kind, params })
+        } else if (b.kind === 'plan.update') {
+          // ADR 0008: the assignee's start/return reaches the engine as a control, never as a
+          // source trigger — it must apply even while no turn is open, like a lifecycle command.
+          const ticketId = b.expected_ticket_id ?? current.ticket_id
+          if (!ticketId) throw stale('plan.update needs the dispatch Ticket')
+          await bot.projectControl(q, b.org_user_id, {
+            event_id: b.event_id, method: 'plan.update',
+            params: { thread: { source: 'org', id: thread }, eventId: b.event_id, expectedTriggerId: current.trigger_id,
+              expectedTicketId: ticketId, generation: b.generation, change: b.change, at }
+          })
         } else {
           await bot.route(q, b.org_user_id, trigger(b, at, current.trigger_id))
           result.trigger_id = projectTriggerId(b.event_id)

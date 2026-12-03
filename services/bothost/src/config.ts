@@ -14,6 +14,8 @@ export interface Config {
   serviceToken: string
   orchestratorUrl: string
   syncUrl: string
+  /** Project service, for the org bot's project.read/issue.propose forwarding; unset disables them. */
+  projectUrl?: string
   /** dsh version pinned into every TaskSpec. */
   dshVersion: string
   /** Lifetime of each business token a task asks for (TaskSpec tokens.business_tokens[].ttl_s). */
@@ -109,6 +111,7 @@ export function loadConfig(env = process.env): Config {
     serviceToken: need(env, 'CLOISTER_SERVICE_TOKEN'),
     orchestratorUrl: need(env, 'CLOISTER_ORCHESTRATOR_URL').replace(/\/$/, ''),
     syncUrl: need(env, 'CLOISTER_SYNC_URL').replace(/\/$/, ''),
+    projectUrl: env.CLOISTER_PROJECT_URL?.replace(/\/$/, '') || undefined,
     dshVersion: env.DSH_VERSION ?? '0.2.1',
     businessTokenTtlS: Math.min(Number(env.CLOISTER_BIZ_TOKEN_TTL_S ?? 3600), 3600),
     presenceWindowS: Number(env.CLOISTER_PRESENCE_WINDOW_S ?? 60),

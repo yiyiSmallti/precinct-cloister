@@ -95,6 +95,10 @@
       "enum": [
         "report"
       ]
+    },
+    "meta": {
+      "description": "Host-routing metadata (ADR 0008: `plan` marks the start-gate card).",
+      "type": "object"
     }
   }
 }

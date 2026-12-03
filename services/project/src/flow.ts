@@ -84,8 +84,47 @@ export class Flow {
     return event_id
   }
   async offer(c: Client, i: Issue) {
+    // ADR 0008 决定 6: a member whose approved device runs a bot instance that connected within the
+    // last 14 days is dispatched straight to that device (issue.assigned Trigger; the start decision is
+    // the panel's 开工/退回, not the inbox). Everyone else keeps the agent-inbox offer flow.
+    const device = (
+      await c.query(
+        `SELECT bi.instance_id FROM bot_instances bi JOIN devices d ON d.device_id=bi.device_id
+        WHERE bi.org_user_id=$1 AND bi.kind='device' AND d.state='approved'
+        AND bi.last_seen>now()-interval '14 days' ORDER BY bi.last_seen DESC LIMIT 1`,
+        [i.assignee]
+      )
+    ).rows[0]
+    if (device && !i.trigger_id && i.state === 'pending') {
+      await this.dispatchDevice(c, i)
+      return
+    }
     await c.query('INSERT INTO project_assignment_offers(issue_id,generation,assignee) VALUES ($1,$2,$3)',
       [i.id, i.generation, i.assignee])
+  }
+  // The device twin of dispatchCloud: no browser consent — confirmation is 决定 2's 待确认 on the panel.
+  async dispatchDevice(c: Client, i: Issue) {
+    await c.query(
+      `INSERT INTO project_bot_cursor(org_user_id,last_seq)
+      SELECT org_user_id,last_seq FROM bot_change_heads WHERE org_user_id=$1
+      ON CONFLICT (org_user_id) DO NOTHING`,
+      [i.assignee]
+    )
+    const trigger = await this.command(c, i, 'issue.assigned', 'project', {
+      title: i.title,
+      text: i.body || i.title,
+      workspace_id: i.project_id,
+      deliverable: i.kind,
+      review: i.kind !== 'answer' || i.review,
+      primary: 'device',
+      ...(i.repo ? { repo: i.repo } : {})
+    })
+    i.trigger_id = 'trg_project_' + createHash('sha256').update(trigger).digest('hex').slice(0, 32)
+    await c.query('UPDATE issues SET trigger_id=$2,accepted_at=NULL,anomaly=NULL WHERE id=$1', [
+      i.id,
+      i.trigger_id
+    ])
+    await this.record(c, i, i.state, 'dispatch_device', 'project', {})
   }
   async dispatchCloud(c: Client, i: Issue, actor: string) {
     const consent = await c.query(`SELECT 1 FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2
@@ -148,6 +187,25 @@ export class Flow {
       await c.query('SELECT sync_discard_project_proposals($1,$1,$2)', [i.project_id, i.id])
     await this.record(c, i, outcome === 'merged' ? 'completed' : 'closed', outcome, actor, detail)
     await this.notice(c, i, i.creator, outcome === 'merged' ? '已完成' : '已关闭')
+    // ADR 0008 决定 3: downstream Issues blocked on this one unblock once every blocker is done.
+    if (outcome === 'merged') {
+      const dependents = (
+        await c.query(`SELECT * FROM issues WHERE state='blocked' AND blocked_by \? $1 FOR UPDATE`, [i.id])
+      ).rows
+      for (const d of dependents) {
+        const blockers = Array.isArray(d.blocked_by) ? d.blocked_by : []
+        const open = (
+          await c.query(`SELECT id FROM issues WHERE id=ANY($1::text[]) AND state NOT IN ('completed')`, [blockers])
+        ).rows.map((r: { id: string }) => r.id)
+        if (open.length) {
+          await c.query('UPDATE issues SET blocked_reason=$2 WHERE id=$1', [d.id, '等待 ' + open.join('、')])
+          continue
+        }
+        await c.query('UPDATE issues SET blocked_reason=NULL WHERE id=$1', [d.id])
+        await this.record(c, d, 'pending', 'unblocked', 'project', { by: i.id })
+        await this.offer(c, d)
+      }
+    }
   }
   async notice(c: Client, i: Issue, recipient: string, status: string) {
     await this.command(c, i, 'issue.notify', 'project', {

@@ -73,6 +73,9 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
   const orch = (method: string, path: string, b?: unknown) => upstream(cfg.orchestratorUrl, method, path, { body: b })
   const syncAs = (user: string, method: string, path: string, b?: unknown) => upstream(cfg.syncUrl, method, path, { onBehalf: user, body: b })
+  const projectAs = cfg.projectUrl
+    ? (method: string, path: string, b?: unknown) => upstream(cfg.projectUrl!, method, path, { onBehalf: ORG_BOT, body: b })
+    : undefined
   const leasePath = (ws: string) => `/v1/leases/${encodeURIComponent(`workspace:${ws}`)}`
 
   const serviceToken = Buffer.from(cfg.serviceToken)
@@ -169,6 +172,23 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       prompt: b.prompt, attachments: b.attachments ?? [], mandate_ref: b.mandate_ref, env_policy: 'strip_secrets',
       tokens: { gateway_key_ref: `orchestrator:${taskId}`, business_tokens: (b.business_scopes ?? []).map((s: string) => ({ scope: s, ttl_s: cfg.businessTokenTtlS })) },
       limits: b.limits ?? {}, data_class: b.data_class, created_at: new Date().toISOString()
+    }
+    // ADR 0008 决定 5: issue_id binds the cloud task to a project Issue (device-dispatched file/code work).
+    // The start gate applies here: while the Issue has not left 待确认 no sandbox may run for it.
+    if (b.issue_id !== undefined) {
+      if (typeof b.issue_id !== 'string') throw new HttpError(400, 'invalid_request', 'issue_id must be an id')
+      const issue = (await db.query('SELECT * FROM issues WHERE id=$1', [b.issue_id])).rows[0]
+      if (!issue) throw new HttpError(404, 'not_found', 'issue not found')
+      if (issue.assignee !== a.user) throw new HttpError(403, 'forbidden', 'only the assignee may dispatch for this issue')
+      if (['closed', 'completed'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue is settled')
+      if (!['running', 'waiting', 'blocked', 'review'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue not started')
+      spec.project = {
+        project_id: issue.project_id, issue_id: issue.id, generation: issue.generation,
+        kind: issue.kind, ...(issue.repo ? { repo: issue.repo } : {}),
+        // No dispatch assignment exists on this path; the ticket (or task) id keeps the field shape,
+        // and file-revision matching keys on issue_id + generation only.
+        assignment_id: typeof b.ticket_id === 'string' ? b.ticket_id : taskId
+      }
     }
     const r = contracts.validate('task-spec', spec)
     if (!r.ok) { if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo); throw new HttpError(400, 'invalid_request', `task-spec: ${r.errors.join('; ')}`) }
@@ -374,7 +394,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   }
 
   app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
-  return { app, bot, orch, wecom, syncAs, hooks, project }
+  return { app, bot, orch, wecom, syncAs, projectAs, hooks, project }
 }
 
 /** Claims of an orchestrator business token (EdDSA JWT), or null when the signature or expiry does not check out. */

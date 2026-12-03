@@ -45,6 +45,35 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     const issue = await worker(client, req, 'push')
     return { branch: issue.branch }
   })
+  // ADR 0008 (members push themselves): the assignee's device asks where its local alcove/issue-<id>
+  // branch goes. The server computes the branch (generation-fenced) and hands over the repo coordinates;
+  // pushing uses the member's own local git credentials — Cloister holds no Gitea write credential.
+  app.get('/v1/projects/:project/issues/:id/branch', async (req) => {
+    const actor = await authenticate(req)
+    const p = req.params as Record<string, string>
+    const i = (
+      await db.query('SELECT * FROM issues WHERE id=$1 AND project_id=$2', [p.id, slug(p.project)])
+    ).rows[0]
+    if (!i) throw new Problem(404, 'issue not found')
+    if (i.assignee !== actor) throw new Problem(403, 'only the assignee may push for this issue')
+    if (i.kind !== 'code' || !i.repo) throw new Problem(409, 'issue is not a code delivery')
+    // The start gate: in_progress means the dispatch left 待确认 — assigned/running/waiting/blocked/review.
+    if (!['running', 'waiting', 'blocked', 'review'].includes(i.state)) throw new Problem(409, 'issue not started')
+    const branch = i.generation === 1 ? 'issue-' + i.id : 'issue-' + i.id + '-g' + i.generation
+    const origin = (config.browserUrl ?? config.url).replace(/\/$/, '')
+    const info = await client.request('/repos/' + i.repo).catch(() => null)
+    const base = typeof info?.default_branch === 'string' && info.default_branch ? info.default_branch : 'main'
+    return {
+      branch,
+      base,
+      repo: {
+        owner: i.repo.split('/')[0],
+        name: i.repo.split('/')[1],
+        clone_url: origin + '/' + i.repo + '.git',
+        web_url: origin + '/' + i.repo
+      }
+    }
+  })
   app.post('/v1/projects/:project/repos/:owner/:name/pulls', async () => { throw humanGiteaAction() })
   app.register(async (hooks) => {
     hooks.removeContentTypeParser('application/json')
@@ -110,6 +139,39 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
             [bound.project_id, bound.repo, number, pr?.head?.ref ?? null, sha]
           )
         ).rows
+        // ADR 0008: a member opens the PR themselves after pushing. There is no pre-claimed row (the
+        // machine never pushes), so discover it from the branch name — the server-computed, generation-
+        // fenced issue-<id>[-g<N>] only the assignee was told — and bind it before the first snapshot.
+        if (!rows.length && pr?.number && ['opened', 'reopened'].includes(payload.action) && typeof pr.head?.ref === 'string') {
+          const m = /^issue-([0-9a-f-]{36})(?:-g(\d+))?$/.exec(pr.head.ref)
+          if (m) {
+            const issue = (
+              await q.query(
+                `SELECT i.*, r.upstream_id FROM issues i JOIN project_repos r ON r.project_id=i.project_id AND r.repo=i.repo
+                WHERE i.id=$1 AND i.project_id=$2 AND i.kind='code' AND i.repo=$3 AND i.state NOT IN ('closed','completed') FOR UPDATE`,
+                [m[1], bound.project_id, bound.repo]
+              )
+            ).rows[0]
+            const gen = m[2] ? Number(m[2]) : 1
+            // The base is the repo's default branch — the same answer the branch endpoint gives (payload
+            // first, then the same live lookup it uses), so discovery and the push instructions agree.
+            const base =
+              (typeof pr.base.repo?.default_branch === 'string' && pr.base.repo.default_branch) ||
+              (await api.request('/repos/' + bound.repo).then((r: any) => r?.default_branch).catch(() => null)) ||
+              'main'
+            if (issue && issue.generation === gen && issue.ticket_id &&
+                String(issue.upstream_id) === String(id) &&
+                String(pr.head.repo?.id) === String(id) && String(pr.base.repo?.id) === String(id) &&
+                pr.base?.ref === base) {
+              await q.query(
+                `INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,sha,opened_by_human)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true) ON CONFLICT (issue_id,generation) DO NOTHING`,
+                [issue.id, gen, issue.ticket_id, bound.project_id, bound.repo, pr.head.ref, pr.number, pr.head?.sha ?? null]
+              )
+              rows.push({ issue_id: issue.id, generation: gen })
+            }
+          }
+        }
         for (const row of rows) await snapshot(q, api, onEvent, row.issue_id, row.generation)
       })
       return reply.code(204).send()

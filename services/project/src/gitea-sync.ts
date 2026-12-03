@@ -11,11 +11,18 @@ const machineUsers = new Set([2, 3, 4, 13, 20, 24])
 export const marker = (row: any) =>
   '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
 export function ours(pr: any, row: any, client: GiteaClient) {
-  return (
+  // Machine rows predate per-repo default branches and stay on the legacy 'main' check; human rows proved
+  // base == the repo's default branch when the webhook discovered them, and a PR's base cannot change after.
+  const bound =
     pr.head?.ref === row.branch &&
-    pr.base?.ref === 'main' &&
+    (row.opened_by_human || pr.base?.ref === 'main') &&
     String(pr.base.repo?.id) === String(row.upstream_id) &&
-    String(pr.head.repo?.id) === String(row.upstream_id) &&
+    String(pr.head.repo?.id) === String(row.upstream_id)
+  if (!bound) return false
+  // ADR 0008: members push and open the PR themselves (no machine credential exists). Discovery binds
+  // branch+generation at webhook time, so author and marker checks apply only to machine-opened rows.
+  if (row.opened_by_human) return true
+  return (
     pr.user?.login?.toLowerCase() === client.config.bot.toLowerCase() &&
     pr.body?.includes(marker(row))
   )

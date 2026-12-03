@@ -518,6 +518,44 @@
                   "maxLength": 65536
                 }
               }
+            },
+            {
+              "type": "object",
+              "required": ["expected_ticket_id", "kind", "change"],
+              "properties": {
+                "expected_ticket_id": {
+                  "anyOf": [
+                    { "$ref": "common.schema.json#/$defs/id" },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": { "const": "plan.update" },
+                "change": {
+                  "description": "ADR 0008 start gate: the assignee confirms (start) or returns the dispatch.",
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": ["kind"],
+                      "properties": {
+                        "kind": { "const": "start" }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": ["kind"],
+                      "properties": {
+                        "kind": { "const": "return" },
+                        "reason": {
+                          "type": "string",
+                          "maxLength": 4096
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
             }
           ]
         }
@@ -544,7 +582,7 @@
         "turn_id": { "$ref": "common.schema.json#/$defs/id" },
         "event_id": { "$ref": "common.schema.json#/$defs/id" },
         "method": {
-          "enum": ["thread.stop", "thread.closed"]
+          "enum": ["thread.stop", "thread.closed", "plan.update"]
         },
         "params": {
           "type": "object",
@@ -585,6 +623,29 @@
             },
             "outcome": {
               "enum": ["merged", "closed"]
+            },
+            "change": {
+              "description": "plan.update (ADR 0008 start gate): start, or return with an optional reason.",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "const": "start" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": { "const": "return" },
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 4096
+                    }
+                  }
+                }
+              ]
             }
           },
           "additionalProperties": false
@@ -685,6 +746,10 @@
           "type": "string"
         },
         "ticket_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "issue_id": {
+          "description": "ADR 0008: when set, the task belongs to this project Issue; device file deliveries submit a pending revision matched to the ticket row.",
           "$ref": "common.schema.json#/$defs/id"
         },
         "session_id": {

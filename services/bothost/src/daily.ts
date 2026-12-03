@@ -63,6 +63,8 @@ export const TRUSTED_SOURCES = ['org', 'wecom', 'schedule']
 // inferred candidate (and under accept mode observe, to record that it would have accepted) and never to take it as a
 // request (observedSources in host.hello).
 export const OBSERVED_SOURCES = ['org']
+/** ADR 0008: machine-made sources the org bot trusts (their Triggers carry human:false). */
+export const ORG_TRUSTED_SOURCES = ['project', 'schedule']
 // Where bot host can ask the member a yes or no for the engine and bring the answer back: the member's own
 // conversations, on their devices (`org` to the engine) and on WeCom. A message there with settlement "report" is
 // shown with its buttons, and the click comes back to the engine as action.settled; the engine may propose a change of
@@ -171,6 +173,8 @@ export interface DailyDeps {
   orch: (method: string, path: string, body?: unknown) => Promise<any>
   /** Sync, acting for a member with the service token: the bot-workspace change stream. */
   syncAs: (user: string, method: string, path: string, b?: unknown) => Promise<any>
+  /** Project service, acting for the org bot (ADR 0008): project.read views and issue.propose. */
+  projectAs?: (method: string, path: string, b?: unknown) => Promise<any>
   log?: (msg: string) => void
 }
 
@@ -358,14 +362,26 @@ export class DailyHost {
     }
     // Clicks the engine asked to hear of. Its answer is what settles a proposal, so a click stays until answered: an
     // engine that left first leaves it for the next one, which is told the same thing (it answers by message).
-    const clicks = (await db.query('SELECT message_id, action_id, kind, settled_at FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked ORDER BY settled_at', [user])).rows
+    const clicks = (await db.query(`SELECT a.message_id, a.action_id, a.kind, a.settled_at, o.message
+      FROM bot_actions a JOIN bot_outbox o ON o.org_user_id = a.org_user_id AND o.message_id = a.message_id
+      WHERE a.org_user_id = $1 AND a.report AND NOT a.acked ORDER BY a.settled_at`, [user])).rows
     for (const k of clicks) {
       // Only to the engine that runs the bot. One that is still attached after the member moved the bot to a device
       // (its runner is stopped best effort, and that takes a moment) must not apply a change to a bot it no longer
       // runs: the click waits here until the cloud instance is the active one again.
       if (!(await this.cloudActive(user))) return
       const conn = this.live(user); if (!conn) return
-      await conn.request('action.settled', { messageId: k.message_id, actionId: k.action_id, kind: k.kind, at: new Date(k.settled_at).toISOString() })
+      // HOST-INTERFACE 9.5: the start card carries the Ticket in its message meta (`plan`). Its clicks are
+      // the assignee's answer to the start gate — confirm starts, reject returns — and route to plan.update;
+      // every other card keeps the settings path. `later` only settles the card: the engine re-sends daily.
+      const planTicket = k.message?.meta?.plan
+      if (typeof planTicket === 'string' && (k.kind === 'confirm' || k.kind === 'reject')) {
+        const change = k.kind === 'confirm' ? { kind: 'start' } : { kind: 'return' }
+        const res = await conn.request('plan.update', { id: planTicket, change })
+        if (res?.applied === false) this.log(`daily: ${user} start-card plan.update not applied: ${res.reason ?? ''}`)
+      } else if (typeof planTicket !== 'string') {
+        await conn.request('action.settled', { messageId: k.message_id, actionId: k.action_id, kind: k.kind, at: new Date(k.settled_at).toISOString() })
+      }
       await db.query('UPDATE bot_actions SET acked = true WHERE org_user_id = $1 AND message_id = $2', [user, k.message_id])
     }
     for (;;) {
@@ -377,8 +393,14 @@ export class DailyHost {
         if (p.project_control) {
           const control = p.project_control
           const settled = await conn.request(control.method, control.params)
-          if (!Array.isArray(settled?.ended)) throw new Error(control.method + ' did not acknowledge the lifecycle command')
-          await this.d.project?.cancelPending(user)
+          if (control.method === 'plan.update') {
+            // ADR 0008 start gate: the engine answers { applied, reason? }; a refusal is still an answer.
+            if (typeof settled?.applied !== 'boolean') throw new Error('plan.update did not acknowledge')
+            if (!settled.applied) this.log(`daily: ${user} plan.update not applied: ${settled.reason ?? ''}`)
+          } else {
+            if (!Array.isArray(settled?.ended)) throw new Error(control.method + ' did not acknowledge the lifecycle command')
+            await this.d.project?.cancelPending(user)
+          }
           await db.query('UPDATE bot_triggers SET done = true WHERE org_user_id = $1 AND trigger_id = $2 AND turn_id IS NULL', [user, p.trigger_id])
           if (control.method === 'thread.closed') this.again.add(user)
           continue
@@ -622,8 +644,19 @@ export class DailyHost {
     setImmediate(() => this.flush(c.user))
     // The org bot: group content is untrusted (no trusted sources) but is what it is there to look at (observed), it has
     // no schedules or local tasks, and it reports its Decisions (capability `decisions`) for the console.
-    if (org) return { host: HOST, mode: 'org', capabilities: ['decisions'], trustedSources: [], observedSources: OBSERVED_SOURCES, acceptMode, now: new Date().toISOString() }
-    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
+    if (org) {
+      // ADR 0008 决定 1: the org bot's reach is the policy's org_caps (default all on). Its primary form
+      // is the cloud — start-gate cards go to the Outbox. `project` and `schedule` triggers are machine-made
+      // (human:false) and trusted; group content stays observed.
+      const caps = (await snapshot(this.d.db, this.d.cfg.orgId, {})).rules?.daily_bot?.org_caps ?? {}
+      const capabilities = ['decisions', 'tickets',
+        ...(caps.project_read !== false && this.d.projectAs ? ['project.read'] : []),
+        ...(caps.knowledge_write !== false ? ['knowledge.write'] : []),
+        ...(caps.notify !== false ? ['notify'] : []),
+        ...(caps.issues_propose !== false && this.d.projectAs ? ['issues.propose'] : [])]
+      return { host: HOST, mode: 'org', capabilities, trustedSources: ORG_TRUSTED_SOURCES, observedSources: OBSERVED_SOURCES, acceptMode, primary: 'cloud', now: new Date().toISOString() }
+    }
+    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : []), ...(this.d.projectAs ? ['issues.propose'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
       replica: { origin: cloudId(c.user) } }
   }
 
@@ -687,6 +720,19 @@ export class DailyHost {
         if (this.d.project && await this.d.project.findTask(c.user, p.taskId)) return this.d.project.stop(c.user, p)
         return this.taskStop(c.user, p)
       }
+      case 'issue.propose': {
+        // ADR 0008 设计第 7 节: a member's engine escalates a sub-task into a proposed Issue;
+        // proposed_by records whose engine it came from, the confirming member becomes the creator.
+        if (!this.d.projectAs) throw new RpcError(E.unsupported, 'issue proposals are off on this host')
+        if (typeof p.ticketId !== 'string' || typeof p.title !== 'string' || typeof p.body !== 'string') throw new RpcError(E.params, 'ticketId, title and body are required')
+        const r = await this.d.projectAs('POST', '/internal/v1/project/propose', {
+          ticket_id: p.ticketId, title: p.title, body: p.body, ...(typeof p.assignee === 'string' ? { assignee: p.assignee } : {}),
+          proposed_by: 'bot:' + c.user, org_user_id: c.user
+        })
+        if (!r || typeof r.proposalId !== 'string') throw new RpcError(E.retry, 'the project did not accept the proposal')
+        return { proposalId: r.proposalId }
+      }
+      case 'executors.changed': case 'ticket.changed': return null
       default: throw new RpcError(E.method, `method ${method} not found`)
     }
   }
@@ -712,12 +758,89 @@ export class DailyHost {
         })
         return { ok: true }
       }
-      case 'channel.send': return { status: 'dropped', reason: 'the org bot only observes' }
-      case 'schedule.sync': return null
-      case 'schedule.set': case 'schedule.cancel': case 'task.launch': case 'task.input': case 'task.stop':
+      case 'channel.send': {
+        // ADR 0008 决定 1 notify: with the capability, a notice addressed to a member reaches their Outbox.
+        const caps = await this.orgCaps()
+        const m = p.message
+        const member = caps.notify && m?.channel?.address?.member
+        if (!member || typeof member !== 'string' || m?.kind !== 'notice') return { status: 'dropped', reason: 'the org bot only observes' }
+        const related = (await this.d.db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [member])).rowCount
+        if (!related) return { status: 'dropped', reason: 'addressed member is not in the organization' }
+        await tx(this.d.db, async q => {
+          await this.d.bot.fanOut(q, member, [{
+            id: typeof m.id === 'string' ? 'out_orgbot_' + sha256(m.id).slice(0, 32) : 'out_orgbot_' + sha256(JSON.stringify(m)).slice(0, 32),
+            channel: { source: 'client', thread: 'main', address: {} }, kind: 'notice', purpose: 'attention',
+            at: typeof m.at === 'string' ? m.at : new Date().toISOString(),
+            text: String(m.text ?? '').slice(0, 4096), actions: []
+          }])
+          await audit(q, { origin: 'bothost', actor: ORG_BOT, action: 'orgbot.notify', resource: `member:${member}` })
+        })
+        return { status: 'sent' }
+      }
+      case 'project.read': {
+        // ADR 0008: read-only board views, forwarded to services/project. Content is untrusted external data.
+        if (!(await this.orgCaps()).project_read || !this.d.projectAs) throw new RpcError(E.unsupported, 'the org bot may not read the project')
+        const view = typeof p.view === 'string' && ['issues', 'deliveries', 'reviews', 'ci', 'signals'].includes(p.view) ? p.view : undefined
+        if (!view) throw new RpcError(E.params, 'project.read needs a view')
+        const qs = new URLSearchParams()
+        if (typeof p.project === 'string') qs.set('project', p.project)
+        if (typeof p.cursor === 'string') qs.set('cursor', p.cursor)
+        if (Number.isInteger(p.limit)) qs.set('limit', String(p.limit))
+        return this.d.projectAs('GET', '/internal/v1/project/views/' + view + (qs.size ? '?' + qs : ''))
+      }
+      case 'knowledge.write': {
+        // ADR 0008: always a pending revision; members with knowledge.review approve it. No write skips review.
+        if (!(await this.orgCaps()).knowledge_write) throw new RpcError(E.unsupported, 'the org bot may not write knowledge')
+        for (const k of ['id', 'target', 'content', 'reason']) if (typeof p[k] !== 'string') throw new RpcError(E.params, `${k} is required`)
+        const r = await this.d.syncAs(ORG_BOT, 'POST', '/v1/sync/knowledge/revisions', { id: p.id, target: p.target, content: p.content, reason: p.reason })
+        if (!r || typeof r.revision !== 'string') throw new RpcError(E.retry, 'sync did not accept the knowledge revision')
+        return { revision: r.revision }
+      }
+      case 'issue.propose': {
+        // ADR 0008 决定 3/9.7: the Router escalates a sub-task into a proposed Issue, confirmed by a member on the board.
+        if (!(await this.orgCaps()).issues_propose || !this.d.projectAs) throw new RpcError(E.unsupported, 'the org bot may not propose issues')
+        if (typeof p.ticketId !== 'string' || typeof p.title !== 'string' || typeof p.body !== 'string') throw new RpcError(E.params, 'ticketId, title and body are required')
+        const r = await this.d.projectAs('POST', '/internal/v1/project/propose', {
+          ticket_id: p.ticketId, title: p.title, body: p.body, ...(typeof p.assignee === 'string' ? { assignee: p.assignee } : {}), proposed_by: ORG_BOT
+        })
+        if (!r || typeof r.proposalId !== 'string') throw new RpcError(E.retry, 'the project did not accept the proposal')
+        return { proposalId: r.proposalId }
+      }
+      case 'schedule.sync': await this.replaceSchedules(ORG_BOT, Array.isArray(p.schedules) ? p.schedules : []); return null
+      case 'schedule.set': await this.upsertSchedules(ORG_BOT, [p.schedule]); return { ok: true }
+      case 'schedule.cancel':
+        if (typeof p.id !== 'string') throw new RpcError(E.params, 'id is required')
+        await this.d.db.query('DELETE FROM bot_schedules WHERE org_user_id = $1 AND schedule_id = $2', [ORG_BOT, p.id])
+        return { ok: true }
+      case 'executors.changed': return { ok: true }
+      case 'ticket.changed': {
+        // The org bot's panel projection (ADR 0008): kept for the console, unread by the start gate — the
+        // member-side projection is the replicated ticket rows in services/project.
+        if (!p.ticket || typeof p.ticket.id !== 'string') return null
+        await this.d.db.query(`INSERT INTO bot_ticket_states(org_user_id, ticket_id, state, parent, executor, payload)
+          VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (org_user_id, ticket_id) DO UPDATE SET state=excluded.state, payload=excluded.payload, at=now()`,
+          [ORG_BOT, p.ticket.id, typeof p.ticket.state === 'string' ? p.ticket.state : 'unknown',
+           typeof p.ticket.parent === 'string' ? p.ticket.parent : null, typeof p.ticket.executor === 'string' ? p.ticket.executor : null, p.ticket])
+        return null
+      }
+      case 'task.launch': case 'task.input': case 'task.stop':
+      case 'thread.stop': case 'thread.closed':
+        // ADR 0008 决定 1: every dispatch/execute/state-change attempt is audited before it is refused.
+        await tx(this.d.db, q => audit(q, { origin: 'bothost', actor: ORG_BOT, action: 'orgbot.forbidden', resource: method, result: 'denied', reason: `org bot attempted ${method}` }))
         throw new RpcError(E.unsupported, 'the org bot only observes')
       default: throw new RpcError(E.method, `method ${method} not found`)
     }
+  }
+
+  /** The org bot's capability switches (policy daily_bot.org_caps, default all on). */
+  private orgCapsCache?: { at: number; caps: Record<string, boolean> }
+  private async orgCaps(): Promise<Record<string, boolean>> {
+    if (this.orgCapsCache && Date.now() - this.orgCapsCache.at < 10_000) return this.orgCapsCache.caps
+    const raw = (await snapshot(this.d.db, this.d.cfg.orgId, {})).rules?.daily_bot?.org_caps ?? {}
+    const caps = { project_read: raw.project_read !== false, knowledge_write: raw.knowledge_write !== false, notify: raw.notify !== false, issues_propose: raw.issues_propose !== false }
+    this.orgCapsCache = { at: Date.now(), caps }
+    return caps
   }
 
   // ---------- local tasks ----------
@@ -914,9 +1037,13 @@ export class DailyHost {
       }])
     } else {
       const ch = fromEngine(s.action.channel) ?? { source: 'client', thread: 'main', address: {} }
+      // ADR 0008 决定 1: the org bot's patrol schedules are machine-made — human:false with a system actor,
+      // so they pass its trustedSources as non-human input. A member's own reminders stay human.
+      const machine = user === ORG_BOT
       await this.d.bot.route(q, user, {
         // Answered in the conversation that asked for it (the action's channel, host interface v1), else the client main thread.
-        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: ch.source, id: ch.thread }, { source: 'schedule', id: s.id }], actor: s.createdBy, human: true, at,
+        id: `trg_sched_${key}`, source: 'schedule', threads: [{ source: ch.source, id: ch.thread }, { source: 'schedule', id: s.id }],
+        actor: machine ? { source: 'schedule', id: 'system' } : s.createdBy, human: !machine, at,
         text: s.action.text, channel: ch, meta: { schedule_id: s.id, occurrence: at, ...(late ? { late: true } : {}) }
       })
     }

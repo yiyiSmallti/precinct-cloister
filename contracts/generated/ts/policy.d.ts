@@ -105,6 +105,15 @@ export interface Rules {
   daily_bot?: {
     allow_local_primary?: boolean
     default_primary?: 'cloud' | 'device'
+    /**
+     * 总 bot 能力开关（ADR 0008 决定 1）：按能力授权宿主方法，默认全开
+     */
+    org_caps?: {
+      project_read?: boolean
+      knowledge_write?: boolean
+      notify?: boolean
+      issues_propose?: boolean
+    }
     max_device_instances?: number
     wecom_conversation?: boolean
     /**

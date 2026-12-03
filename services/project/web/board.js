@@ -23,7 +23,7 @@ function h(tag, props = {}, ...kids) {
 // ---------- vocabulary (the same words as the board in Alcove) ----------
 const STATES = {
   proposed: ['待确认提议', 'running'], pending: ['待分派'], assigned: ['已分派', 'running'], running: ['进行中', 'running'],
-  waiting: ['等人回复', 'waiting'], blocked: ['受阻', 'danger'], review: ['待评审', 'waiting'],
+  awaiting: ['待确认', 'waiting'], waiting: ['等人回复', 'waiting'], blocked: ['受阻', 'danger'], review: ['待评审', 'waiting'],
   completed: ['已完成', 'done'], closed: ['已关闭']
 }
 const KINDS = { answer: '答复', file: '文件', code: '代码' }
@@ -35,7 +35,8 @@ const EVENTS = {
   created: '新建', proposed: '提议', confirmed: '确认', comment: '评论', reassigned: '改派', unassigned: '退回待分派',
   approved: '批准', changes_requested: '要求修改', rejected: '拒绝', withdrawn: '关闭', merged: '采纳', closed: '关闭',
   dispatch_notified: '已通知接收端', dispatch_deferred: '暂不开始', dispatch_confirmed: '本人确认开始', external_claimed: '接收端开始执行', external_report: '接收端回报',
-  ci: 'CI 更新', ci_failed: 'CI 失败', delivery: '交付', assigned: '分派', running: '开始执行', waiting: '等人', blocked: '受阻'
+  ci: 'CI 更新', ci_failed: 'CI 失败', delivery: '交付', assigned: '分派', running: '开始执行', waiting: '等人', blocked: '受阻',
+  awaiting_start: '等待开工确认', returned: '退回待分派', unblocked: '解除阻塞', executors: '执行者小结', started: '开工'
 }
 const EVENT_TONES = {
   approved: 'done', merged: 'done', changes_requested: 'waiting', waiting: 'waiting', rejected: 'danger', ci_failed: 'danger',
@@ -50,8 +51,9 @@ const LOGIN_ERRORS = {
 const NEEDS = {
   blocked: { rank: 0, why: '受阻，需要有人解决', go: '查看' },
   review: { rank: 1, why: '交付等评审', go: '去评审' },
-  waiting: { rank: 2, why: '负责人在等回复', go: '去回复' },
-  proposed: { rank: 3, why: '总 Bot 的提议，等确认后分派', go: '确认' }
+  waiting: { rank: 3, why: '负责人在等回复', go: '去回复' },
+  proposed: { rank: 4, why: '总 Bot 的提议，等确认后分派', go: '确认' },
+  awaiting: { rank: 3, why: '派单等负责人确认开工', go: '去确认' }
 }
 function dispatchLabel(issue) {
   if (finished(issue)) return ''
@@ -66,7 +68,7 @@ function humanStep(issue) {
     return {why: dispatchLabel(issue), go: '查看'}
   return NEEDS[issue.state]
 }
-const ACTIVE = { pending: 0, assigned: 1, running: 1 }
+const ACTIVE = { pending: 0, assigned: 1, awaiting: 1, running: 1 }
 
 const chip = ([label, tone] = []) => label && h('span', { class: 'chip', tone, text: label })
 const stateChip = (s) => chip(STATES[s] ?? [s])
@@ -264,13 +266,14 @@ const ago = (at) => {
 // ---------- the way every Issue travels ----------
 const STAGES = ['提议', '分派', '执行', '交付', '评审', '完成']
 /** Whose move it is, as a color. */
-const TONE = { proposed: 'human', pending: 'idle', assigned: 'bot', running: 'bot', waiting: 'human', blocked: 'stuck', review: 'human', completed: 'done', closed: 'idle' }
-const STOP = { proposed: 0, pending: 1, assigned: 1, running: 2, waiting: 2, blocked: 2, review: 4, completed: 5 }
+const TONE = { proposed: 'human', pending: 'idle', assigned: 'bot', awaiting: 'human', running: 'bot', waiting: 'human', blocked: 'stuck', review: 'human', completed: 'done', closed: 'idle' }
+const STOP = { proposed: 0, pending: 1, assigned: 1, awaiting: 1, running: 2, waiting: 2, blocked: 2, review: 4, completed: 5 }
 // The board's columns: the statuses in the order work moves. Blocked and waiting stay in 执行中, flagged on the card,
 // so a stuck Issue keeps its place in the flow (as Jira's flags do) instead of hiding in a column of its own.
 const COLS = [
   { id: 'todo', title: '待开始', states: ['proposed', 'pending'], tone: 'idle', mark: 'todo', p: 0 },
   { id: 'assigned', title: '已分派', states: ['assigned'], tone: 'bot', p: 0 },
+  { id: 'awaiting', title: '待确认', states: ['awaiting'], tone: 'human', p: 0 },
   { id: 'running', title: '执行中', states: ['running', 'waiting', 'blocked'], tone: 'bot', p: 50 },
   { id: 'review', title: '评审中', states: ['review'], tone: 'human', p: 75 },
   { id: 'done', title: '已结束', states: ['completed', 'closed'], tone: 'done', mark: 'done', p: 100 }
@@ -620,6 +623,11 @@ function dock(issue, latest, reviewable, post) {
       h('div', { class: 'row' }, who, issue.state === 'proposed' && h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') }),
         // A bot that failed or declined returns the Issue to 待分派 with the same assignee: give it another go.
         issue.state === 'pending' && issue.assignee && h('button', { class: 'btn', text: '重新派给' + name(issue.assignee), onclick: () => post('assign', { assignee: issue.assignee }, '已重新分派') }),
+        // 待确认: the assignee starts or returns the dispatch here; the same choice exists on the chat card.
+        issue.state === 'awaiting' && h('button', { class: 'btn primary', text: '开工', onclick: () => post('start', {}, '已开工，等待 Agent 开始') }),
+        issue.state === 'awaiting' && h('button', { class: 'btn quiet', text: '退回',
+          onclick: () => dialog('退回这条派单', field('退回原因', h('textarea', { name: 'reason', rows: 3, placeholder: '比如：现在人手不够，或这条不该由我来做' }),
+            '退回后 Issue 回到待分派，可以改派或稍后再派。'), (f) => post('return', { reason: value(f, 'reason') }, '已退回待分派'), '退回') }),
         h('button', { class: 'btn quiet danger', text: '关闭 Issue', onclick: close })),
       h('button', { class: 'btn' + (reviewable ? '' : ' primary'), text: '提交评论', onclick: () => comment.requestSubmit() })))
 }

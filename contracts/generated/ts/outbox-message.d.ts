@@ -39,6 +39,10 @@ export interface OutboxMessage {
    * "report": once the person chose a confirm/reject/later action, the host tells the engine with action.settled { messageId, actionId, kind, at } (the engine is started for it if need be). Only the host can say so; the engine applies a proposed change of its settings or prompts on nothing else.
    */
   settlement?: 'report'
+  /**
+   * Host-routing metadata (ADR 0008: `plan` marks the start-gate card).
+   */
+  meta?: {}
 }
 /**
  * Write-only address on a thread (dsh-superagent ChannelRef). The address format belongs to the Source.
