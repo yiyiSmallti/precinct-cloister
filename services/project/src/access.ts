@@ -25,13 +25,13 @@ export const sessionToken = (req: FastifyRequest) => readCookie(req, SESSION_COO
 export async function webMember(q: Queryable, token: string) {
   const row = (
     await q.query(
-      `SELECT s.org_user_id, u.display_name FROM web_sessions s JOIN users u USING(org_user_id)
+      `SELECT s.org_user_id, u.display_name, s.expires_at FROM web_sessions s JOIN users u USING(org_user_id)
     WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
     AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved')`,
       [sha256(token)]
     )
   ).rows[0]
-  return row as { org_user_id: string; display_name: string } | undefined
+  return row as { org_user_id: string; display_name: string; expires_at: Date } | undefined
 }
 
 /** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything
@@ -61,11 +61,15 @@ export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, 
     if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
     sub = claims.sub
   }
+  await requireProjectsEnabled(q)
+  return sub
+}
+
+export async function requireProjectsEnabled(q: Queryable) {
   const policy = (
     await q.query("SELECT rules->'projects' AS projects FROM policy_layers WHERE level='edition'")
   ).rows[0]?.projects
   if (policy?.enabled === false) throw new Problem(403, 'projects disabled by organization policy')
-  return sub
 }
 
 export async function member(q: Queryable, project: string, who: string, owner = false) {

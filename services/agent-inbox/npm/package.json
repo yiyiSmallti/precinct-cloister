@@ -1,0 +1,10 @@
+{
+  "name": "cloister-agent-inbox",
+  "private": true,
+  "version": "1.0.0",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "^8.18.0"
+  },
+  "engines": { "node": ">=24" }
+}

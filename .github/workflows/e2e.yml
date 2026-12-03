@@ -1,13 +1,21 @@
 name: e2e
 on:
   pull_request:
-    paths: ['services/**', 'e2e/**', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
+    paths: ['services/**', 'e2e/**', 'deploy/xjr-cloister/**', '.github/workflows/cloister-release-reconcile.yml', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
 jobs:
+  release-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify release selection, callbacks and repeat deployment
+        run: python3 -IB deploy/xjr-cloister/update/acceptance/release-flow.py
   c1:
     runs-on: ubuntu-latest
     services:

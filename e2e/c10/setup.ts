@@ -171,6 +171,8 @@ export async function setupGitea() {
       link.close()
       for (const socket of sockets) socket.destroy()
     },
+    release: (version: string, draft = false, prerelease = false) =>
+      call('POST', base + '/releases', { tag_name: version, name: version, target_commitish: 'main', draft, prerelease }),
     version: async () => await (await call('GET', '/version')).json(),
     protect: () =>
       call('POST', base + '/branch_protections', {

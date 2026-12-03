@@ -1,4 +1,5 @@
 // Run through e2e/c10/run.sh in a private compose project. All identifiers are per run.
+import { decideOffer } from '../services/project/src/assignments.ts'
 import assert from 'node:assert/strict'
 import { randomUUID, generateKeyPairSync, createHash } from 'node:crypto'
 import { writeFileSync, mkdirSync, mkdtempSync, copyFileSync } from 'node:fs'
@@ -27,6 +28,13 @@ const task = randomUUID(),
 const db = new pg.Pool({ connectionString: process.env.DATABASE_URL })
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 const flow = new Flow(new EventHub(db, process.env.DATABASE_URL!))
+async function confirmCloud(issueId: string, actor: string) {
+  const current = (await db.query(`SELECT o.id FROM project_assignment_offers o JOIN issues i
+    ON i.id=o.issue_id AND i.generation=o.generation WHERE i.id=$1`, [issueId])).rows[0]
+  await decideOffer(db, flow, current.id, actor, 'cloud', 'start')
+  return (await db.query('SELECT trigger_id FROM issues WHERE id=$1', [issueId])).rows[0].trigger_id
+}
+
 const cfg = {
   orgId: 'org',
   tokenKeyPem: publicKey.export({ format: 'pem', type: 'spki' }).toString(),
@@ -139,8 +147,8 @@ try {
   for (const file of ['500_projects.sql', '510_gitea.sql'])
     copyFileSync(migrationDir + '/' + file, baseline + '/' + file)
   await migrate(db, baseline)
-  await db.query("INSERT INTO users(org_user_id,display_name) VALUES ('reviewer','owner'),('worker','assignee')")
-  for (const u of ['reviewer', 'worker'])
+  await db.query("INSERT INTO users(org_user_id,display_name) VALUES ('reviewer','owner'),('worker','assignee'),('reader','nonmember')")
+  for (const u of ['reviewer', 'worker', 'reader'])
     await db.query(
       "INSERT INTO devices(device_id,org_user_id,name,platform,client_version,state) VALUES ($1,$2,'C10','linux','1','approved')",
       [u + '-device', u]
@@ -205,6 +213,27 @@ try {
   await control.protect()
   const result = await bind('owner')
   assert.equal(result.statusCode, 201, result.body)
+  const read = (path: string, who: string) =>
+    app.inject({ method: 'GET', url: path, headers: { authorization: deviceAuth(who) } })
+  const sources = '/v1/project/release-sources'
+  const source = (await read(sources, 'worker')).json().sources[0]
+  assert.equal(source.project_id, project)
+  assert.equal(source.repo, repo)
+  const versionsPath = sources + '/' + source.upstream_id + '/versions'
+  assert.deepEqual((await read(sources, 'reader')).json().sources, [])
+  assert.equal((await read(versionsPath, 'reader')).statusCode, 404)
+  assert.deepEqual((await read(versionsPath, 'worker')).json().versions, [])
+  for (let i = 1; i <= 21; i++) await control.release('board-v' + i, false, i === 21)
+  await control.release('board-draft', true)
+  const first = (await read(versionsPath, 'worker')).json()
+  assert.equal(first.next_page, 2)
+  const second = (await read(versionsPath + '?page=2', 'worker')).json()
+  const versions = [...first.versions, ...second.versions]
+  assert.equal(second.next_page, null)
+  assert.equal(new Set(versions.map(v => v.tag)).size, 21)
+  assert(!versions.some(v => v.tag === 'board-draft'))
+  assert(versions.some(v => v.tag === 'board-v21' && v.prerelease && v.url.endsWith('/releases/tag/board-v21')))
+
   const created = await post('/v1/projects/' + project + '/issues', {
     title: 'C10',
     body: 'Implement',
@@ -212,6 +241,7 @@ try {
     repo,
     assignee: 'worker'
   })
+  created.trigger_id = await confirmCloud(created.id,'worker')
   issue = created.id
   branch = 'issue-' + issue
   const context = {
@@ -568,6 +598,7 @@ try {
   const reassigned = await post('/v1/projects/' + project + '/issues/' + issue + '/assign', {
     assignee: 'reviewer'
   })
+  reassigned.trigger_id = await confirmCloud(issue,'reviewer')
   assert.equal(reassigned.generation, 2)
   assert.equal((await probe(push)).statusCode, 403)
   const nextTicket = randomUUID(),

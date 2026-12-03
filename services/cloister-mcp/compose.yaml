@@ -1,0 +1,25 @@
+name: xjr-cloister-member-mcp
+services:
+  mcp:
+    image: xjr-cloister/mcp:${MCP_IMAGE:?}
+    container_name: xjr-cloister-mcp
+    user: "${MCP_UID:?}:${MCP_GID:?}"
+    environment:
+      CLOISTER_MCP_FORGE_GRANTS_FILE: /secret/forge/grants.json
+    network_mode: host
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    volumes:
+      - /srv/cloister/mcp/state:/state
+      - /srv/cloister/mcp/secret:/secret:ro
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:13742/.well-known/oauth-protected-resource/cloister-mcp').then(async r=>{if(!r.ok || (await r.json()).resource!=='https://xjrckj.com:18081/cloister-mcp')process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 6s

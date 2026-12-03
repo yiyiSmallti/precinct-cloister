@@ -1,9 +1,12 @@
 import { matchesGlob } from 'node:path'
 import type pg from 'pg'
 import { tx } from '@precinct/cloister-access/db'
-import { digest, GiteaClient, json, protection } from './gitea-client.ts'
+import { ciContexts, digest, GiteaClient } from './gitea-client.ts'
 import type { GiteaCallback, GiteaEvent } from './gitea-events.ts'
 import { Problem } from './access.ts'
+
+// Legacy machine approvals are not human review evidence.
+const machineUsers = new Set([2, 3, 4, 13, 20, 24])
 
 export const marker = (row: any) =>
   '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
@@ -17,19 +20,6 @@ export function ours(pr: any, row: any, client: GiteaClient) {
     pr.body?.includes(marker(row))
   )
 }
-// The caller holds the Issue lock, so reassignment cannot race remote closure.
-export async function retirePrevious(
-  q: pg.PoolClient,
-  client: GiteaClient,
-  callback: GiteaCallback,
-  issue: { id: string; generation: number }
-) {
-  const previous = await q.query(
-    'SELECT generation FROM gitea_pulls WHERE issue_id=$1 AND generation<$2 AND terminal IS NULL ORDER BY generation',
-    [issue.id, issue.generation]
-  )
-  for (const old of previous.rows) await snapshot(q, client, callback, issue.id, old.generation)
-}
 export async function snapshot(
   q: pg.PoolClient,
   client: GiteaClient,
@@ -41,9 +31,9 @@ export async function snapshot(
   await q.query('SELECT id FROM issues WHERE id=$1 FOR UPDATE', [issue])
   const row = (
     await q.query(
-      `SELECT p.*,r.upstream_id,i.assignee,i.creator,i.title,i.generation AS current_generation,i.ticket_id AS current_ticket,i.state AS issue_state,j.auto_merge
+      `SELECT p.*,r.upstream_id,i.generation AS current_generation,i.ticket_id AS current_ticket,i.state AS issue_state
     FROM gitea_pulls p JOIN project_repos r USING(project_id,repo) JOIN issues i ON i.id=p.issue_id
-    JOIN projects j ON j.id=p.project_id WHERE p.issue_id=$1 AND p.generation=$2 AND p.terminal IS NULL FOR UPDATE OF p`,
+    WHERE p.issue_id=$1 AND p.generation=$2 AND p.terminal IS NULL FOR UPDATE OF p`,
       [issue, generation]
     )
   ).rows[0]
@@ -57,16 +47,9 @@ export async function snapshot(
   else pr = (await client.pages(base + '/pulls?state=all&sort=recentupdate')).find((x) => ours(x, row, client))
   if (pr && !ours(pr, row, client)) throw new Problem(409, 'Gitea PR assignment identity changed')
   if (row.issue_state === 'closed') {
-    // Closing a PR and cancelling Gitea's queued auto-merge are separate operations.
-    // Retry both after a partial failure, including when the PR is already closed.
-    if (pr) {
-      const path = pullPath + pr.number
-      const cancelled = await client.response(path + '/merge', { method: 'DELETE' })
-      if (cancelled.status !== 204 && cancelled.status !== 404)
-        throw new Problem(502, 'Gitea auto-merge cancellation returned ' + cancelled.status)
-      if (pr.state !== 'closed') pr = await client.request(path, json('PATCH', { state: 'closed' }))
-      if (pr.state !== 'closed' || !ours(pr, row, client)) throw new Problem(502, 'Gitea PR closure unconfirmed')
-    }
+    // A human must close or merge the PR upstream. Keep retirement pending until
+    // Gitea confirms the result, including a human merge that raced withdrawal.
+    if (pr?.state === 'open') return
     await q.query(
       `UPDATE gitea_pulls SET terminal=$3,pr=$4,approval_key=NULL
       WHERE issue_id=$1 AND generation=$2`,
@@ -84,14 +67,9 @@ export async function snapshot(
     return
   }
   if (superseded) {
-    if (pr?.state === 'open') await client.request(pullPath + pr.number, json('PATCH', { state: 'closed' }))
-    // A legacy in-flight generation may have inherited the same branch on upgrade.
-    // Keep the ref in that case. The old PR identity is still retired permanently.
+    if (pr?.state === 'open') return
     await q.query(
-      `UPDATE gitea_pulls p SET terminal='superseded',pr=$3,sha=$4,
-      cleanup_pending=($4::text IS NOT NULL AND NOT EXISTS (
-        SELECT FROM gitea_pulls newer WHERE newer.issue_id=p.issue_id AND newer.generation>p.generation
-        AND newer.branch=p.branch AND newer.project_id=p.project_id AND newer.repo=p.repo))
+      `UPDATE gitea_pulls SET terminal='superseded',pr=$3,sha=$4,cleanup_pending=false
       WHERE issue_id=$1 AND generation=$2`,
       [issue, generation, pr?.number ?? null, pr?.head?.sha ?? null]
     )
@@ -166,11 +144,11 @@ export async function snapshot(
       issue,
       generation,
       state,
-      !!pr.merged
+      false
     ])
     return
   }
-  const contexts = await protection(client, row.repo)
+  const contexts = await ciContexts(client, row.repo)
   const statuses = await client.pages(base + '/commits/' + sha + '/statuses')
   const latest = new Map<string, any>()
   for (const s of statuses.sort((a, b) => b.id - a.id)) if (!latest.has(s.context)) latest.set(s.context, s)
@@ -180,7 +158,7 @@ export async function snapshot(
   const selected = required.flat()
   const ci = selected.some((s) => ['failure', 'error'].includes(s.status))
     ? 'failure'
-    : required.every((group) => group.length && group.every((s) => s.status === 'success'))
+    : required.length && required.every((group) => group.length && group.every((s) => s.status === 'success'))
       ? 'success'
       : 'pending'
   if (ci !== row.ci) {
@@ -199,6 +177,8 @@ export async function snapshot(
       review.dismissed ||
       review.stale ||
       !actor(review.user?.login) ||
+      !Number.isSafeInteger(review.user?.id) ||
+      machineUsers.has(review.user.id) ||
       review.user.login.toLowerCase() === client.config.bot.toLowerCase()
     )
       continue
@@ -242,90 +222,18 @@ export async function snapshot(
       })
     }
   }
-  const policy = (
-    await q.query(
-      "SELECT rules#>'{projects,code,auto_merge}' AS allowed FROM policy_layers WHERE level='edition' AND rules#>>'{projects,enabled}' IS DISTINCT FROM 'false'"
-    )
-  ).rows[0]?.allowed
-  if (row.auto_merge && policy === true && ci !== 'failure' && !objections.length && decisions.length) {
-    const key = sha + ':' + decisions.map((r) => r.id).join(',')
-    if (row.approval_key !== key) {
-      const res = await client.response(
-        pullPath + pr.number + '/merge',
-        json('POST', { Do: 'merge', head_commit_id: sha, merge_when_checks_succeed: true, force_merge: false })
-      )
-      if (res.ok)
-        await q.query('UPDATE gitea_pulls SET approval_key=$3 WHERE issue_id=$1 AND generation=$2', [
-          issue,
-          generation,
-          key
-        ])
-      else if (![405, 409, 422].includes(res.status)) throw new Problem(502, 'Gitea merge returned ' + res.status)
-    }
-  }
-}
-export async function cleanup(client: GiteaClient) {
-  const pending = (await client.db.query('SELECT issue_id,generation FROM gitea_pulls WHERE cleanup_pending')).rows
-  for (const item of pending)
-    await tx(client.db, async (q) => {
-      // Webhook and sweep can both finish the same PR. Only one deletes the ref.
-      const row = (
-        await q.query(
-          `SELECT p.*,r.upstream_id FROM gitea_pulls p JOIN project_repos r USING(project_id,repo)
-      WHERE p.issue_id=$1 AND p.generation=$2 AND p.cleanup_pending FOR UPDATE OF p`,
-          [item.issue_id, item.generation]
-        )
-      ).rows[0]
-      if (!row) return
-      // A reassigned worker can reuse the name. Never delete a replacement branch.
-      const identity = await client.request('/repos/' + row.repo)
-      if (String(identity.id) !== row.upstream_id) throw new Problem(409, 'repository identity changed')
-      const path = '/repos/' + row.repo + '/branches/' + row.branch
-      const res = await client.response(path)
-      if (res.status !== 404) {
-        if (!res.ok) throw new Problem(502, 'Gitea branch lookup failed')
-        const b = (await res.json()) as any
-        if (b.commit.id === row.sha) {
-          // receive-pack compares old SHA and updates the ref under Git's lock. Gitea's
-          // DELETE branch API accepts only a name and could delete a concurrent push.
-          const ref = 'refs/heads/' + row.branch
-          const line = row.sha + ' ' + '0'.repeat(40) + ' ' + ref + '\0report-status\n'
-          const packet = (Buffer.byteLength(line) + 4).toString(16).padStart(4, '0') + line + '0000'
-          const auth = Buffer.from(client.config.bot + ':' + (await client.token())).toString('base64')
-          const deleted = await fetch(client.config.url + '/' + row.repo + '.git/git-receive-pack', {
-            method: 'POST',
-            redirect: 'error',
-            signal: AbortSignal.timeout(15000),
-            body: packet,
-            headers: { authorization: 'Basic ' + auth, 'content-type': 'application/x-git-receive-pack-request' }
-          })
-          if (!deleted.ok || !(await deleted.text()).includes('ok ' + ref + '\n'))
-            throw new Problem(502, 'merged branch cleanup pending')
-        }
-      }
-      await q.query('UPDATE gitea_pulls SET cleanup_pending=false WHERE issue_id=$1 AND generation=$2', [
-        row.issue_id,
-        row.generation
-      ])
-    })
 }
 export async function reconcile(client: GiteaClient, callback: GiteaCallback) {
   const active = (
     await client.db.query('SELECT p.issue_id,p.generation FROM gitea_pulls p WHERE p.terminal IS NULL')
   ).rows
-  if (
-    !active.length &&
-    !(await client.db.query('SELECT 1 FROM gitea_pulls WHERE cleanup_pending LIMIT 1')).rowCount
-  )
-    return
-  const api = await client.authorized(),
-    errors = []
+  if (!active.length) return
+  const errors = []
   for (const p of active)
     try {
-      await tx(client.db, (q) => snapshot(q, api, callback, p.issue_id, p.generation))
+      await tx(client.db, (q) => snapshot(q, client, callback, p.issue_id, p.generation))
     } catch (err) {
       errors.push(err)
     }
-  await cleanup(api)
   if (errors.length) throw new AggregateError(errors, 'Gitea reconciliation failed')
 }

@@ -1,3 +1,5 @@
+import { showReleases } from './releases.js'
+
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
 // (src/web.ts). Every change sends X-Cloister-Web; text from the server only ever goes in as text.
 const $ = (id) => document.getElementById(id)
@@ -31,6 +33,7 @@ const DELIVERY = {
 const EVENTS = {
   created: '新建', proposed: '提议', confirmed: '确认', comment: '评论', reassigned: '改派', unassigned: '退回待分派',
   approved: '批准', changes_requested: '要求修改', rejected: '拒绝', withdrawn: '关闭', merged: '采纳', closed: '关闭',
+  dispatch_notified: '已通知接收端', dispatch_deferred: '暂不开始', dispatch_confirmed: '本人确认开始', external_claimed: '接收端开始执行', external_report: '接收端回报',
   ci: 'CI 更新', ci_failed: 'CI 失败', delivery: '交付', assigned: '分派', running: '开始执行', waiting: '等人', blocked: '受阻'
 }
 const EVENT_TONES = {
@@ -38,7 +41,7 @@ const EVENT_TONES = {
   blocked: 'danger', withdrawn: 'danger', closed: 'danger', delivery: 'waiting', running: 'running', assigned: 'running', confirmed: 'running'
 }
 const LOGIN_ERRORS = {
-  not_member: '这个企业微信账号还不能登录：先在 Alcove 加入组织，等设备获批后再来。',
+  not_member: '此账号尚未关联具备已批准设备的组织成员。',
   expired: '登录链接已经过期，请重新登录。',
   wecom: '企业微信登录没有完成，请重试。'
 }
@@ -48,6 +51,19 @@ const NEEDS = {
   review: { rank: 1, why: '交付等评审', go: '去评审' },
   waiting: { rank: 2, why: '负责人在等回复', go: '去回复' },
   proposed: { rank: 3, why: '总 Bot 的提议，等确认后分派', go: '确认' }
+}
+function dispatchLabel(issue) {
+  if (finished(issue)) return ''
+  if (issue.dispatch_status === 'pending') return issue.dispatch_notified ? '已通知，等待本人确认' : '等待接收端查收'
+  if (issue.dispatch_status === 'later') return '本人已暂缓'
+  if (issue.dispatch_status === 'expired') return '确认已过期，需重新分派'
+  if (issue.dispatch_status === 'accepted') return '本人已确认，等待 Agent 领取'
+  return ''
+}
+function humanStep(issue) {
+  if (['pending','later','expired'].includes(issue.dispatch_status))
+    return {why: dispatchLabel(issue), go: '查看'}
+  return NEEDS[issue.state]
 }
 const ACTIVE = { pending: 0, assigned: 1, running: 1 }
 
@@ -75,13 +91,15 @@ const go = (project, issue) => (location.hash = href(project, issue))
 const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_name || id || ''
 const base = () => '/v1/projects/' + encodeURIComponent(S.project.id)
 
-class Unauthorized extends Error {}
+class Unauthorized extends Error {
+  constructor(login, provider) { super(login); this.provider = provider }
+}
 async function api(method, path, body) {
   const headers = { 'x-cloister-web': '1' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
   const data = r.status === 204 ? null : await r.json().catch(() => null)
-  if (r.status === 401) throw new Unauthorized(data?.login)
+  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider)
   if (!r.ok) throw new Error(data?.message || '请求失败（' + r.status + '）')
   return data
 }
@@ -125,6 +143,22 @@ const value = (form, key) => (form.elements[key]?.value ?? '').trim()
 let loads = 0
 async function load() {
   const mine = ++loads
+  if (location.hash === '#/releases') {
+    if (S.loaded === 'releases') return
+    S.loaded = 'releases'
+    closePeek()
+    renderTop({}, true)
+    await showReleases($('main'), {
+      h, api, boardLink: href,
+      refresh: () => { S.loaded = ''; load().catch(fail) },
+      unauthorized: (e) => {
+        if (!(e instanceof Unauthorized)) return false
+        signIn(e.message)
+        return true
+      }
+    })
+    return
+  }
   const wanted = route()
   const projects = (await api('GET', '/v1/projects')).projects
   const project = projects.find((p) => p.id === wanted.project) ?? projects[0] ?? null
@@ -148,7 +182,7 @@ async function start() {
   try {
     S.me = await api('GET', '/v1/project/web/me')
   } catch (e) {
-    if (e instanceof Unauthorized) return signIn(e.message, error)
+    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider)
     throw e
   }
   if (error) history.replaceState(null, '', '/board/' + location.hash)
@@ -168,14 +202,15 @@ function fail(e) {
 }
 
 // ---------- sign-in ----------
-function signIn(login, error) {
+function signIn(login, error, provider = S.me?.provider) {
+  const identity = provider === 'gitea' ? 'Gitea' : '企业微信'
   $('top').hidden = true
   closePeek()
   const back = '/board/' + location.hash
   const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
-  $('main').replaceChildren(empty('登录项目看板', '用企业微信登录。在 Alcove 加入组织、设备获批的成员可以进入，看到的项目和在 Alcove 里一样。',
+  $('main').replaceChildren(empty('登录项目看板', '用' + identity + '登录，查看你参与的项目。组织成员需要有已获批的设备。',
     [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
-      h('a', { class: 'btn primary', href: to, text: '用企业微信登录' })]))
+      h('a', { class: 'btn primary', href: to, text: '用' + identity + '登录' })]))
 }
 
 function empty(title, text, action) {
@@ -274,6 +309,8 @@ function track(issue, big = false) {
 
 /** What a card says about why it waits, if it does. */
 function flag(issue) {
+  const dispatch = dispatchLabel(issue)
+  if (dispatch) return h('div', { class: 'flag', tone: 'waiting' }, icon('reply'), h('span', { text: dispatch }))
   const latest = issue.state === 'review' && latestRound(issue)
   const says = {
     blocked: ['flag', '受阻', issue.anomaly || '需要有人解决'],
@@ -286,7 +323,7 @@ function flag(issue) {
 
 // ---------- the top: project, filters, views ----------
 const VIEW = { board: '看板', list: '列表' }
-function renderTop(counts) {
+function renderTop(counts, releases = false) {
   const top = $('top')
   const members = S.board?.members ?? []
   const pressed = (on) => (on ? 'true' : 'false')
@@ -294,16 +331,20 @@ function renderTop(counts) {
   top.replaceChildren(
     h('div', { class: 'bar' },
       h('div', { class: 'logo' }, h('b', { 'aria-hidden': 'true' }), h('span', { text: '项目看板' })),
-      h('div', { class: 'picker' }, S.projects.length > 0 && h('select', { 'aria-label': '切换项目', onchange: (e) => (e.target.value === '+' ? (e.target.value = S.project.id, newProject()) : go(e.target.value)) },
+      h('nav', { class: 'page-tabs', 'aria-label': '项目导航' },
+        h('a', { href: href(S.project?.id), 'aria-current': !releases && 'page', text: '看板' }),
+        h('a', { href: '#/releases', 'aria-current': releases && 'page', text: '发布版本' }),
+        S.me.receiver_download && h('a', { href: '/board/agents', text: '接入 Agent' })),
+      !releases && h('div', { class: 'picker' }, S.projects.length > 0 && h('select', { 'aria-label': '切换项目', onchange: (e) => (e.target.value === '+' ? (e.target.value = S.project.id, newProject()) : go(e.target.value)) },
         S.projects.map((p) => h('option', { value: p.id, selected: p.id === S.project?.id, text: p.name })), h('option', { value: '+', text: '新建项目…' }))),
-      S.project && h('button', { class: 'btn quiet', onclick: settings }, icon('gear'), S.project.role === 'owner' ? '项目设置' : '成员'),
+      !releases && S.project && h('button', { class: 'btn quiet', onclick: settings }, icon('gear'), S.project.role === 'owner' ? '项目设置' : '成员'),
       h('div', { class: 'grow' }),
       h('div', { class: 'me' }, face(S.me.user_id), h('span', { class: 'name', text: S.me.display_name || S.me.user_id }),
         h('button', { text: '退出', onclick: async () => {
           await api('POST', '/v1/project/web/logout').catch(() => {})
           location.replace('/board/')
         } }))),
-    S.board && h('div', { class: 'tools' },
+    ...(!releases && S.board ? [h('div', { class: 'tools' },
       h('input', { id: 'q', type: 'search', class: 'search', value: S.q, placeholder: '搜索（按 /）', 'aria-label': '搜索 Issue',
         oninput: (e) => { S.q = e.target.value; reset(); render() } }),
       h('span', { class: 'sep' }),
@@ -322,7 +363,7 @@ function renderTop(counts) {
       S.view === 'board' && h('div', { class: 'seg', role: 'group', 'aria-label': '分组' }, [['none', '不分组'], ['person', '按负责人']].map(([k, label]) =>
         h('button', { 'aria-pressed': pressed(S.group === k), onclick: () => { S.group = k; render() }, text: label }))),
       h('div', { class: 'grow' }),
-      h('button', { class: 'btn primary', onclick: () => newIssue() }, icon('plus'), '新建 Issue')))
+      h('button', { class: 'btn primary', onclick: () => newIssue() }, icon('plus'), '新建 Issue'))] : []))
   top.hidden = false
 }
 
@@ -345,7 +386,7 @@ function narrowed() {
   const q = S.q.trim().toLowerCase()
   return S.board.issues.filter((i) =>
     (!S.who || i.assignee === S.who) &&
-    (!S.attention || NEEDS[i.state]) &&
+    (!S.attention || humanStep(i)) &&
     (S.scope !== 'mine' || i.assignee === S.me.user_id) &&
     (S.scope !== 'created' || i.creator === S.me.user_id) &&
     (!q || [i.title, i.body, name(i.assignee), i.assignee, i.repo].some((t) => (t ?? '').toLowerCase().includes(q))))
@@ -369,9 +410,9 @@ function draw() {
       h('button', { class: 'btn primary', onclick: newProject, text: '新建项目' })))
   }
   const all = S.board.issues
-  renderTop({ attention: all.filter((i) => NEEDS[i.state]).length, mine: all.filter((i) => i.assignee === S.me.user_id).length,
+  renderTop({ attention: all.filter((i) => humanStep(i)).length, mine: all.filter((i) => i.assignee === S.me.user_id).length,
     created: all.filter((i) => i.creator === S.me.user_id).length })
-  const issues = narrowed().sort((a, b) => (NEEDS[a.state] ? 0 : 1) - (NEEDS[b.state] ? 0 : 1) || newest(a, b))
+  const issues = narrowed().sort((a, b) => (humanStep(a) ? 0 : 1) - (humanStep(b) ? 0 : 1) || newest(a, b))
   const first = drawn !== S.project.id + S.view
   drawn = S.project.id + S.view
   if (!all.length) {
@@ -407,7 +448,7 @@ function columns(issues, lane) {
       return h('div', { class: 'col strip', role: 'button', tabindex: '0', title: '展开已结束', onclick: () => { S.open['done' + lane] = true; render() } },
         mark(col), h('span', { text: `${col.title} ${items.length}` }))
     }
-    const waiting = items.filter((i) => NEEDS[i.state]).length
+    const waiting = items.filter((i) => humanStep(i)).length
     return h('section', { class: 'col', 'aria-label': col.title },
       h('header', {}, mark(col), col.title, h('span', { class: 'n' + (waiting ? ' load' : ''), title: waiting ? waiting + ' 条需要人处理' : null, text: String(items.length) }),
         h('div', { class: 'end' },
@@ -420,7 +461,7 @@ function columns(issues, lane) {
 function card(issue, i) {
   const open = () => go(S.project.id, issue.id)
   const p = position(issue)
-  return h('div', { class: ['card', NEEDS[issue.state] ? 'needs' : '', finished(issue) ? 'finished ' + issue.state : ''].join(' '), tone: TONE[issue.state],
+  return h('div', { class: ['card', humanStep(issue) ? 'needs' : '', finished(issue) ? 'finished ' + issue.state : ''].join(' '), tone: TONE[issue.state],
     role: 'button', tabindex: '0', 'aria-current': S.issue?.id === issue.id ? 'true' : null, style: { '--i': String(Math.min(i, 16)) },
     onclick: open, onkeydown: (e) => e.key === 'Enter' && open() },
   h('div', { class: 't', text: issue.title }),
@@ -438,7 +479,7 @@ function listView(issues, first) {
     const col = colOf(issue)
     const open = () => go(S.project.id, issue.id)
     return h('div', { class: 'lrow', role: 'button', tabindex: '0', style: { '--i': String(Math.min(n++, 30)) }, onclick: open, onkeydown: (e) => e.key === 'Enter' && open() },
-      mark(col), h('span', { class: 't', text: issue.title }, NEEDS[issue.state] && h('small', { text: STATES[issue.state][0] })),
+      mark(col), h('span', { class: 't', text: issue.title }, humanStep(issue) && h('small', { text: dispatchLabel(issue) || STATES[issue.state][0] })),
       track(issue), h('span', { class: 'who' }, face(issue.assignee), name(issue.assignee) || '还没分派'), h('span', { class: 'when', text: ago(updated(issue)) }))
   }
   return h('div', { class: 'list' + (first ? ' draw' : '') }, COLS.map((col) => {
@@ -483,9 +524,9 @@ function renderPeek(force = false) {
   const reviewable = latest && latest.kind !== 'code' && issue.state === 'review' && latest.state === 'open' &&
     (!latest.generation || latest.generation === issue.generation)
   const post = (action, body, done) => act(() => api('POST', `${base()}/issues/${encodeURIComponent(issue.id)}/${action}`, body), done)
-  const need = NEEDS[issue.state]
+  const need = humanStep(issue)
   const whose = need ? '轮到人' : finished(issue) ? '已结束' : issue.state === 'pending' ? '等分派' : '在 bot 手上'
-  const why = issue.anomaly || (issue.state === 'review' && latest ? `第 ${latest.round} 轮${KINDS[latest.kind] ?? ''}交付等评审` : need?.why ??
+  const why = issue.anomaly || dispatchLabel(issue) || (issue.state === 'review' && latest ? `第 ${latest.round} 轮${KINDS[latest.kind] ?? ''}交付等评审` : need?.why ??
     { pending: '还没交给任何人的 bot', assigned: '已分派，等 bot 接手', running: name(issue.assignee) + '的 bot 正在做', completed: '交付已批准或已合并', closed: '已关闭，不再继续' }[issue.state])
   const col = colOf(issue)
   peek.replaceChildren(
@@ -495,13 +536,15 @@ function renderPeek(force = false) {
       h('div', { class: 'headline' },
         h('h1', { tabindex: '-1', text: issue.title }),
         h('dl', { class: 'props' },
-          h('dt', { text: '状态' }), h('dd', {}, stateChip(issue.state), issue.review && chip(['需要评审'])),
+          h('dt', { text: '状态' }), h('dd', {}, (dispatchLabel(issue) ? chip([dispatchLabel(issue),'waiting']) : stateChip(issue.state)), issue.review && chip(['需要评审'])),
           h('dt', { text: '负责人' }), h('dd', {}, face(issue.assignee), name(issue.assignee) || '还没分派'),
           h('dt', { text: '创建人' }), h('dd', {}, face(issue.creator), name(issue.creator)),
           h('dt', { text: '交付方式' }), h('dd', {}, icon(KIND_ICON[issue.kind] ?? 'file'), (KINDS[issue.kind] ?? issue.kind) + (issue.repo ? '，' + issue.repo : '')),
           issue.ticket_id && [h('dt', { text: 'Ticket' }), h('dd', { text: issue.ticket_id })])),
       h('div', { class: 'journey' }, track(issue, true)),
       h('div', { class: 'now-line', tone: TONE[issue.state] }, h('b', { text: whose }), why),
+      issue.assignee === S.me.user_id && S.me.cloud_dispatch_enabled && issue.offer_id && ['pending','later'].includes(issue.dispatch_status) &&
+        h('a', { class: 'btn', href: '/board/dispatch/'+encodeURIComponent(issue.offer_id)+'/cloud', text: '选择云端 Agent 处理' }),
       issue.body && h('section', { class: 'sect' }, h('h2', { text: '要做什么' }), h('p', { class: 'prose', text: issue.body })),
       h('section', { class: 'sect' }, h('h2', {}, '交付', h('span', { class: 'n', text: deliveries.length ? deliveries.length + ' 轮' : '' })),
         deliveries.length ? deliveries.map((d) => round(d, d === latest)) : h('p', { class: 'help', text: '负责人提交交付后，每一轮都会出现在这里，最新的在最上面。' }),

@@ -13,8 +13,18 @@
 | 操作 Issue | 在 `/v1/projects/:project/issues/:id/` 下 POST `confirm`、`comments {text}`、`assign {assignee}`、`close {reason}` 或 `reviews {delivery_id,action,text}`。评审支持 `approve`、`changes_requested` 和 `reject`。代码类在 Gitea 审批。 |
 | 文件评审 | `GET /v1/projects/:project/deliveries/:delivery/diff` 查看本轮变化，`file?path=...&side=before\|after` 读取对应版本。批准时在同一数据库事务中检查并提升 revision、写审计、更新 Issue。 |
 | 网页看板 | 设 `CLOISTER_WEB_BOARD_URL`（本服务的对外地址）后，`/board/` 提供浏览器里的看板，`CLOISTER_ACCESS_PUBLIC_URL` 指向 access 的对外地址（同域部署可不设）。成员用企微登录：从本域的 `/v1/project/web/login` 开始（在本域 Cookie 里放一个随机数，只把它的哈希交给 access），access 完成企微授权后只给有已获批设备的成员一张 60 秒、一次性的票据，`GET /v1/project/web/session?ticket=` 在带着同一随机数的浏览器里换成本域的 HttpOnly、SameSite=Lax 会话 Cookie（12 小时，库里只存哈希）。会话在所有项目接口上等同 org_token；浏览器发起的修改须带 `X-Cloister-Web: 1`。`GET /v1/project/web/me` 返回当前成员，`POST /v1/project/web/logout` 退出。成员离开组织或没有已获批设备时会话随即失效，吊销最后一台设备会永久吊销会话；不设 `CLOISTER_WEB_BOARD_URL` 时不接受会话 Cookie。入口需把 `/board` 和 `/v1/project/web/*` 也路由到 project。 |
+| 网页 Gitea 登录 | 可选 `CLOISTER_WEB_LOGIN_PROVIDER=gitea`，沿用同一组织成员、设备审批和会话撤销逻辑。为网页登录单独注册只申请 `read:user` 的 OAuth 应用，回调为 `/v1/project/web/gitea/callback`。设置 `CLOISTER_WEB_GITEA_URL`（可另设后端 `CLOISTER_WEB_GITEA_API_URL`）、`CLOISTER_WEB_GITEA_CLIENT_ID_FILE`、`CLOISTER_WEB_GITEA_CLIENT_SECRET_FILE`、`CLOISTER_WEB_GITEA_MEMBERS_FILE`。最后一项为 Gitea 数值用户 ID 到已登记组织成员 ID 的 JSON 映射。 |
+| 发布版本 | 在 `/board/#/releases` 按项目查看已绑定仓库的正式版和预发布版。成员只能读取自己参与的项目，草稿不展示。来源列表为 `GET /v1/project/release-sources`，每个仓库的分页接口为 `GET /v1/project/release-sources/:id/versions?page=1`。内外网 Gitea 地址不同时用 `GITEA_PUBLIC_URL` 指定浏览器可打开的根地址（含部署子路径）。 |
 | Gitea | 设置 `GITEA_URL`、`GITEA_BOT`、`GITEA_ADMIN_USER`、`GITEA_CLIENT_ID`、`GITEA_CLIENT_SECRET`、`GITEA_TOKEN_KEY`（32 字节，base64）、`CLOISTER_BIZ_PUBLIC_KEY` 和 `CLOISTER_PROJECT_PUBLIC_URL`。注册的 OAuth 回调为 `/v1/project/gitea/oauth/callback`。管理员用 org_token 调用 `POST /v1/project/gitea/oauth/start` 后打开返回的授权 URL。项目负责人用 `POST /v1/projects/:project/repos` 绑定 `{owner,repo,reviewer?}`。 |
 
 待定文件按 Issue、派工代次、Ticket、Assignment、云任务、运行编号和交付轮次关联。Worker 提交的文件名仅用于描述交付内容。服务读取 Dovetail 的订阅和 Ticket 变更，并在归档成功后开放评审。云端报告携带来源任务的事件编号，文件评审读取当次 ready 固化的内容。撤回和改派会停止旧任务，退回修改保留当前 Ticket。项目的命令与状态一起落库，服务重启后从未发送的命令及各用户的变更游标继续。
 
 文件流转验收运行 `npm run e2e:c9`，测试会在 `DATABASE_URL` 所指 Postgres 创建临时数据库。代码评审验收入口为 `e2e/c10/run.sh`，使用独立的 Compose 项目。
+
+## 对话收件与本人确认
+
+新建或重新指派 Issue 后，Project 先持久化本代派单邀请。成员接收端通过自己的 OAuth 会话向 `/cloister-mcp` 查收；投递确认只表示问题已经进入对应的对话。任务标题和详情在本人登录的决策页中核对。受理人可以暂缓，再用原链接开始。
+
+外部接收端的开始链接位于 `/board/dispatch/<offer>/<receiver>`。GET 只展示，POST 校验同源、会话、会话绑定的 CSRF、当前受理人和代次。开始后，仅选定的接收端可领取正文。外部接收端和云端执行互斥；撤回、改派、过期的邀请不能领取。已经进入执行的旧任务在迁移时保留。外部答复按 Issue 的评审设置进入完成或评审；需要文件写回或代码合并的交付仍需对应产物。
+
+已部署接收器下载的实例，在看板导航提供“接入 Agent”。成员在自己的设备上登录并绑定具体对话，运行接收端即可补收有效派单。当前 xjrckj 使用外部 Agent 执行，云端执行入口关闭。

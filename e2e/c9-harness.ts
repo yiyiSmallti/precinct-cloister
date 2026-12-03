@@ -9,12 +9,30 @@ export class ProjectEngine extends Engine {
     super(address, serviceToken)
     this.mute.add('thread.closed')
     this.mute.add('thread.stop')
+    this.mute.add('task.update')
+    this.mute.add('replica.apply')
     let next = 0
     // The shared Engine receives and frames the requests. Project control needs its own lifecycle acknowledgement.
     this.sock.on('data', () => {
       for (; next < this.got.length; next++) {
         const frame = this.got[next]
         if (!this.mute.has(frame.method)) continue
+        if (frame.method === 'replica.apply') {
+          const applied = frame.params.changes.at(-1)?.seq ?? 0
+          this.sock.write(JSON.stringify({jsonrpc:'2.0',id:frame.id,result:{ok:true,applied}})+'\n')
+          continue
+        }
+        if (frame.method === 'task.update') {
+          // This engine stand-in commits its receipt to real Sync before acknowledging
+          // the host; scenario code separately publishes the Ticket projection under test.
+          const key = 'c9-event:'+frame.params.event.id
+          void this.request('replica.push',{changes:[{table:'kv',pk:{key},op:'update',at:now(),
+            row:{key,value:JSON.stringify({ticket:frame.params.ticketId,event:frame.params.event.id})}}]}).then(ack=>{
+            const replicated = ack.result?.ok === true && !ack.result.restore?.length
+            this.sock.write(JSON.stringify({jsonrpc:'2.0',id:frame.id,result:{ok:replicated,replicated}})+'\n')
+          })
+          continue
+        }
         const ended = frame.params.expectedTicketId ? [frame.params.expectedTicketId] : []
         this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { ended } }) + '\n')
       }
@@ -284,7 +302,7 @@ async function pushChanges(db: pg.Client, engine: Engine, user: string, changes:
   const previous = Number((await db.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1', [user])).rows[0]?.last_seq ?? 0)
   const response = await engine.request('replica.push', { changes }, 10_000)
   assert.equal(response.result?.ok, true, JSON.stringify(response))
-  const written = await db.query('SELECT seq, change FROM bot_changes WHERE org_user_id = $1 AND seq > $2 ORDER BY seq', [user, previous])
+  const written = await db.query(`SELECT seq, change FROM bot_changes WHERE org_user_id = $1 AND seq > $2 AND change->>'table' <> 'kv' ORDER BY seq`, [user, previous])
   assert.equal(written.rowCount, changes.length, 'bothost 必须把 harness 上报提交到真实 Sync 变更流')
   assert.deepEqual(written.rows.map(item => item.change.row), changes.map(change => change.row))
   return Number(written.rows.at(-1)?.seq)

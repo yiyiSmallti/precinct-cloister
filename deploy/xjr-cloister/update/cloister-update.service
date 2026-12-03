@@ -1,0 +1,12 @@
+[Unit]
+Description=Deploy human-published stable Cloister releases
+After=docker.service network-online.target
+Requires=docker.service
+ConditionPathExists=/srv/cloister/update/config.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /srv/cloister/update/controller.py
+WorkingDirectory=/srv/cloister/update
+UMask=0077
+TimeoutStartSec=30min

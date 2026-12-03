@@ -160,6 +160,7 @@ try {
   await db.query(`INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,ticket_id,trigger_id)
     VALUES ($1,$2,'lisi','zhangsan','Task lifecycle','Public resume','code',true,'example/repo','running',$3,$4)`,
   [issue, project, projectTicket, projectTrigger])
+  await db.query("INSERT INTO project_assignment_offers(issue_id,generation,assignee,mode,status) VALUES ($1,1,'zhangsan','cloud','running')",[issue])
   const projectSpec = {
     task_id: projectTask, ticket_id: projectTicket, org_id: 'org_e2e', org_user_id: 'zhangsan', workspace_id: project,
     project: { project_id: project, issue_id: issue, assignment_id: projectAssignment, generation: 1, kind: 'code', repo: 'example/repo' },

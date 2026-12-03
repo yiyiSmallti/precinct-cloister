@@ -1,0 +1,60 @@
+import { z } from 'zod';
+
+const project = z.string().uuid();
+const user = z.string().min(1).max(128);
+const note = z.string().trim().min(1).max(16000);
+
+export class ProjectError extends Error {
+  constructor(message, status) { super(message); this.status = status; }
+}
+
+export function projectClient(session, base = 'http://127.0.0.1:18085', receiverProof) {
+  if (typeof session !== 'string' || !/^wbs_[\w-]{43}$/.test(session)) throw new ProjectError('需要重新登录连廊');
+  return async (method, path, body) => {
+    if (!/^\/v1\/(?:projects|project)(?:\/|\?|$)/.test(path)) throw new ProjectError('无效的连廊项目接口');
+    const result = await fetch(base + path, {
+      method, redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: {cookie:'cloister_board=' + session, 'x-cloister-web':'1','content-type':'application/json',
+        ...(receiverProof && path.startsWith('/v1/project/dispatch/') ? {'x-cloister-receiver-proof':receiverProof} : {})},
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    if (!result.ok) {
+      const messages = {400:'参数不符合连廊接口要求',401:'连廊登录已过期或撤销',403:'当前成员没有操作权限',404:'资源不存在或当前成员不可见',409:'当前状态不允许该操作'};
+      throw new ProjectError(messages[result.status] || '连廊服务返回 HTTP ' + result.status, result.status);
+    }
+    return result.status === 204 ? null : result.json();
+  };
+}
+
+export function registerProjectTools(ctx) {
+  const {project: call, tool, member} = ctx;
+  tool('whoami','返回当前登录的连廊成员身份。',{},async () => {
+    const me = await call('GET','/v1/project/web/me');
+    if (me.user_id !== member) throw new ProjectError('登录成员已变化');
+    return {platform:'cloister',member:me.user_id,user_id:me.user_id,display_name:me.display_name};
+  });
+  tool('cloister_projects','列出当前成员参与的连廊项目及角色。',{},async () => (await call('GET','/v1/projects')).projects);
+  tool('cloister_project_create','创建连廊项目，当前成员成为项目负责人。',{name:z.string().trim().min(1).max(200)},a => call('POST','/v1/projects',a));
+  tool('cloister_board','查看项目的成员、绑定仓库、Issue、交付和时间线。',{project_id:project},a => call('GET','/v1/projects/'+a.project_id+'/board'));
+  tool('cloister_member_add','由项目负责人将已加入组织的成员添加到项目。',{project_id:project,user_id:user},a =>
+    call('POST','/v1/projects/'+a.project_id+'/members',{user_id:a.user_id}));
+  tool('cloister_member_remove','由项目负责人移除项目成员；未结工作受连廊规则约束。',{project_id:project,user_id:user},a =>
+    call('DELETE','/v1/projects/'+a.project_id+'/members/'+encodeURIComponent(a.user_id)));
+  tool('cloister_publish_task','在项目内创建原生 Issue 并派给指定成员。等待受理人本人确认后才可执行；代码任务需要已绑定的仓库。',{
+    project_id:project, title:z.string().trim().min(1).max(300), body:z.string().max(16000).default(''),
+    kind:z.enum(['answer','file','code']), assignee:user, repo:z.string().max(256).optional()
+  },({project_id,...a}) => {
+    if (a.kind === 'code' && !a.repo) throw new ProjectError('代码任务需要填写项目已绑定的仓库');
+    return call('POST','/v1/projects/'+project_id+'/issues',{...a,review:true});
+  });
+  const issue = {project_id:project,issue_id:project};
+  const target = a => '/v1/projects/'+a.project_id+'/issues/'+a.issue_id;
+  tool('cloister_issue_get','读取连廊 Issue、当前交付和处理记录。',issue,a => call('GET',target(a)));
+  tool('cloister_issue_comment','为连廊 Issue 添加评论。',{...issue,text:note},a => call('POST',target(a)+'/comments',{text:a.text}));
+  tool('cloister_issue_assign','按现有项目权限重新指派 Issue。',{...issue,assignee:user},a => call('POST',target(a)+'/assign',{assignee:a.assignee}));
+  tool('cloister_issue_close','按现有项目权限关闭 Issue。',{...issue,reason:note},a => call('POST',target(a)+'/close',{reason:a.reason}));
+  tool('cloister_release_sources','列出成员可见的项目及已绑定发布仓库。',{},async () => (await call('GET','/v1/project/release-sources')).sources);
+  tool('cloister_versions','按仓库读取正式版本和预发布版本。',{
+    upstream_id:z.string().regex(/^\d{1,19}$/),page:z.number().int().min(1).max(1000000).default(1)
+  },a => call('GET','/v1/project/release-sources/'+a.upstream_id+'/versions?page='+a.page));
+}

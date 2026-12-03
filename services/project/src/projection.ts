@@ -118,8 +118,10 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   if (!a?.id) return
   const r = a.report
   const retired = i.kind === 'file' && (await retireObsolete(c, i, t))
-  if (!r && a.state === 'running' && i.state === 'assigned')
+  if (!r && a.state === 'running' && i.state === 'assigned') {
+    await c.query("UPDATE project_assignment_offers SET status='running' WHERE issue_id=$1 AND generation=$2 AND mode='cloud' AND status='accepted'",[i.id,i.generation])
     await flow.record(c, i, 'running', 'started', 'project')
+  }
   if (!r || typeof r.at !== 'string' || typeof r.state !== 'string') return
   const key = reportKey(a.id, r)
   const mark = await c.query('INSERT INTO project_report_marks VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [

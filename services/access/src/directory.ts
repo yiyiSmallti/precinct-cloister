@@ -1,0 +1,220 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
+import { audit } from './audit.ts'
+import type { Config } from './config.ts'
+import { sha256 } from './crypto.ts'
+import { type Db, type Queryable, tx } from './db.ts'
+import { HttpError } from './http-error.ts'
+import { createInvite, inviteView, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
+
+const INTERNAL = '/v1/internal/directory'
+const PICKUP = '/v1/access/directory/pickup'
+const BOARD_COOKIE = 'cloister_board'
+const SESSION = /^wbs_[A-Za-z0-9_-]{43}$/
+const INVITE_ID = /^inv_[a-f0-9]{20}$/
+const CSRF_TTL_MS = 5 * 60 * 1000
+
+type DirectoryActions = {
+  inviteBody(req: FastifyRequest): InviteRequest
+  approveDevice(q: Queryable, device: string, actor: string): Promise<unknown>
+}
+
+function inviteId(value: unknown): string {
+  if (typeof value !== 'string' || !INVITE_ID.test(value)) throw new HttpError(400, 'invalid_request', 'invalid invite ID')
+  return value
+}
+
+function limit(value: unknown): number {
+  if (value === undefined) return 50
+  if (typeof value !== 'string' || !/^(?:[1-9][0-9]?|100)$/.test(value))
+    throw new HttpError(400, 'invalid_request', 'limit must be between 1 and 100')
+  return Number(value)
+}
+
+function browserToken(req: FastifyRequest) {
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const cookie = part.trim()
+    if (cookie.startsWith(BOARD_COOKIE + '=')) return cookie.slice(BOARD_COOKIE.length + 1)
+  }
+}
+
+const html = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))
+
+function page(reply: FastifyReply, status: number, content: string) {
+  return reply.code(status).type('text/html; charset=utf-8')
+    .send(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>领取连廊邀请码</title><main><h1>领取连廊邀请码</h1>${content}</main></html>`)
+}
+
+export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, actions: DirectoryActions) {
+  const board = cfg.webBoardUrl
+  const admins = new Set(cfg.directoryAdmins ?? [])
+  if (!board || !admins.size) return
+  const reserved = new Set([...admins].map(id => id.toLowerCase()))
+  const csrfKey = createHmac('sha256', cfg.kek).update('cloister:directory-pickup:csrf:v1').digest()
+
+  async function directoryActor(token: string | undefined) {
+    if (!token || !SESSION.test(token)) throw new HttpError(401, 'unauthorized', 'a live board session is required')
+    // Mirrors Project's webMember predicate. Project owns the session and its revocation.
+    const member = (await db.query(`SELECT s.org_user_id FROM web_sessions s JOIN users u USING(org_user_id)
+      WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
+        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved')`, [sha256(token)])).rows[0]
+    if (!member) throw new HttpError(401, 'unauthorized', 'board session expired or revoked')
+    if (!admins.has(member.org_user_id)) throw new HttpError(403, 'forbidden', 'directory administrator required')
+    return member.org_user_id as string
+  }
+
+  async function internalActor(req: FastifyRequest) {
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]
+    const actor = await directoryActor(token)
+    if (req.headers['x-cloister-member'] !== encodeURIComponent(actor))
+      throw new HttpError(403, 'forbidden', 'session and directory actor do not match')
+    return actor
+  }
+
+  const selected = `SELECT i.*, d.state AS device_state FROM org_invites i LEFT JOIN devices d
+      ON d.device_id=i.used_by_device AND d.org_user_id=i.org_user_id WHERE i.directory_managed AND i.created_by=$1`
+
+  async function ownedInvite(actor: string, id: string, q: Queryable = db) {
+    const row = (await q.query(selected + ' AND i.invite_id=$2', [actor, id])).rows[0]
+    if (!row) throw new HttpError(404, 'not_found', 'no such invitation')
+    return row
+  }
+
+  function publicInvite(row: any) {
+    const { used_by_device: _device, ...view } = inviteView(row)
+    const pickupUrl = new URL(PICKUP, board)
+    pickupUrl.searchParams.set('invite', row.invite_id)
+    return {
+      ...view,
+      pickup_state: row.directory_claimed_at ? 'claimed' : 'pending',
+      ...(row.device_state ? { device_state: row.device_state } : {}),
+      ...(view.state === 'open' && !row.directory_claimed_at ? { pickup_url: pickupUrl.href } : {})
+    }
+  }
+
+  app.post(INTERNAL + '/invites', async (req, reply) => {
+    const actor = await internalActor(req)
+    const b = actions.inviteBody(req)
+    if (reserved.has(b.org_user_id.toLowerCase()))
+      throw new HttpError(403, 'forbidden', 'directory administrator IDs cannot be invited')
+    const { row } = await createInvite(db, actor, b, true)
+    return reply.code(201).send(publicInvite(row))
+  })
+
+  app.get(INTERNAL + '/invites', async req => {
+    const actor = await internalActor(req)
+    const query = req.query as { limit?: unknown; before?: unknown }
+    const count = limit(query.limit)
+    const before = query.before === undefined ? null : inviteId(query.before)
+    const rows = (await db.query(selected + `
+      AND ($2::text IS NULL OR (i.created_at, i.invite_id) < (
+        SELECT b.created_at, b.invite_id FROM org_invites b WHERE b.invite_id=$2 AND b.created_by=$1 AND b.directory_managed))
+      ORDER BY i.created_at DESC, i.invite_id DESC LIMIT $3`, [actor, before, count + 1])).rows
+    return { invites: rows.slice(0, count).map(publicInvite), ...(rows.length > count ? { next_before: rows[count - 1].invite_id } : {}) }
+  })
+
+  app.get(INTERNAL + '/invites/:id', async req => {
+    const actor = await internalActor(req)
+    return publicInvite(await ownedInvite(actor, inviteId((req.params as { id: string }).id)))
+  })
+
+  app.delete(INTERNAL + '/invites/:id', async (req, reply) => {
+    const actor = await internalActor(req)
+    await revokeInvite(db, actor, inviteId((req.params as { id: string }).id), true)
+    return reply.code(204).send()
+  })
+
+  app.post(INTERNAL + '/invites/:id/approve', async req => {
+    const actor = await internalActor(req)
+    const id = inviteId((req.params as { id: string }).id)
+    return tx(db, async c => {
+      const row = await ownedInvite(actor, id, c)
+      if (!row.used_at || row.device_state !== 'pending' || reserved.has(row.org_user_id.toLowerCase()))
+        throw new HttpError(409, 'invalid_state', 'an invitation must have registered an eligible pending device')
+      const active = await c.query('SELECT 1 FROM users WHERE org_user_id=$1 AND left_at IS NULL FOR UPDATE', [row.org_user_id])
+      if (!active.rowCount) throw new HttpError(409, 'invalid_state', 'the invited member is no longer active')
+      await actions.approveDevice(c, row.used_by_device, actor)
+      return { invite_id: id, org_user_id: row.org_user_id, device_state: 'approved' }
+    })
+  })
+
+  app.get(INTERNAL + '/members', async req => {
+    await internalActor(req)
+    const query = req.query as { limit?: unknown; after?: unknown }
+    const count = limit(query.limit)
+    const after = query.after ?? null
+    if (after !== null && (typeof after !== 'string' || !after || after.length > 128 || after.includes('\u0000')))
+      throw new HttpError(400, 'invalid_request', 'invalid member cursor')
+    const rows = (await db.query(`SELECT u.org_user_id, u.display_name FROM users u
+      WHERE u.left_at IS NULL AND ($1::text IS NULL OR u.org_user_id > $1)
+        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')
+      ORDER BY u.org_user_id LIMIT $2`, [after, count + 1])).rows
+    return { members: rows.slice(0, count), ...(rows.length > count ? { next_after: rows[count - 1].org_user_id } : {}) }
+  })
+
+  function csrfMac(session: string, id: string, expiry: string) {
+    return createHmac('sha256', csrfKey).update(JSON.stringify([sha256(session), id, expiry])).digest('hex')
+  }
+
+  function verifyCsrf(session: string, id: string, csrf: string | null) {
+    const match = /^(\d{13})\.([a-f0-9]{64})$/.exec(csrf ?? '')
+    if (match && Number(match[1]) > Date.now() &&
+      timingSafeEqual(Buffer.from(match[2], 'hex'), Buffer.from(csrfMac(session, id, match[1]), 'hex'))) return
+    throw new HttpError(403, 'forbidden', 'invalid or expired pickup confirmation')
+  }
+
+  app.register(async browser => {
+    browser.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string', bodyLimit: 4096 }, (_req, raw, done) =>
+      done(null, new URLSearchParams(raw as string)))
+    browser.addHook('onRequest', async (_req, reply) => {
+      reply.header('cache-control', 'no-store, private').header('referrer-policy', 'no-referrer')
+        .header('x-content-type-options', 'nosniff').header('x-frame-options', 'DENY')
+        .header('content-security-policy', "default-src 'none'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    })
+    browser.setErrorHandler((error, _req, reply) => {
+      if (error instanceof HttpError && error.status === 401)
+        return page(reply, 401, '<p>请先<a href="/v1/project/web/login">登录连廊看板</a>，再重新打开原领取链接。</p>')
+      const status = error instanceof HttpError ? error.status : (error as { statusCode?: number }).statusCode ?? 500
+      if (status >= 500) browser.log.error(error)
+      return page(reply, status, '<p>暂时无法领取此邀请码。请核对登录身份与邀请状态。</p>')
+    })
+
+    browser.get(PICKUP, async (req, reply) => {
+      const session = browserToken(req)
+      const actor = await directoryActor(session)
+      const id = inviteId((req.query as { invite?: unknown }).invite)
+      const row = await ownedInvite(actor, id)
+      if (inviteView(row).state !== 'open' || row.directory_claimed_at)
+        throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
+      const expiry = String(Date.now() + CSRF_TTL_MS)
+      const csrf = expiry + '.' + csrfMac(session!, id, expiry)
+      return page(reply, 200, `<p>为 ${html(row.display_name)}（${html(row.org_user_id)}）生成一次性邀请码。</p>
+        <form method="post" action="${PICKUP}"><input type="hidden" name="invite" value="${id}">
+        <input type="hidden" name="csrf" value="${csrf}"><button type="submit">领取邀请码</button></form>`)
+    })
+
+    browser.post(PICKUP, async (req, reply) => {
+      const session = browserToken(req)
+      const actor = await directoryActor(session)
+      if (req.headers.origin !== board || !(req.body instanceof URLSearchParams))
+        throw new HttpError(403, 'forbidden', 'same-origin browser form required')
+      const id = inviteId(req.body.get('invite'))
+      verifyCsrf(session!, id, req.body.get('csrf'))
+      const code = newInviteCode()
+      await tx(db, async c => {
+        const row = await ownedInvite(actor, id, c)
+        if (reserved.has(row.org_user_id.toLowerCase()))
+          throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
+        await lockInviteIdentity(c, row.org_user_id)
+        const claimed = await c.query(`UPDATE org_invites i SET code_hash=$3, directory_claimed_at=now()
+          WHERE i.invite_id=$1 AND i.created_by=$2 AND i.directory_managed AND i.directory_claimed_at IS NULL
+            AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
+            AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.org_user_id) = lower(i.org_user_id)) RETURNING i.org_user_id`,
+        [id, actor, sha256(normalizeInvite(code))])
+        if (!claimed.rowCount) throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
+        await audit(c, { origin: 'access', actor, action: 'invite.pickup', resource: `invite:${id}`, on_behalf_of: claimed.rows[0].org_user_id })
+      })
+      return page(reply, 200, `<p><code>${code}</code></p><p>请通过可信渠道交给受邀人。关闭此页后无法再次领取。</p>`)
+    })
+  })
+}
