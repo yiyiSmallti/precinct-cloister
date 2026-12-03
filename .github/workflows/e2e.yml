@@ -32,6 +32,8 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python3 -IB deploy/xjr-cloister/update/acceptance/receiver-release.py
+      - name: Retain member authorization across an upstream restart
+        run: sh services/cloister-mcp/auth-acceptance.sh
       - name: Verify and install releases while retaining the previous working copy
         run: node services/agent-inbox/update-qa.mjs --release-deps
       - name: Switch a running receiver without changing the account or conversation

@@ -5,7 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
 import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
-import { InvalidClientMetadataError, InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { DatabaseSync } from 'node:sqlite';
 import { boardIdentity, boardSessionPattern, BoardStatus } from './auth-board.mjs';
 import { hash, now, opaque, openOAuthStore } from '../gitea-mcp/oauth-store.mjs';
@@ -21,6 +21,11 @@ const cookieOptions = {httpOnly:true,secure:true,sameSite:'lax',path};
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const randomPattern = /^[A-Za-z0-9_-]{43}$/;
 const invalid = () => new InvalidGrantError('Invalid or expired grant');
+
+function boardDenied(error) {
+  return error instanceof BoardStatus && (error.status===401 || error.status===403);
+}
+const unavailable = () => new TemporarilyUnavailableError('Cloister Project temporarily unavailable');
 
 function loopbackRedirect(value) {
   if (typeof value!=='string' || value.length>512 ||
@@ -157,14 +162,20 @@ export function installAuth(app, {
     },
     async exchangeRefreshToken(client,raw,scopes,target) {
       if ((target && target.href!==resource) || (scopes && !(scopes.length===1 && scopes[0]==='mcp'))) throw invalid();
-      const {row,upstream}=store.takeRefresh(raw,client.client_id);
+      const {row,upstream}=store.readRefresh(raw,client.client_id);
+      let live;
       try {
-        const live=await revalidate(row.uid,upstream);
-        return store.finishRefresh(row,live);
-      } catch {
-        store.revoke(row.id);
-        throw invalid();
+        live=await revalidate(row.uid,upstream);
+      } catch (error) {
+        if (boardDenied(error)) {
+          store.revoke(row.id);
+          throw invalid();
+        }
+        // Expiry, revocation or reuse during the outage still takes precedence.
+        store.readRefresh(raw,client.client_id);
+        throw unavailable();
       }
+      return store.rotateRefresh(row,live);
     }
 
   };
@@ -205,6 +216,13 @@ export function installAuth(app, {
       return jsonError(res,400,'invalid_request');
     if (req.body.scope!==undefined && req.body.scope!=='mcp') return jsonError(res,400,'invalid_scope');
     if (!validTarget(req.body)) return jsonError(res,400,'invalid_target');
+    // SDK 1.32 serializes TemporarilyUnavailableError as HTTP 400. Preserve its
+    // OAuth body (used by the SDK client) and send the retryable HTTP status.
+    const json=res.json.bind(res);
+    res.json=body=>{
+      if (body?.error===TemporarilyUnavailableError.errorCode) res.status(503);
+      return json(body);
+    };
     next();
   });
   routes.use('/token',tokenHandler({provider}));
@@ -325,14 +343,19 @@ export function installAuth(app, {
     async resolveBearer(raw) {
       const entry=store.readAccess(raw);
       if (!entry) return null;
+      let live;
       try {
-        const live=await revalidate(entry.principal,entry.credential);
-        if (!store.readAccess(raw)) return null; // An in-flight check may overlap refresh or revocation.
-        return {member:entry.principal,session:live.session};
+        live=await revalidate(entry.principal,entry.credential);
       } catch (error) {
-        if (error instanceof BoardStatus && [401,403].includes(error.status)) store.revoke(entry.grantId);
-        return null;
+        if (boardDenied(error)) {
+          store.revoke(entry.grantId);
+          return null;
+        }
+        if (!store.readAccess(raw)) return null;
+        throw error;
       }
+      if (!store.readAccess(raw)) return null; // An in-flight check may overlap refresh or revocation.
+      return {member:entry.principal,session:live.session};
     },
     close() { clearInterval(sweeper); if (!database) db.close(); }
   };
