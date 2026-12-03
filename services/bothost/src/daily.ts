@@ -392,7 +392,9 @@ export class DailyHost {
         const conn = this.live(user); if (!conn || !(await this.cloudActive(user))) return
         if (p.project_control) {
           const control = p.project_control
-          const settled = await conn.request(control.method, control.params)
+          // The engine's plan.update takes { id, change }; the queued control names the ticket expectedTicketId.
+          const settled = await conn.request(control.method, control.method === 'plan.update'
+            ? { id: control.params.expectedTicketId, change: control.params.change } : control.params)
           if (control.method === 'plan.update') {
             // ADR 0008 start gate: the engine answers { applied, reason? }; a refusal is still an answer.
             if (typeof settled?.applied !== 'boolean') throw new Error('plan.update did not acknowledge')

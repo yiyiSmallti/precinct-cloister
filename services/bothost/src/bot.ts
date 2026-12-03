@@ -198,12 +198,16 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
         RETURNING (xmax = 0) AS fresh`,
       [instanceId, a.user, b.device_id, b.display_name ?? dev.name])
       const row = (await c.query('SELECT * FROM bot_instances WHERE org_user_id = $1 AND device_id = $2', [a.user, b.device_id])).rows[0]
-      return { row, fresh: inserted.rows[0]?.fresh === true }
+      // A member whose cloud bot is active and has already run (a runner was claimed or a turn taken) keeps it.
+      const cloudInUse = (await c.query(`SELECT 1 FROM bot_instances WHERE instance_id = $1 AND state = 'active'
+        AND (EXISTS (SELECT 1 FROM bot_daily_runners WHERE org_user_id = $2) OR EXISTS (SELECT 1 FROM bot_turns WHERE instance_id = $1))`,
+      [cloudId(a.user), a.user])).rowCount! > 0
+      return { row, fresh: inserted.rows[0]?.fresh === true, cloudInUse }
     })
     // ADR 0008 决定 7: policy daily_bot.default_primary defaults to device — a member's first approved
     // device registers as primary when they have never run one before (fresh insert of the first device
     // instance). Explicit later switches are honoured because re-registration updates in place instead.
-    if (result.fresh) {
+    if (result.fresh && !result.cloudInUse) {
       try {
         const rules = (await snapshot(db, d.cfg.orgId, { org_user_id: a.user })).rules?.daily_bot ?? {}
         if (rules.default_primary !== 'cloud') {

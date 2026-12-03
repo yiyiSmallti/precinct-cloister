@@ -155,6 +155,18 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       if (e instanceof HttpError && e.status === 404) throw new HttpError(409, 'revision_conflict', `revision ${b.revision} of ${ws} is not synced`)
       throw e
     })
+    // ADR 0008 决定 5: issue_id binds the cloud task to a project Issue (device-dispatched file/code work).
+    // The start gate applies here: while the Issue has not left 待确认 no sandbox may run for it. Checked before
+    // the lease moves, so a refusal leaves the device holding it.
+    let issue: any
+    if (b.issue_id !== undefined) {
+      if (typeof b.issue_id !== 'string') throw new HttpError(400, 'invalid_request', 'issue_id must be an id')
+      issue = (await db.query('SELECT * FROM issues WHERE id=$1', [b.issue_id])).rows[0]
+      if (!issue) throw new HttpError(404, 'not_found', 'issue not found')
+      if (issue.assignee !== a.user) throw new HttpError(403, 'forbidden', 'only the assignee may dispatch for this issue')
+      if (['closed', 'completed'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue is settled')
+      if (!['running', 'waiting', 'blocked', 'review'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue not started')
+    }
     const taskId = id('task')
     const { current, lease } = await handover(a.user, ws, async () => {
       const current = await getLease(a.user, ws)
@@ -173,15 +185,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       tokens: { gateway_key_ref: `orchestrator:${taskId}`, business_tokens: (b.business_scopes ?? []).map((s: string) => ({ scope: s, ttl_s: cfg.businessTokenTtlS })) },
       limits: b.limits ?? {}, data_class: b.data_class, created_at: new Date().toISOString()
     }
-    // ADR 0008 决定 5: issue_id binds the cloud task to a project Issue (device-dispatched file/code work).
-    // The start gate applies here: while the Issue has not left 待确认 no sandbox may run for it.
-    if (b.issue_id !== undefined) {
-      if (typeof b.issue_id !== 'string') throw new HttpError(400, 'invalid_request', 'issue_id must be an id')
-      const issue = (await db.query('SELECT * FROM issues WHERE id=$1', [b.issue_id])).rows[0]
-      if (!issue) throw new HttpError(404, 'not_found', 'issue not found')
-      if (issue.assignee !== a.user) throw new HttpError(403, 'forbidden', 'only the assignee may dispatch for this issue')
-      if (['closed', 'completed'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue is settled')
-      if (!['running', 'waiting', 'blocked', 'review'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue not started')
+    if (issue) {
       spec.project = {
         project_id: issue.project_id, issue_id: issue.id, generation: issue.generation,
         kind: issue.kind, ...(issue.repo ? { repo: issue.repo } : {}),
