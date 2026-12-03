@@ -168,10 +168,10 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     const project = typeof q.project === 'string' && q.project ? q.project : null
     const cursor = typeof q.cursor === 'string' && q.cursor ? q.cursor : null
     const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 200)
-    const page = async (sql: string, args: unknown[]) => {
-      const rows = (await db.query(sql + ' ORDER BY 1 LIMIT ' + (limit + 1), args)).rows
+    const page = async (sql: string, args: unknown[], order = '1', key = (r: any) => String(r.id)) => {
+      const rows = (await db.query(sql + ' ORDER BY ' + order + ' LIMIT ' + (limit + 1), args)).rows
       const items = rows.slice(0, limit)
-      return { items, ...(rows.length > limit ? { cursor: String(items.at(-1).id) } : {}) }
+      return { items, ...(rows.length > limit ? { cursor: key(items.at(-1)) } : {}) }
     }
     const where = (extra: string, args: unknown[]) => {
       const parts = [extra]
@@ -202,8 +202,16 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         const args: unknown[] = []
         const w = ['true']
         if (project) { args.push(project); w.push(`project_id=$${args.length}`) }
-        if (cursor) { args.push(cursor); w.push(`id>$${args.length}`) }
-        return page(`SELECT id,project_id,issue_id,repo,pr,branch,ci,terminal,created_at FROM gitea_pulls ${w.length ? 'WHERE ' + w.join(' AND ') : ''}`, args)
+        // gitea_pulls is keyed by (issue_id, generation); the cursor is that pair.
+        if (cursor) {
+          const at = cursor.lastIndexOf(':')
+          const gen = Number(cursor.slice(at + 1))
+          if (at < 1 || !Number.isInteger(gen)) throw new Problem(400, 'invalid cursor')
+          args.push(cursor.slice(0, at), gen)
+          w.push(`(issue_id,generation)>($${args.length - 1},$${args.length})`)
+        }
+        return page(`SELECT issue_id,generation,project_id,repo,pr,branch,base,ci,terminal FROM gitea_pulls WHERE ${w.join(' AND ')}`, args,
+          'issue_id,generation', (r) => r.issue_id + ':' + r.generation)
       }
       case 'signals': {
         const args: unknown[] = []
@@ -234,9 +242,9 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       await member(c, src.project_id, assignee)
       const id = randomUUID()
       const ins = await c.query(
-        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,state,parent,proposed_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'proposed',$9,$10) RETURNING *`,
-        [id, src.project_id, proposedBy, assignee, title, body, src.kind, src.review, src.id, proposedBy]
+        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,parent,proposed_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'proposed',$10,$11) RETURNING *`,
+        [id, src.project_id, proposedBy, assignee, title, body, src.kind, src.review, src.repo, src.id, proposedBy]
       )
       const issue = ins.rows[0]
       await flow.record(c, issue, 'proposed', 'proposed', proposedBy, { ticket_id: ticketId })
@@ -482,6 +490,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       switch (action) {
         case 'confirm':
           if (i.state !== 'proposed') throw new Problem(409, 'issue is not a proposal')
+          // An engine proposal keeps the engine in proposed_by; the confirming member owns it from here.
+          if ((i as any).proposed_by) {
+            await c.query('UPDATE issues SET creator=$2 WHERE id=$1', [i.id, actor])
+            i.creator = actor
+          }
+          if (await holdBlocked(c, flow, i, 'confirmed', actor)) break
           await flow.record(c, i, 'pending', 'confirmed', actor)
           await flow.offer(c, i)
           break
@@ -499,6 +513,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
             await flow.unassign(c, i, actor, 'reassigned')
           await c.query('UPDATE issues SET assignee=$2 WHERE id=$1', [i.id, assignee])
           i.assignee = assignee
+          if (await holdBlocked(c, flow, i, 'reassigned', actor, { assignee })) break
           await flow.record(c, i, 'pending', 'reassigned', actor, { assignee })
           await flow.offer(c, i)
           break
@@ -564,6 +579,18 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
   registerWeb(app, db, cfg, flow)
   return app
+}
+
+// ADR 0008 决定 3: confirmation and reassignment keep an Issue with unfinished blockers in blocked;
+// flow.finish offers it once the last blocker completes.
+async function holdBlocked(c: import('pg').PoolClient, flow: Flow, i: any, event: string, actor: string, detail: Record<string, unknown> = {}) {
+  const blockers = Array.isArray(i.blocked_by) ? i.blocked_by : []
+  if (!blockers.length) return false
+  const open = (await c.query(`SELECT id FROM issues WHERE id=ANY($1::text[]) AND state<>'completed'`, [blockers])).rows.map((r: { id: string }) => r.id)
+  if (!open.length) return false
+  await c.query('UPDATE issues SET blocked_reason=$2 WHERE id=$1', [i.id, '等待 ' + open.join('、')])
+  await flow.record(c, i, 'blocked', event, actor, { ...detail, blocked_by: open })
+  return true
 }
 
 async function requireRepo(c: import('pg').PoolClient, project: string, repo: string) {
