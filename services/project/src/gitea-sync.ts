@@ -11,11 +11,11 @@ const machineUsers = new Set([2, 3, 4, 13, 20, 24])
 export const marker = (row: any) =>
   '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
 export function ours(pr: any, row: any, client: GiteaClient) {
-  // Machine rows predate per-repo default branches and stay on the legacy 'main' check; human rows proved
-  // base == the repo's default branch when the webhook discovered them, and a PR's base cannot change after.
+  // Machine rows predate per-repo default branches and stay on the legacy 'main' check. Human rows compare
+  // against the base recorded at discovery: a Gitea PR's target branch can be edited after opening.
   const bound =
     pr.head?.ref === row.branch &&
-    (row.opened_by_human || pr.base?.ref === 'main') &&
+    (row.opened_by_human ? pr.base?.ref === row.base : pr.base?.ref === 'main') &&
     String(pr.base.repo?.id) === String(row.upstream_id) &&
     String(pr.head.repo?.id) === String(row.upstream_id)
   if (!bound) return false
