@@ -700,6 +700,18 @@
             "reuse": { "$ref": "common.schema.json#/$defs/id" }
           },
           "additionalProperties": false
+        },
+        "project": {
+          "description": "Sent with a local executor only: the device host runs such a launch. An older device plugin may still forward it here, where the executor refusal answers it.",
+          "type": "object",
+          "properties": {
+            "projectId": { "type": "string" },
+            "issueId": { "type": "string" },
+            "generation": { "type": "integer", "minimum": 1 },
+            "deliverable": { "enum": ["file", "code"] }
+          },
+          "required": ["projectId", "issueId", "generation"],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

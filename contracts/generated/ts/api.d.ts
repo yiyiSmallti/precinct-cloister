@@ -347,6 +347,15 @@ export interface ProjectTaskLaunch {
      */
     reuse?: string
   }
+  /**
+   * Sent with a local executor only: the device host runs such a launch. An older device plugin may still forward it here, where the executor refusal answers it.
+   */
+  project?: {
+    projectId: string
+    issueId: string
+    generation: number
+    deliverable?: 'file' | 'code'
+  }
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
