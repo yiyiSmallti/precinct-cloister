@@ -194,6 +194,10 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
     const known = await dispatchByTrigger(db, p.triggerId)
     if (p.taskId !== p.assignmentId) throw new HttpError(400, 'invalid_request', 'taskId must equal assignmentId')
     if (!known || known.org_user_id !== user) throw new HttpError(404, 'not_found', 'project dispatch not found')
+    // ADR 0008: the executor is the ticket's tier. The cloud dispatch runs only the cloud sandbox;
+    // a local executor belongs on the member's device — a wrong-tier launch is a refusal, not a 400.
+    if (p.executor && p.executor !== 'cloud-sandbox')
+      return { accepted: false as const, reason: `executor ${p.executor} runs on the member's device, not in the cloud sandbox` }
     const prepared = await tx(db, async q => {
       await lockIssue(q, known.project_id, known.issue_id)
       const dispatch = (await dispatchByTrigger(q, known.trigger_id))!

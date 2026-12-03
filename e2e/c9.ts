@@ -187,6 +187,18 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
       evidence.boards.assigned = snapshot
     })
 
+    await check('ADR 0008: 本机执行器的 project launch 被按层拒绝（accepted:false 给出原因），cloud-sandbox 照常接受', async () => {
+      const refusal = await assignee.request('task.launch', {
+        taskId: w.assignment + '_local', assignmentId: w.assignment + '_local', ticketId: w.ticket, triggerId: w.trigger.id,
+        title: w.trigger.meta.title, prompt: w.trigger.text, executor: 'pi'
+      }, 10_000)
+      assert.equal(refusal.result?.accepted, false, JSON.stringify(refusal))
+      assert(String(refusal.result?.reason).includes('pi'), '拒绝原因应点名执行器: ' + JSON.stringify(refusal.result))
+      assert.equal(refusal.error, undefined, '按层拒绝不应是协议错误')
+      const dup = (await database.query('SELECT count(*) AS n FROM bot_project_tasks WHERE assignment_id=$1', [w.assignment + '_local'])).rows[0]
+      assert.equal(Number(dup.n), 0, '按层拒绝不登记任务')
+    })
+
     await check('Worker 在同一 Ticket 上报告进行中、等人和受阻，评论经 bothost 到同一线程', async () => {
       await w.start(0)
       evidence.boards.running = await state(project, id, 'running', w.ticket)

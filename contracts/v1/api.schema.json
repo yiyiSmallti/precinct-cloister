@@ -684,6 +684,22 @@
         },
         "origin": {
           "enum": ["project", "daily", "schedule"]
+        },
+        "executor": {
+          "description": "The executor the Router chose for the ticket (HOST-INTERFACE 9.2). Cloud dispatch only runs the cloud sandbox: any other id is refused as a wrong tier, not a validation error.",
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "worktree": {
+          "type": "object",
+          "required": ["name"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+            },
+            "reuse": { "$ref": "common.schema.json#/$defs/id" }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

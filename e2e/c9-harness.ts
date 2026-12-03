@@ -149,7 +149,7 @@ export class Worker {
   async start(parent: number, announce = true) {
     const response = await this.engine.request('task.launch', {
       taskId: this.assignment, assignmentId: this.assignment, ticketId: this.ticket, triggerId: this.trigger.id,
-      title: this.trigger.meta.title, prompt: this.trigger.text
+      title: this.trigger.meta.title, prompt: this.trigger.text, executor: 'cloud-sandbox'
     }, 10_000)
     assert.equal(response.result?.accepted, true, JSON.stringify(response))
     const launch = (await this.db.query(`SELECT t.task_id, t.base_revision, t.session_id, t.spec FROM tasks t

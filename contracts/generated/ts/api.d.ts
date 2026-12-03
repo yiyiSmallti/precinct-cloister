@@ -336,6 +336,17 @@ export interface ProjectTaskLaunch {
   title: string
   policyVersion?: number
   origin?: 'project' | 'daily' | 'schedule'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  executor?: string
+  worktree?: {
+    name: string
+    /**
+     * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+     */
+    reuse?: string
+  }
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
