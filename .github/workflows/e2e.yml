@@ -32,7 +32,7 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python3 -IB deploy/xjr-cloister/update/acceptance/receiver-release.py
-      - name: Complete the original Agent login after first-device approval
+      - name: Complete the original Agent login after organization member approval
         run: |
           npm ci --prefix services/cloister-mcp/acceptance --workspaces=false --ignore-scripts
           sh e2e/browser-enrollment.sh

@@ -1,4 +1,7 @@
 FROM node:24-alpine
+LABEL io.precinct.cloister.member-admission="1"
+ARG CLOISTER_MEMBER_ADMISSION_ACTIVATION=on-start
+ENV CLOISTER_MEMBER_ADMISSION_ACTIVATION=${CLOISTER_MEMBER_ADMISSION_ACTIVATION}
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY contracts/package.json contracts/

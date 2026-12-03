@@ -1,6 +1,7 @@
 import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
+import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
 import { sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 
 export class Problem extends Error {
@@ -21,14 +22,13 @@ export function readCookie(req: FastifyRequest, want: string) {
 }
 export const sessionToken = (req: FastifyRequest) => readCookie(req, SESSION_COOKIE)
 
-/** The member a web session belongs to while it is live, they are in the organization and have an approved device. */
+/** Gitea sessions pin an approval in this membership generation. Native sessions retain device authorization. */
 export async function webMember(q: Queryable, token: string) {
   const row = (
     await q.query(
       `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt FROM web_sessions s JOIN users u USING(org_user_id)
     WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
-    AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved'
-        AND (s.enrollment_device_id IS NULL OR s.enrollment_device_id=d.device_id))`,
+    AND ${authorizedWebSession}`,
       [sha256(token)]
     )
   ).rows[0]

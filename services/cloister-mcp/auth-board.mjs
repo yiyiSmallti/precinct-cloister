@@ -41,7 +41,7 @@ export function boardAuthorization(projectUrl, fetchImpl) {
   }
   async function checkBoard(session) {
     if (typeof session !== 'string' || !boardSessionPattern.test(session)) throw new BoardStatus(401);
-    // web/me verifies the live session, current membership and an approved device.
+    // web/me verifies the live session and its current organization approval.
     const me = await get('/v1/project/web/me',session);
     const until = typeof me?.session_expires_at === 'string' ? Math.floor(Date.parse(me.session_expires_at)/1000) : NaN;
     if (!Number.isSafeInteger(until)) throw new BoardStatus(503);

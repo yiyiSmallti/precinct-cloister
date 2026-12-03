@@ -1,17 +1,15 @@
 import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-return'
-// The web board: the page at /board (web/) and its sign-in session. Access signs the member in with WeCom and sends
-// the browser to /v1/project/web/session with a single-use ticket; this origin trades it for an HttpOnly session
-// cookie, which access.ts/device() accepts wherever an org_token is. Sessions die at expiry, on sign-out, when the
-// member leaves (access revokes them) or loses their last approved device (checked on every request).
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
+import { ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
 import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
-import type { Db } from '@precinct/cloister-access/db'
+import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import type { Flow } from './flow.ts'
 import { registerDispatchPage } from './dispatch-web.ts'
+import { mappedIdentity, requireMemberAdmissionActive } from './browser-enrollment.ts'
 import { browserLoginRefusal, registerBrowserEnrollment } from './web-enrollment.ts'
 import { registerReceiverDownload } from './receiver-download.ts'
 import { startForgeLogin, finishForgeLogin, forgeCallback } from './web-gitea.ts'
@@ -30,6 +28,9 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow) {
   const board = cfg.webBoardUrl
   if (!board) return
+  const forgeLogin = cfg.forgeLogin
+  if (forgeLogin && process.env.CLOISTER_MEMBER_ADMISSION_ACTIVATION !== 'verified-release')
+    app.addHook('onReady', () => ensureMemberAdmissionBaseline(db, forgeLogin.members))
   registerDispatchPage(app, db, cfg, flow)
   if (cfg.receiverArchive) registerReceiverDownload(app, db, cfg.receiverArchive)
   const files = Object.fromEntries(Object.keys(assets).map((name) => [name, readFileSync(join(pageDir, name))]))
@@ -67,6 +68,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
   app.get('/v1/project/web/login', async (req, reply) => {
     const nonce = secret('wbn')
     if (cfg.forgeLogin) {
+      await requireMemberAdmissionActive(db)
       const query = req.query as Record<string, unknown>
       const back = boardPath(query.return)
       const attempt = back === '/cloister-mcp/oauth/finish' && typeof query.mcp_attempt === 'string' &&
@@ -85,41 +87,46 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     // The ticket counts only in the browser that started this sign-in: it holds the nonce whose hash access kept.
     const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
-    const row = (
-      await db.query(
-        'DELETE FROM web_tickets WHERE ticket_hash=$1 AND nonce_hash=$2 AND expires_at > now() RETURNING org_user_id, return_to',
-        [sha256(ticket), sha256(nonce)]
-      )
-    ).rows[0]
+    const hashes = [sha256(ticket), sha256(nonce)]
+    const result = await tx(db, async c => {
+      // Departures and device revocations lock the user first. Take the same
+      // lock before consuming the ticket, then read the current device state.
+      const locked = await c.query(`SELECT u.org_user_id FROM web_tickets t JOIN users u USING(org_user_id)
+        WHERE t.ticket_hash=$1 AND t.nonce_hash=$2 AND t.expires_at>clock_timestamp()
+          AND u.left_at IS NULL FOR UPDATE OF u`, hashes)
+      const row = (await c.query(`DELETE FROM web_tickets
+        WHERE ticket_hash=$1 AND nonce_hash=$2 AND expires_at>clock_timestamp() RETURNING org_user_id, return_to`, hashes)).rows[0]
+      if (!row) return { next: '/board/?login_error=expired' }
+      if (locked.rows[0]?.org_user_id === row.org_user_id) {
+        const session = secret('wbs')
+        const issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+          SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
+          WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
+            AND ${webAdmissionDecisionAllows('$2::text')}`,
+          [sha256(session), row.org_user_id, SESSION_TTL_S])
+        if (issued.rowCount) {
+          await audit(c, { origin: 'project', actor: row.org_user_id, action: 'web.session_start', resource: 'user:' + row.org_user_id })
+          return { next: boardPath(row.return_to), session }
+        }
+      }
+      return { next: loginRefusalPath(row.return_to, 'not_member') }
+    })
     nonceCookie(reply, '', 0)
-    if (!row) return reply.redirect('/board/?login_error=expired', 302)
-    return startSession(reply, row.org_user_id, row.return_to)
+    if (result.session) cookie(reply, result.session, SESSION_TTL_S)
+    return reply.redirect(result.next, 302)
   })
-
-  async function startSession(reply: FastifyReply, member: string, back: string, whenUnapproved?: () => Promise<FastifyReply>) {
-    const token = secret('wbs')
-    const inserted = await db.query(
-      `INSERT INTO web_sessions(session_hash, org_user_id, expires_at)
-       SELECT $1, u.org_user_id, now() + make_interval(secs => $3)
-       FROM users u WHERE u.org_user_id=$2 AND u.left_at IS NULL
-       AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')`,
-      [sha256(token), member, SESSION_TTL_S]
-    )
-    if (!inserted.rowCount) return whenUnapproved ? whenUnapproved() : reply.redirect(loginRefusalPath(back, 'not_member'), 302)
-    await audit(db, { origin: 'project', actor: member, action: 'web.session_start', resource: 'user:' + member })
-    enrollment?.clear(reply)
-    return cookie(reply, token, SESSION_TTL_S).redirect(boardPath(back), 302)
-  }
 
   if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+    await requireMemberAdmissionActive(db)
     const {state, code, error} = req.query as Record<string, string>
     const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
     const result = await finishForgeLogin(db, cfg.forgeLogin!, board, nonce, state, code, error === 'access_denied')
     if (!result) return reply.redirect('/board/?login_error=expired', 302)
     // A stale tab's callback must not clear a newer login's browser nonce.
     nonceCookie(reply, '', 0)
-    if (!result.member) {
+    // Provisioning must identify this member by exactly one immutable Gitea UID.
+    if (!result.member || !result.uid || !mappedIdentity(cfg.forgeLogin!.members, result.uid, result.member)) {
       await enrollment?.invalidate(req)
       enrollment?.clear(reply)
       cookie(reply, '', 0)
@@ -127,9 +134,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     }
     const identity = { uid: result.uid!, member: result.member }
     await enrollment!.invalidate(req, identity)
-    return startSession(reply, identity.member, result.returnTo,
-      () => enrollment!.start(req, reply, identity, result.returnTo, result.mcpAttempt,
-        () => startSession(reply, identity.member, result.returnTo)))
+    return enrollment!.start(req, reply, identity, result.returnTo, result.mcpAttempt)
   })
 
   app.get('/v1/project/web/me', async (req, reply) => {

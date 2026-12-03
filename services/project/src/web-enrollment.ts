@@ -12,9 +12,14 @@ const path = '/v1/project/web/enroll'
 const cookieName = 'cloister_enrollment'
 const finish = '/cloister-mcp/oauth/finish'
 const assets = join(import.meta.dirname, '../web')
-const expired = () => new Problem(410, '设备登记会话已结束，请从原 Agent 或看板重新登录。')
+const expired = () => new Problem(410, '成员申请会话已结束，请从原 Agent 或看板重新登录。')
 const pageId = (token: string) => sha256('cloister:browser-enrollment:tab:' + token)
 const csrf = enrollmentProof
+
+function continuation(back: string, attempt: string | null) {
+  const next = boardPath(back)
+  return next === finish && attempt ? finish + '?enrollment=' + encodeURIComponent(attempt) : next
+}
 
 export function browserLoginRefusal(back: string, attempt: string | null) {
   const denied = loginRefusalPath(back, 'not_member')
@@ -70,12 +75,10 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
     })
     area.post(path + '/submit', async req => {
       const token = requestToken(req)
-      const body = req.body as {name?: unknown, platform?: unknown} | null
-      if (!body || Object.keys(body).some(k => k !== 'name' && k !== 'platform') ||
-          typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 96 ||
-          /[\p{Cc}\p{Cf}]/u.test(body.name) || !['windows','macos','linux'].includes(String(body.platform)))
-        throw new Problem(400, '请填写设备名称，并选择操作系统。')
-      await submitEnrollment(db, token, members, body.name.trim(), body.platform as 'windows'|'macos'|'linux')
+      const body = req.body
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0)
+        throw new Problem(400, '成员申请只接受空 JSON 对象。')
+      await submitEnrollment(db, token, members)
       return { submitted: true }
     })
     area.post(path + '/complete', async (req, reply) => {
@@ -83,9 +86,7 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
       if (!result) throw new Problem(409, '这次申请尚未获批，或登记会话已结束。')
       enrollmentCookie(reply, '', 0)
       boardCookie(reply, result.session, 12 * 3600)
-      const back = boardPath(result.returnTo)
-      return { next: back === finish && result.mcpAttempt ?
-        finish + '?enrollment=' + encodeURIComponent(result.mcpAttempt) : back }
+      return { next: continuation(result.returnTo, result.mcpAttempt) }
     })
   })
 
@@ -94,26 +95,24 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
     async invalidate(req: FastifyRequest, identity?: {uid:string, member:string}) {
       const token = tokenOf(req)
       if (token && token.length <= 100) await db.query(
-        'DELETE FROM project_browser_enrollments WHERE token_hash=$1 AND ($2::text IS NULL OR forge_uid<>$2 OR org_user_id<>$3)',
+        'DELETE FROM project_member_enrollments WHERE token_hash=$1 AND ($2::text IS NULL OR forge_uid<>$2 OR org_user_id<>$3)',
         [sha256(token), identity?.uid ?? null, identity?.member ?? null])
     },
-    async start(req: FastifyRequest, reply: FastifyReply, identity: {uid:string, member:string}, back: string, attempt: string | null, ifApproved: () => Promise<FastifyReply>) {
+    async start(req: FastifyRequest, reply: FastifyReply, identity: {uid:string, member:string}, back: string, attempt: string | null) {
       boardCookie(reply, '', 0)
-      let token
+      let outcome
       try {
-        token = await beginEnrollment(db, identity, back, attempt, tokenOf(req))
+        outcome = await beginEnrollment(db, identity, back, attempt, tokenOf(req))
       } catch (error) {
-        if (error instanceof Problem && error.statusCode === 409 && error.message === 'device_pending_elsewhere') {
-          enrollmentCookie(reply, '', 0)
-          return reply.header('cache-control', 'no-store').type('text/plain; charset=utf-8').code(409)
-            .send('此账号已有一台设备正在等待审批。请返回原申请页面；如果原页面已关闭，请等管理员批准后从原 Agent 重新登录。')
-        }
         if (!(error instanceof Problem) || ![403,410].includes(error.statusCode)) throw error
         enrollmentCookie(reply, '', 0)
         return reply.redirect(browserLoginRefusal(back, attempt), 302)
       }
-      if (!token) return ifApproved()
-      return enrollmentCookie(reply, token, 24 * 3600).redirect(path + '#' + pageId(token), 302)
+      if (outcome.session !== undefined) {
+        enrollmentCookie(reply, '', 0)
+        return boardCookie(reply, outcome.session, 12 * 3600).redirect(continuation(back, attempt), 302)
+      }
+      return enrollmentCookie(reply, outcome.token, 24 * 3600).redirect(path + '#' + pageId(outcome.token), 302)
     }
   }
 }

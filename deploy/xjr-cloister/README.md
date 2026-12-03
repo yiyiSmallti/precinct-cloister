@@ -18,7 +18,7 @@
 Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件。由 OAuth 应用负责人为 UID 1000 设置读 ACL。
 
 - 代码集成使用 `/srv/cloister/forge/client-id` 和 `client-secret`，调用身份是 `cloister-forge`，管理员 ID 是 `rc001`，回调为 `/v1/project/gitea/oauth/callback`。
-- 网页登录使用 `/srv/cloister/forge/web-client-id`、`web-client-secret` 和 `web-members.json`，回调为 `/v1/project/web/gitea/callback`。Access 继续使用官方邀请和设备审批功能，Web 会话要求对应成员有已批准设备。
+- 网页登录使用 `/srv/cloister/forge/web-client-id`、`web-client-secret` 和 `web-members.json`，回调为 `/v1/project/web/gitea/callback`。Gitea 网页和成员 MCP 使用独立的成员审批记录。原生客户端的设备登记和设备权限仍由 Access 管理。
 
 两个 OAuth 应用都使用 `https://xjrckj.com:18081/gitea`。从 Project 容器实测验证 TLS，Gitea 未认证 API 返回预期的 `403`。Project 和 Access 的登录路径停用 Nginx access log。
 

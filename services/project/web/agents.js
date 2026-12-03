@@ -145,7 +145,7 @@ export async function showAgents(main, { h, api, icon, me, toast, unauthorized }
               h('dl', { class: 'facts' },
                 h('dt', { text: 'MCP 地址' }), h('dd', {}, h('code', { text: url })),
                 h('dt', { text: '传输' }), h('dd', { text: 'Streamable HTTP，OAuth 登录（与看板同一套登录）' }),
-                h('dt', { text: '权限' }), h('dd', { text: '和你在看板上的权限一致。退出看板、离开组织或设备审批失效后，Agent 的授权会同时失效。' }))]
+                h('dt', { text: '权限' }), h('dd', { text: '和你在看板上的权限一致。退出对应看板会话、离开组织或成员访问被撤销后，Agent 的授权会同时失效。' }))]
           : h('div', { class: 'alert', text: '这个连廊实例还没有提供远程 MCP 地址，请联系管理员配置 CLOISTER_MCP_PUBLIC_URL。' })),
       h('section', { class: 'panel' },
         h('div', { class: 'panel-head' }, h('h2', { text: '接上以后能做什么' })),

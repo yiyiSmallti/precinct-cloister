@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from source import ReleaseSource
 from receiver_feed import publish
+import _runtime as rt
 
 STATE = Path("/srv/cloister/update/state")
 CONFIG = Path("/srv/cloister/update/config.json")
@@ -148,6 +149,37 @@ def deploy(tree, release):
                     "--tag-object", release.tag_object], check=True)
 
 
+def activate_member_admission(current, root):
+    """Cut over only after the first member-aware image is itself the durable rollback target."""
+    if not current or current.get("phase") != "healthy":
+        return
+    with (root / "release.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        journal = load(root / "update/activation.json") or {}
+        active = journal.get("current", {})
+        if ("pending" in journal or active.get("commit") != current["commit"]
+                or active.get("tag") != current["tag"]
+                or "access/010_member_admission.sql" not in active.get("migrations", {})):
+            return
+        # A failed candidate may have applied its additive schema before recovery.
+        # The running image must actually implement member admission.
+        project = "xjr-cloister-project-1"
+        fields = ('{{.Image}}|{{index .Config.Labels "io.precinct.cloister.member-admission"}}|'
+                  '{{range .Config.Env}}{{if eq . "CLOISTER_WEB_LOGIN_PROVIDER=gitea"}}gitea{{end}}{{end}}')
+        image, feature, provider = rt.run("docker", "inspect", "-f", fields, project).split("|")
+        if image != active["images"]["project"]["id"] or feature != "1" or provider != "gitea":
+            return
+        baseline = rt.run("docker", "exec", "--user", "postgres", "xjr-cloister-postgres-1",
+                          "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "cloister_bootstrap",
+                          "-d", "cloister", "-c", "SELECT count(*) FROM member_admission_baseline")
+        if baseline == "0":
+            rt.run("docker", "exec", "--user", "1000", project, "node",
+                   "services/project/src/activate-member-admission.ts")
+            logging.info("Activated organization member admission")
+        elif baseline != "1":
+            raise ValueError("unexpected member admission baseline")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
@@ -178,6 +210,7 @@ def main():
         # Only sign the release that passed source reconciliation and activation.
         # A signing failure is retried on the next tick without restarting the apps.
         if not args.check and (result == "up-to-date" or result.startswith("deployed ")):
+            activate_member_admission(load(STATE / "current.json"), STATE.parent.parent)
             if publish(STATE / "current.json"):
                 logging.info("Published signed receiver release")
         print(result)

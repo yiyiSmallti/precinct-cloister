@@ -4,6 +4,7 @@ import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { sha256 } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
+import { authorizedWebSession, decideMemberRequest, listMemberRequests } from './member-admission.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, inviteView, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 
@@ -52,21 +53,21 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
   const reserved = new Set([...admins].map(id => id.toLowerCase()))
   const csrfKey = createHmac('sha256', cfg.kek).update('cloister:directory-pickup:csrf:v1').digest()
 
-  async function directoryActor(token: string | undefined) {
+  async function directoryActor(token: string | undefined, q: Queryable = db, lock = false) {
     if (!token || !SESSION.test(token)) throw new HttpError(401, 'unauthorized', 'a live board session is required')
-    // Mirrors Project's webMember predicate. Project owns the session and its revocation.
-    const member = (await db.query(`SELECT s.org_user_id FROM web_sessions s JOIN users u USING(org_user_id)
+    // Project and Access use the same session binding and generation checks.
+    const member = (await q.query(`SELECT s.org_user_id FROM web_sessions s JOIN users u USING(org_user_id)
       WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
-        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved'
-          AND (s.enrollment_device_id IS NULL OR s.enrollment_device_id=d.device_id))`, [sha256(token)])).rows[0]
+        AND ${authorizedWebSession}
+        ${lock ? 'FOR SHARE OF s' : ''}`, [sha256(token)])).rows[0]
     if (!member) throw new HttpError(401, 'unauthorized', 'board session expired or revoked')
     if (!admins.has(member.org_user_id)) throw new HttpError(403, 'forbidden', 'directory administrator required')
     return member.org_user_id as string
   }
 
-  async function internalActor(req: FastifyRequest) {
+  async function internalActor(req: FastifyRequest, q: Queryable = db, lock = false) {
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]
-    const actor = await directoryActor(token)
+    const actor = await directoryActor(token, q, lock)
     if (req.headers['x-cloister-member'] !== encodeURIComponent(actor))
       throw new HttpError(403, 'forbidden', 'session and directory actor do not match')
     return actor
@@ -139,6 +140,18 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
     })
   })
 
+  app.get(INTERNAL + '/member-requests', async req => {
+    const actor = await internalActor(req)
+    const requests = await listMemberRequests(db, req.query as Record<string, string>, { actor, reserved: [...reserved] })
+    return { requests }
+  })
+
+  app.post(INTERNAL + '/member-requests/:id/:action', async req => tx(db, async c => {
+    const actor = await internalActor(req, c, true)
+    const { id, action } = req.params as { id: string; action: string }
+    return decideMemberRequest(c, id, action, actor, { actor, reserved: [...reserved] })
+  }))
+
   app.get(INTERNAL + '/members', async req => {
     await internalActor(req)
     const query = req.query as { limit?: unknown; after?: unknown }
@@ -148,7 +161,10 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
       throw new HttpError(400, 'invalid_request', 'invalid member cursor')
     const rows = (await db.query(`SELECT u.org_user_id, u.display_name FROM users u
       WHERE u.left_at IS NULL AND ($1::text IS NULL OR u.org_user_id > $1)
-        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')
+        AND (EXISTS (SELECT FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')
+          OR EXISTS (SELECT FROM member_admissions a WHERE a.org_user_id=u.org_user_id AND a.state='approved'
+            AND a.departure_count=(SELECT count(*) FROM leave_jobs j WHERE j.org_user_id=u.org_user_id)
+            AND NOT EXISTS (SELECT FROM leave_jobs j WHERE j.org_user_id=u.org_user_id AND j.state='pending')))
       ORDER BY u.org_user_id LIMIT $2`, [after, count + 1])).rows
     return { members: rows.slice(0, count), ...(rows.length > count ? { next_after: rows[count - 1].org_user_id } : {}) }
   })
