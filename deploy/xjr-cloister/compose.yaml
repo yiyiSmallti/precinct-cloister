@@ -1,0 +1,160 @@
+name: xjr-cloister
+
+x-app: &app
+  restart: unless-stopped
+  init: true
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  depends_on:
+    postgres: {condition: service_healthy}
+  networks: [backend, frontend]
+  environment: &app-environment
+    CLOISTER_ORG_ID: org_default
+  healthcheck: &app-healthcheck
+    test: [CMD, node, -e, "fetch('http://127.0.0.1:'+process.env.PORT+'/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 4s
+    retries: 18
+    start_period: 10s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cloister_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_DB: cloister
+    volumes:
+      - /srv/cloister/data/postgres:/var/lib/postgresql/data
+      - /srv/cloister/secrets/postgres-password:/run/secrets/postgres-password:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, cloister_bootstrap, -d, cloister]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [backend]
+
+  access:
+    <<: *app
+    image: xjr-cloister/access:${CLOISTER_ACCESS_IMAGE:-current}
+    command: [/bin/sh, /run/cloister/launch, access]
+    environment:
+      <<: *app-environment
+      PORT: "8080"
+      CLOISTER_PUBLIC_URL: https://xjrckj.com:18081
+      CLOISTER_MCP_DIRECTORY_ADMINS: rc001
+      CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
+      CLOISTER_SIGNING_KEY_FILE: /run/cloister/org-private.pem
+    ports: ["127.0.0.1:18086:8080"]
+    volumes:
+      - /srv/cloister/launch.sh:/run/cloister/launch:ro
+      - /srv/cloister/secrets/db-access-password:/run/cloister/db-password:ro
+      - /srv/cloister/secrets/org-private.pem:/run/cloister/org-private.pem:ro
+      - /srv/cloister/secrets/access-kek:/run/cloister/access-kek:ro
+      - /srv/cloister/secrets/access-admin-token:/run/cloister/access-admin-token:ro
+
+  project:
+    <<: *app
+    image: xjr-cloister/project:${CLOISTER_PROJECT_IMAGE:-current}
+    command: [/bin/sh, /run/cloister/launch, project]
+    environment:
+      <<: *app-environment
+      PORT: "8085"
+      CLOISTER_DISPATCH_CLOUD_ENABLED: "false"
+      CLOISTER_RECEIVER_ARCHIVE: /run/cloister/receivers/cloister-agent-clients.tar.gz
+      CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
+      CLOISTER_ACCESS_PUBLIC_URL: https://xjrckj.com:18081
+      CLOISTER_PROJECT_PUBLIC_URL: https://xjrckj.com:18081
+      CLOISTER_BOTHOST_URL: http://bothost:8083
+      CLOISTER_SYNC_URL: http://sync:8081
+      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/cloister/org-public.pem
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
+      GITEA_URL: https://xjrckj.com:18081/gitea
+      GITEA_PUBLIC_URL: https://xjrckj.com:18081/gitea
+      GITEA_BOT: cloister-forge
+      GITEA_READONLY_PAT_FILE: /run/cloister/forge/readonly-pat
+      GITEA_TOKEN_KEY_FILE: /run/cloister/gitea-token-key
+      CLOISTER_WEB_LOGIN_PROVIDER: gitea
+      CLOISTER_WEB_GITEA_URL: https://xjrckj.com:18081/gitea
+      CLOISTER_WEB_GITEA_API_URL: https://xjrckj.com:18081/gitea
+      CLOISTER_WEB_GITEA_CLIENT_ID_FILE: /run/cloister/forge/web-client-id
+      CLOISTER_WEB_GITEA_CLIENT_SECRET_FILE: /run/cloister/forge/web-client-secret
+      CLOISTER_WEB_GITEA_MEMBERS_FILE: /run/cloister/forge/web-members.json
+    ports: ["127.0.0.1:18085:8085"]
+    volumes:
+      - /srv/cloister/receivers:/run/cloister/receivers:ro
+      - /srv/cloister/launch.sh:/run/cloister/launch:ro
+      - /srv/cloister/secrets/db-project-password:/run/cloister/db-password:ro
+      - /srv/cloister/secrets/org-public.pem:/run/cloister/org-public.pem:ro
+      - /srv/cloister/secrets/service-token:/run/cloister/service-token:ro
+      - /srv/cloister/secrets/business-public.pem:/run/cloister/business-public.pem:ro
+      - /srv/cloister/secrets/gitea-token-key:/run/cloister/gitea-token-key:ro
+      - type: bind
+        source: /srv/cloister/forge/readonly-pat
+        target: /run/cloister/forge/readonly-pat
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/cloister/forge/web-client-id
+        target: /run/cloister/forge/web-client-id
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/cloister/forge/web-client-secret
+        target: /run/cloister/forge/web-client-secret
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /srv/cloister/forge/web-members.json
+        target: /run/cloister/forge/web-members.json
+        read_only: true
+        bind: {create_host_path: false}
+
+  sync:
+    <<: *app
+    image: xjr-cloister/sync:${CLOISTER_SYNC_IMAGE:-current}
+    command: [/bin/sh, /run/cloister/launch, sync]
+    environment:
+      <<: *app-environment
+      PORT: "8081"
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/cloister/org-public.pem
+      CLOISTER_BLOB_DIR: /data/blobs
+    ports: ["127.0.0.1:18087:8081"]
+    volumes:
+      - /srv/cloister/launch.sh:/run/cloister/launch:ro
+      - /srv/cloister/secrets/db-sync-password:/run/cloister/db-password:ro
+      - /srv/cloister/secrets/org-public.pem:/run/cloister/org-public.pem:ro
+      - /srv/cloister/secrets/service-token:/run/cloister/service-token:ro
+      - /srv/cloister/data/blobs:/data/blobs
+
+  bothost:
+    <<: *app
+    image: xjr-cloister/bothost:${CLOISTER_BOTHOST_IMAGE:-current}
+    command: [/bin/sh, /run/cloister/launch, bothost]
+    environment:
+      <<: *app-environment
+      PORT: "8083"
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/cloister/org-public.pem
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
+      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      CLOISTER_SYNC_URL: http://sync:8081
+      CLOISTER_DAILY_HOST_PORT: "8084"
+      CLOISTER_LOCAL_TASKS: "off"
+      DSH_VERSION: 0.2.1-rc.5
+    ports: ["127.0.0.1:18088:8083"]
+    volumes:
+      - /srv/cloister/launch.sh:/run/cloister/launch:ro
+      - /srv/cloister/secrets/db-bothost-password:/run/cloister/db-password:ro
+      - /srv/cloister/secrets/org-public.pem:/run/cloister/org-public.pem:ro
+      - /srv/cloister/secrets/business-public.pem:/run/cloister/business-public.pem:ro
+      - /srv/cloister/secrets/service-token:/run/cloister/service-token:ro
+
+networks:
+  backend:
+    internal: true
+  frontend: {}

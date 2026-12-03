@@ -284,3 +284,41 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
   .peek { top: 0; right: 0; bottom: 0; width: 100vw; border-radius: 0; }
   dialog .two { grid-template-columns: 1fr; }
 }
+
+.page-tabs { display: flex; align-items: center; gap: 3px; white-space: nowrap; }
+.page-tabs a { color: var(--muted); padding: 5px 9px; border-radius: 6px; text-decoration: none; }
+.page-tabs a[aria-current=page] { color: var(--ink); background: var(--well); font-weight: 600; }
+.page-tabs a:hover { background: var(--hover); }
+.release-catalog { max-width: 960px; margin: 0 auto; padding: 24px clamp(14px, 4vw, 32px); }
+.release-heading, .version-list li { display: flex; align-items: baseline; gap: 12px; }
+.release-heading { align-items: center; justify-content: space-between; margin-bottom: 20px; }
+.release-heading h1 { font-size: 22px; }
+.release-project { margin-bottom: 16px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.release-project h2 { font-size: 16px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.release-project h2 a { color: var(--ink); text-decoration: none; }
+.release-project h2 a:hover, .version-list a:hover { text-decoration: underline; }
+.release-repo { padding: 12px 18px; overflow-wrap: anywhere; }
+.release-repo + .release-repo, .version-list li + li { border-top: 1px solid var(--line); }
+.release-repo h3, .release-note, .version-list time { font-size: 12px; color: var(--muted); }
+.release-note { margin: 7px 0; }
+.version-list li { flex-wrap: wrap; padding: 8px 0; }
+.version-list a { font-weight: 600; text-decoration: none; }
+.version-list time { margin-left: auto; }
+@media (max-width: 700px) {
+  .top .bar { gap: 4px; padding-inline: 8px; height: auto; min-height: 48px; flex-wrap: wrap; }
+  .top .logo span { display: none; }
+  .picker select { min-width: 80px; max-width: 150px; }
+}
+
+.dispatch-page { max-width: 580px; margin: 8vh auto; padding: 16px; }
+.dispatch-page article { padding: clamp(18px, 5vw, 32px); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+.dispatch-page h1 { font-size: 22px; }
+.dispatch-page dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; margin: 20px 0; }
+.dispatch-page dt { color: var(--muted); }
+.dispatch-page dd { margin: 0; overflow-wrap: anywhere; }
+.dispatch-page form { display: flex; gap: 10px; margin: 18px 0; }
+.dispatch-page p { margin-top: 12px; }
+.dispatch-page .archive-hash { overflow-wrap: anywhere; }
+.dispatch-page details, .dispatch-page h2 { margin-top: 18px; }
+
+.dispatch-page .dispatch-body { white-space: pre-wrap; }

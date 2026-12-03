@@ -49,6 +49,18 @@ interface Deps {
   validateTask: (spec: unknown) => { ok: boolean; errors: string[] }
 }
 
+// Hold the same Issue row that Project locks for withdrawal/reassignment until the
+// host command/launch commits; a service token and trigger ID alone do not grant consent.
+async function currentCloud(q: Queryable, project: string, issue: string, generation: number, user: string, trigger: string) {
+  return !!(await q.query(`SELECT FROM issues i JOIN project_assignment_offers o ON o.issue_id=i.id
+    AND o.generation=i.generation AND o.assignee=i.assignee
+    JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
+    JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
+    WHERE i.project_id=$1 AND i.id=$2 AND i.generation=$3 AND i.assignee=$4 AND i.trigger_id=$5
+      AND i.state NOT IN ('closed','completed') AND o.mode='cloud' AND o.status IN ('accepted','running')
+    FOR SHARE OF i,m,u`, [project,issue,generation,user,trigger])).rowCount
+}
+
 /** A replicated Ticket must originate in the current dispatch and be subscribed to the issue thread. */
 async function ensureTicket(q: Queryable, dispatch: Dispatch, ticketId: string) {
   if (dispatch.ticket_id === ticketId) return
@@ -96,13 +108,21 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
         ORDER BY generation DESC LIMIT 1`, [b.project_id, b.issue_id])).rows[0] as Dispatch | undefined
 
       if (b.kind === 'issue.notify') {
-        const active = (await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [b.org_user_id])).rowCount
+        const active = (await q.query(`SELECT FROM issues i JOIN project_members m ON m.project_id=i.project_id
+          JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
+          WHERE i.id=$1 AND i.project_id=$2 AND i.generation=$3 AND m.user_id=$4 AND m.user_id IN (i.creator,i.assignee)
+          FOR SHARE OF i,m,u`, [b.issue_id,b.project_id,b.generation,b.org_user_id])).rowCount
         if (active) await bot.fanOut(q, b.org_user_id, [{
           id: 'out_project_' + sha256(b.event_id).slice(0, 32), kind: 'notice', purpose: 'attention', at, text: b.text,
           channel: { source: 'client', thread, address: {} }
         }])
       } else if (b.kind === 'issue.assigned') {
-        if (b.generation !== (current?.generation ?? 0) + 1 || (current && !current.terminal_event_id))
+        if (!(await currentCloud(q,b.project_id,b.issue_id,b.generation,b.org_user_id,projectTriggerId(b.event_id))))
+          return {event_id:b.event_id}
+        const original = await q.query("SELECT FROM project_outbox WHERE issue_id=$1 AND payload=$2::jsonb", [b.issue_id,b])
+        if (!original.rowCount) throw stale('command does not match the confirmed assignment')
+        // Generations spent waiting for a decision or running externally have no cloud dispatch.
+        if (current && (b.generation <= current.generation || !current.terminal_event_id))
           throw stale('previous generation must stop before assigning the next generation')
         if ((b.workspace_id ?? b.project_id) !== b.project_id) throw new HttpError(400, 'invalid_request', 'workspace_id must equal project_id')
         if (!(await q.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NULL', [b.org_user_id])).rowCount)
@@ -114,6 +134,15 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
         await bot.route(q, b.org_user_id, trigger(b, at))
         Object.assign(result, { trigger_id: triggerId, after_seq: after })
       } else {
+        const terminal = b.kind === 'thread.stop' || b.kind === 'thread.closed'
+        if (terminal && (!current || current.generation !== b.generation)) {
+          // A superseded assignment may never have reached Bothost. Its stop must not block the queue.
+          if (!(await q.query(`SELECT FROM issues WHERE id=$1 AND project_id=$2 AND generation=$3
+            AND state NOT IN ('closed','completed') AND trigger_id=$4`,
+            [b.issue_id,b.project_id,b.generation,b.expected_trigger_id ?? null])).rowCount) return result
+        }
+        if (!terminal && !(await currentCloud(q,b.project_id,b.issue_id,b.generation,b.org_user_id,b.expected_trigger_id ?? '')))
+          return result
         if (!current || current.generation !== b.generation || current.org_user_id !== b.org_user_id || current.terminal_event_id ||
           (b.expected_trigger_id && b.expected_trigger_id !== current.trigger_id))
           throw stale('the command does not address the active dispatch')
@@ -158,7 +187,7 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
       await lockIssue(q, known.project_id, known.issue_id)
       const dispatch = (await dispatchByTrigger(q, known.trigger_id))!
       await activeInstance(q, user, device)
-      if (dispatch.terminal_event_id) return
+      if (dispatch.terminal_event_id || !(await currentCloud(q,dispatch.project_id,dispatch.issue_id,dispatch.generation,user,dispatch.trigger_id))) return
       // Launch may beat the engine's replica.push. Retry until the originating Ticket is visible.
       await ensureTicket(q, dispatch, p.ticketId)
       const row = (await q.query('SELECT * FROM bot_project_tasks WHERE org_user_id = $1 AND assignment_id = $2', [user, p.assignmentId])).rows[0] as ProjectTask | undefined
@@ -193,7 +222,7 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
       await lockIssue(q, known.project_id, known.issue_id)
       await activeInstance(q, user, device)
       const task = (await q.query('SELECT * FROM bot_project_tasks WHERE task_id = $1 FOR UPDATE', [prepared])).rows[0] as ProjectTask
-      if (task.cancel_requested) return { accepted: false, reason: 'the project task ended' }
+      if (task.cancel_requested || !(await currentCloud(q,known.project_id,known.issue_id,known.generation,user,known.trigger_id))) return { accepted: false, reason: 'the project task ended' }
       if (task.launched) return { accepted: true }
       const spec = task.spec
       let state
@@ -218,7 +247,7 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
       await lockIssue(q, identity.project_id, identity.issue_id)
       await activeInstance(q, user, device)
       const current = (await q.query('SELECT cancel_requested, launched FROM bot_project_tasks WHERE task_id = $1 FOR UPDATE', [task.task_id])).rows[0]
-      if (!current?.launched || current.cancel_requested) return { delivered: false }
+      if (!current?.launched || current.cancel_requested || !(await currentCloud(q,identity.project_id,identity.issue_id,identity.generation,user,task.trigger_id))) return { delivered: false }
       const path = taskPath(task)
       const message = { type: 'message', input_id: p.inputId, text: p.text }
       try {

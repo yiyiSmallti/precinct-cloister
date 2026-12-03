@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+service=$1
+db_password=$(cat /run/cloister/db-password)
+export DATABASE_URL="postgresql://cloister_${service}:${db_password}@postgres:5432/cloister"
+unset db_password
+
+case "$service" in
+    access)
+        CLOISTER_KEK=$(cat /run/cloister/access-kek)
+        CLOISTER_ADMIN_TOKEN=$(cat /run/cloister/access-admin-token)
+        export CLOISTER_KEK CLOISTER_ADMIN_TOKEN
+        ;;
+    project|sync|bothost)
+        CLOISTER_SERVICE_TOKEN=$(cat /run/cloister/service-token)
+        export CLOISTER_SERVICE_TOKEN
+        ;;
+    *) exit 64 ;;
+esac
+
+if [ "$service" = project ]; then
+    if [ -n "${GITEA_URL:-}" ]; then
+        head -c 1 "$GITEA_READONLY_PAT_FILE" >/dev/null ||
+            { echo 'Gitea readonly PAT is not readable' >&2; exit 78; }
+    fi
+    if [ "${CLOISTER_WEB_LOGIN_PROVIDER:-}" = gitea ]; then
+        for credential in "$CLOISTER_WEB_GITEA_CLIENT_ID_FILE" "$CLOISTER_WEB_GITEA_CLIENT_SECRET_FILE" "$CLOISTER_WEB_GITEA_MEMBERS_FILE"; do
+            head -c 1 "$credential" >/dev/null || { echo 'Gitea Web OAuth configuration is not readable' >&2; exit 78; }
+        done
+    fi
+fi
+exec node "services/$service/src/main.ts"

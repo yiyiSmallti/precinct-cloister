@@ -83,7 +83,14 @@ export class Flow {
     await c.query('INSERT INTO project_outbox(issue_id,payload) VALUES ($1,$2)', [i.id, payload])
     return event_id
   }
-  async dispatch(c: Client, i: Issue, actor: string) {
+  async offer(c: Client, i: Issue) {
+    await c.query('INSERT INTO project_assignment_offers(issue_id,generation,assignee) VALUES ($1,$2,$3)',
+      [i.id, i.generation, i.assignee])
+  }
+  async dispatchCloud(c: Client, i: Issue, actor: string) {
+    const consent = await c.query(`SELECT 1 FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2
+      AND assignee=$3 AND mode='cloud' AND status='accepted' FOR UPDATE`, [i.id, i.generation, i.assignee])
+    if (!consent.rowCount || i.trigger_id || i.state !== 'pending') throw new Problem(409, 'cloud dispatch not confirmed')
     // A member's first project can start years into their bot history. No earlier
     // change could contain a subscription to the Trigger we're about to create.
     await c.query(
@@ -107,6 +114,8 @@ export class Flow {
     ])
   }
   async stop(c: Client, i: Issue, actor: string, reason: string) {
+    await c.query(`UPDATE project_assignment_offers SET status='cancelled' WHERE issue_id=$1 AND generation=$2
+      AND status NOT IN ('completed','failed','cancelled')`, [i.id, i.generation])
     if (i.trigger_id) await this.command(c, i, 'thread.stop', actor, { reason })
   }
   async unassign(c: Client, i: Issue, actor: string, reason: string) {
@@ -130,6 +139,8 @@ export class Flow {
     actor: string,
     detail: Record<string, unknown>
   ) {
+    await c.query(`UPDATE project_assignment_offers SET status=$3 WHERE issue_id=$1 AND generation=$2
+      AND status NOT IN ('completed','failed','cancelled')`, [i.id,i.generation,outcome==='merged'?'completed':'cancelled'])
     if (i.trigger_id) {
       await this.command(c, i, 'thread.closed', actor, { outcome })
     }
@@ -153,6 +164,11 @@ export class Flow {
     event = 'changes_requested'
   ) {
     await this.record(c, i, 'running', event, actor, { text })
+    if (!i.trigger_id) {
+      await this.unassign(c, i, actor, 'new review round')
+      await this.offer(c, i)
+      return
+    }
     await this.command(c, i, 'issue.review', actor, { text, human })
     await this.notice(c, i, i.assignee, '需要修改')
   }

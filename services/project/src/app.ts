@@ -5,6 +5,7 @@ import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import { device, field, member, obj, Problem } from './access.ts'
+import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
 import { registerWeb } from './web.ts'
@@ -46,6 +47,17 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       ).rows
     }
   })
+  app.get('/v1/project/release-sources', async (req, reply) => {
+    const actor = await user(req)
+    const sources = await db.query(
+      `SELECT p.id AS project_id, p.name AS project_name, r.repo, r.upstream_id
+       FROM project_members m JOIN projects p ON p.id=m.project_id
+       JOIN project_repos r ON r.project_id=p.id WHERE m.user_id=$1
+       ORDER BY p.name, p.id, r.repo`, [actor]
+    )
+    return reply.header('cache-control', 'private, no-store').send({ sources: sources.rows })
+  })
+
   app.post('/v1/projects', async (req, reply) => {
     const actor = await user(req),
       name = field(obj(req.body).name, 'name', 200),
@@ -155,7 +167,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
       await member(c, project, actor)
       const rows = async (sql: string) => (await c.query(sql, [project])).rows
-      const issues = await rows('SELECT * FROM issues WHERE project_id=$1 ORDER BY created_at,id')
+      const issues = await rows(boardIssues)
       const members =
         await rows(`SELECT m.user_id,m.role,u.display_name FROM project_members m JOIN users u ON u.org_user_id=m.user_id
         WHERE project_id=$1 AND u.left_at IS NULL ORDER BY m.user_id`)
@@ -244,7 +256,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       if (!ins.rowCount) throw new Problem(409, 'decision already proposed')
       const issue = ins.rows[0]
       await flow.record(c, issue, issue.state, decision ? 'proposed' : 'created', actor)
-      if (!decision) await flow.dispatch(c, issue, actor)
+      if (!decision) await flow.offer(c, issue)
       return issue
     })
     return reply.code(201).send(result)
@@ -262,7 +274,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         case 'confirm':
           if (i.state !== 'proposed') throw new Problem(409, 'issue is not a proposal')
           await flow.record(c, i, 'pending', 'confirmed', actor)
-          await flow.dispatch(c, i, actor)
+          await flow.offer(c, i)
           break
         case 'comments': {
           const text = field(b.text, 'text')
@@ -274,11 +286,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           if (i.state === 'proposed') throw new Problem(409, 'confirm the proposal first')
           const assignee = field(b.assignee, 'assignee', 128)
           await member(c, project, assignee)
-          if (i.trigger_id) await flow.unassign(c, i, actor, 'reassigned')
+          if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount)
+            await flow.unassign(c, i, actor, 'reassigned')
           await c.query('UPDATE issues SET assignee=$2 WHERE id=$1', [i.id, assignee])
           i.assignee = assignee
           await flow.record(c, i, 'pending', 'reassigned', actor, { assignee })
-          await flow.dispatch(c, i, actor)
+          await flow.offer(c, i)
           break
         }
         case 'close': {
@@ -323,7 +336,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(closed.anomaly === 'gitea_retirement_pending' ? 202 : 200).send(closed)
   })
   registerFileReads(app, db, cfg, user)
-  registerWeb(app, db, cfg)
+  registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
+  registerWeb(app, db, cfg, flow)
   return app
 }
 

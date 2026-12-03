@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { chooseCloud } from './project-cloud-consent.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -146,6 +147,7 @@ export async function runProjectEngine(startEngine: StartEngine) {
     }), 201, '创建 answer Issue')
     assert.equal(issue.creator, creator)
     assert.equal(issue.state, 'pending')
+    await chooseCloud(env.databaseUrl,issue.id,assignee)
     evidence.issue = issue
     await required('Bothost 请求 daily runner', () => orch.dailyAsked.includes(assignee))
     pass()
@@ -158,7 +160,7 @@ export async function runProjectEngine(startEngine: StartEngine) {
     const source = await required('Dovetail 接收 Issue 的 source.deliver', () => wire.find(event =>
       event.method === 'source.deliver' && event.params.trigger?.meta?.issue_id === issue.id && event.response?.result))
     const trigger = source.params.trigger
-    assert.equal(trigger.actor.id, creator)
+    assert.equal(trigger.actor.id, assignee)
     assert.equal(trigger.human, true)
     assert.equal(trigger.deliverable, 'answer')
     assert.equal(trigger.review, true)
@@ -229,6 +231,7 @@ export async function runProjectEngine(startEngine: StartEngine) {
     const file = http(await api('POST', projectPath + '/issues', owner.token, {
       title: fileTitle, body: '把测试文本写入项目文件。', assignee, kind: 'file', review: true
     }), 201, '创建 file Issue')
+    await chooseCloud(env.databaseUrl,file.id,assignee)
     evidence.fileIssue = file
     const fileSource = await required('引擎接受 file Issue 的 source.deliver', () => wire.find(event =>
       event.method === 'source.deliver' && event.params.trigger?.meta?.issue_id === file.id && event.response))

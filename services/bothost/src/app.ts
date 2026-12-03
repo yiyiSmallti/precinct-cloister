@@ -214,6 +214,8 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       return tx(db, async q => {
         // Keep the dispatch and membership valid while Go resumes the recorded run.
         const current = (await q.query(`SELECT i.trigger_id FROM issues i
+          JOIN project_assignment_offers offer ON offer.issue_id=i.id AND offer.generation=i.generation
+            AND offer.assignee=i.assignee AND offer.mode='cloud' AND offer.status IN ('accepted','running')
           JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
           JOIN users u ON u.org_user_id=m.user_id
           JOIN bot_change_heads h ON h.org_user_id=i.assignee

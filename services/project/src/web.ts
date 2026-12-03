@@ -1,29 +1,36 @@
+import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-return'
 // The web board: the page at /board (web/) and its sign-in session. Access signs the member in with WeCom and sends
 // the browser to /v1/project/web/session with a single-use ticket; this origin trades it for an HttpOnly session
 // cookie, which access.ts/device() accepts wherever an org_token is. Sessions die at expiry, on sign-out, when the
 // member leaves (access revokes them) or loses their last approved device (checked on every request).
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
 import type { Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
+import type { Flow } from './flow.ts'
+import { registerDispatchPage } from './dispatch-web.ts'
+import { registerReceiverDownload } from './receiver-download.ts'
+import { startForgeLogin, finishForgeLogin, forgeCallback } from './web-gitea.ts'
 import { readCookie, SESSION_COOKIE, sessionToken, webMember } from './access.ts'
 
 const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
 const LOGIN_COOKIE = 'cloister_login'
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
+const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
-const boardPath = (r: unknown) => (typeof r === 'string' && /^\/board(\/[\w-]+)*\/?(#[\w\-/]*)?$/.test(r) ? r : '/board/')
 
-export function registerWeb(app: FastifyInstance, db: Db, cfg: Config) {
+
+export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow) {
   const board = cfg.webBoardUrl
   if (!board) return
+  registerDispatchPage(app, db, cfg, flow)
+  if (cfg.receiverArchive) registerReceiverDownload(app, db, cfg.receiverArchive)
   const files = Object.fromEntries(Object.keys(assets).map((name) => [name, readFileSync(join(pageDir, name))]))
   const secure = board.startsWith('https:') ? '; Secure' : ''
   // Each call adds a Set-Cookie: the session response also clears the sign-in nonce.
@@ -55,13 +62,17 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config) {
 
   app.get('/v1/project/web/login', async (req, reply) => {
     const nonce = secret('wbn')
+    if (cfg.forgeLogin) {
+      const to = await startForgeLogin(db, cfg.forgeLogin, board, nonce, boardPath((req.query as Record<string, string>).return))
+      return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.href, 302)
+    }
     const to = new URL(cfg.accessPublicUrl + '/v1/access/web/login')
     to.searchParams.set('return', boardPath((req.query as Record<string, string>).return))
     to.searchParams.set('nonce', sha256(nonce))
     return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.toString(), 302)
   })
 
-  app.get('/v1/project/web/session', async (req, reply) => {
+  if (!cfg.forgeLogin) app.get('/v1/project/web/session', async (req, reply) => {
     const ticket = (req.query as Record<string, string>).ticket ?? ''
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     // The ticket counts only in the browser that started this sign-in: it holds the nonce whose hash access kept.
@@ -74,20 +85,42 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config) {
     ).rows[0]
     nonceCookie(reply, '', 0)
     if (!row) return reply.redirect('/board/?login_error=expired', 302)
+    return startSession(reply, row.org_user_id, row.return_to)
+  })
+
+  async function startSession(reply: FastifyReply, member: string, back: string) {
     const token = secret('wbs')
-    await db.query(
-      'INSERT INTO web_sessions(session_hash, org_user_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))',
-      [sha256(token), row.org_user_id, SESSION_TTL_S]
+    const inserted = await db.query(
+      `INSERT INTO web_sessions(session_hash, org_user_id, expires_at)
+       SELECT $1, u.org_user_id, now() + make_interval(secs => $3)
+       FROM users u WHERE u.org_user_id=$2 AND u.left_at IS NULL
+       AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')`,
+      [sha256(token), member, SESSION_TTL_S]
     )
-    await audit(db, { origin: 'project', actor: row.org_user_id, action: 'web.session_start', resource: 'user:' + row.org_user_id })
-    return cookie(reply, token, SESSION_TTL_S).redirect(boardPath(row.return_to), 302)
+    if (!inserted.rowCount) return reply.redirect(loginRefusalPath(back, 'not_member'), 302)
+    await audit(db, { origin: 'project', actor: member, action: 'web.session_start', resource: 'user:' + member })
+    return cookie(reply, token, SESSION_TTL_S).redirect(boardPath(back), 302)
+  }
+
+  if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
+    reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+    const {state, code, error} = req.query as Record<string, string>
+    const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
+    nonceCookie(reply, '', 0)
+    const result = await finishForgeLogin(db, cfg.forgeLogin!, board, nonce, state, code, error === 'access_denied')
+    if (!result) return reply.redirect('/board/?login_error=expired', 302)
+    if (!result.member) return reply.redirect(loginRefusalPath(result.returnTo, 'not_member'), 302)
+    return startSession(reply, result.member, result.returnTo)
   })
 
   app.get('/v1/project/web/me', async (req, reply) => {
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
-    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login })
-    return { user_id: who.org_user_id, display_name: who.display_name, login }
+    const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider })
+    return reply.header('cache-control', 'private, no-store').send({
+      user_id: who.org_user_id, display_name: who.display_name, session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), login, provider
+    })
   })
 
   app.post('/v1/project/web/logout', async (req, reply) => {

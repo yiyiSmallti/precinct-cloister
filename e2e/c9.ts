@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { chooseCloud } from './project-cloud-consent.ts'
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -99,9 +100,10 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
   }
 
   async function worker(project: TestProject, id: string, title: string, after = 0) {
+    await chooseCloud(cloud.databaseUrl,id,workerId)
     const trigger = await projectTrigger(assignee, id, 'issue.assigned', after)
     assertIssueThread(trigger, id)
-    assert.equal(trigger.actor.id, ownerId)
+    assert.equal(trigger.actor.id, workerId)
     assert.equal(trigger.human, true)
     assert.equal(trigger.addressed, 'direct')
     assert.equal(trigger.deliverable, 'file')
@@ -347,7 +349,7 @@ function suite(cloud: CloudEnv, database: pg.Client, auth: Credentials, assignee
       assert([403, 404].includes(denied.status))
       ok(await action(project, draft, 'confirm', {}), '成员确认提议')
       const w = await worker(project, draft, title)
-      assert.equal(w.trigger.actor.id, ownerId)
+      assert.equal(w.trigger.actor.id, workerId)
       const duplicate = await action(project, draft, 'confirm', {})
       assert([200, 204, 409].includes(duplicate.status))
       evidence.boards.confirmedProposal = await state(project, draft, 'pending')
