@@ -3,7 +3,7 @@
 连廊成员使用的 MCP 入口为 `https://xjrckj.com:18081/cloister-mcp`，使用看板登录、独立授权服务和成员级权限。运行目录是 `/srv/cloister/mcp`，内部端口为 `127.0.0.1:13742`。参见 [Agent 接入与部署](../../services/cloister-mcp/README.md)。
 
 
-公网入口是 `https://xjrckj.com:18081/board/`。Nginx 把 `/board/`、`/v1/project/` 和 `/v1/projects/` 交给 Project，把 `/v1/access/` 交给 Access，Sync 和 Bothost 使用各自的 API 前缀。管理、网关策略、沙盒 Git 和 worker 专用接口仅用于内部访问。Cloister 的位置定义在独立的 `/etc/nginx/snippets/xjr-cloister.conf`，公网 TLS 虚拟主机只增加这一条 include。
+公网入口是 `https://xjrckj.com:18081/board/`。Nginx 把 `/board/`、`/v1/project/` 和 `/v1/projects/` 交给 Project，把 `/v1/access/` 交给 Access，Sync 和 Bothost 使用各自的 API 前缀。管理、网关策略、沙盒 Git 和 worker 专用接口仅用于内部访问。Cloister 的位置定义在独立的 `/etc/nginx/snippets/xjr-cloister.conf`，发布回调由独立的站点片段提供。
 
 | 服务 | 宿主访问 |
 | --- | --- |
@@ -23,6 +23,8 @@ Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件�
 两个 OAuth 应用都使用 `https://xjrckj.com:18081/gitea`。从 Project 容器实测验证 TLS，Gitea 未认证 API 返回预期的 `403`。Project 和 Access 的登录路径停用 Nginx access log。
 
 ## 发布和回退
+
+日常更新通过 PR 合入 GitHub 的 `main` 后发布正式 Release。服务器自动构建、备份、升级并验证五个应用服务及收件端下载包。发布条件和部署记录见[自动更新说明](update/README.md)。以下为首次安装及手动运维命令。
 
 宿主在 `/srv/cloister` 保存 Compose、发布脚本、源码包和回退。PostgreSQL 数据与 Sync blobs 位于 `/srv/cloister/data` 的独立目录。首次将 `compose.yaml` 放到 `/srv/cloister/compose.yaml`，由 root 运行 `prepare.sh`，即可启动 PostgreSQL 并初始化服务登录和凭据。后续发布沿用既有凭据。
 

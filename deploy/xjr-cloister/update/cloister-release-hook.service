@@ -1,0 +1,28 @@
+[Unit]
+Description=Receive signed GitHub events for Cloister updates
+After=network.target
+ConditionPathExists=/srv/cloister/update/config.json
+
+[Service]
+Type=simple
+User=cloister-release-hook
+Group=cloister-release-hook
+ExecStart=/usr/bin/python3 -IB /srv/cloister/update/github_hook.py --config /srv/cloister/update/config.json
+LoadCredential=github-webhook-key:/srv/cloister/update/secret/github-webhook-key
+LoadCredential=github-reconcile-key:/srv/cloister/update/secret/github-reconcile-key
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/cloister/update/feed
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

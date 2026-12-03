@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a new stable Cloister release
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=60s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

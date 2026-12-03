@@ -8,6 +8,15 @@ anchor='    include /etc/nginx/snippets/xjr-gitea.conf;'
 include='    include /etc/nginx/snippets/xjr-cloister.conf;'
 root=/srv/cloister
 mode=${1:-install}
+case "${2:-application}" in
+    application) ;;
+    release-hook)
+        anchor="$include"
+        fragment=/etc/nginx/snippets/xjr-cloister-update.conf
+        include='    include /etc/nginx/snippets/xjr-cloister-update.conf;'
+        ;;
+    *) exit 64 ;;
+esac
 case "$mode" in install|remove) ;; *) exit 64 ;; esac
 exec 9>"$root/nginx.lock"
 flock 9
