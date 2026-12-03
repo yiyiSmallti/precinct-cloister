@@ -1,4 +1,5 @@
 import { showReleases } from './releases.js'
+import { showAgents } from './agents.js'
 
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
 // (src/web.ts). Every change sends X-Cloister-Web; text from the server only ever goes in as text.
@@ -82,13 +83,15 @@ const latestRound = (issue) => S.board.deliveries.filter((d) => d.issue_id === i
 const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: {}, lanes: {}, open: {} })
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
+// Pages beside the board, by their hash.
+const PAGES = { '#/releases': 'releases', '#/agents': 'agents' }
 const route = () => {
   const m = /^#\/p\/([^/]+)(?:\/i\/([^/]+))?/.exec(location.hash)
   return { project: m && decodeURIComponent(m[1]), issue: m && m[2] && decodeURIComponent(m[2]) }
 }
 const href = (project, issue) => (project ? '#/p/' + encodeURIComponent(project) + (issue ? '/i/' + encodeURIComponent(issue) : '') : '#')
 const go = (project, issue) => (location.hash = href(project, issue))
-const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_name || id || ''
+const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_name || (id === S.me?.user_id && S.me.display_name) || id || ''
 const base = () => '/v1/projects/' + encodeURIComponent(S.project.id)
 
 class Unauthorized extends Error {
@@ -143,21 +146,22 @@ const value = (form, key) => (form.elements[key]?.value ?? '').trim()
 let loads = 0
 async function load() {
   const mine = ++loads
-  if (location.hash === '#/releases') {
-    if (S.loaded === 'releases') return
-    S.loaded = 'releases'
+  const aside = PAGES[location.hash]
+  if (aside) {
+    if (S.loaded === location.hash) return
+    S.loaded = location.hash
     closePeek()
-    renderTop({}, true)
-    await showReleases($('main'), {
-      h, api, boardLink: href,
-      refresh: () => { S.loaded = ''; load().catch(fail) },
-      unauthorized: (e) => {
-        if (!(e instanceof Unauthorized)) return false
-        signIn(e.message)
-        return true
-      }
-    })
-    return
+    $('top').hidden = true
+    S.projects = (await api('GET', '/v1/projects')).projects
+    if (mine !== loads) return
+    renderSide(aside)
+    const unauthorized = (e) => {
+      if (!(e instanceof Unauthorized)) return false
+      signIn(e.message)
+      return true
+    }
+    if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
+    return showReleases($('main'), { h, api, boardLink: href, unauthorized, refresh: () => { S.loaded = ''; load().catch(fail) } })
   }
   const wanted = route()
   const projects = (await api('GET', '/v1/projects')).projects
@@ -204,11 +208,11 @@ function fail(e) {
 // ---------- sign-in ----------
 function signIn(login, error, provider = S.me?.provider) {
   const identity = provider === 'gitea' ? 'Gitea' : '企业微信'
-  $('top').hidden = true
+  $('top').hidden = $('side').hidden = true
   closePeek()
   const back = '/board/' + location.hash
   const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
-  $('main').replaceChildren(empty('登录项目看板', '用' + identity + '登录，查看你参与的项目。组织成员需要有已获批的设备。',
+  $('main').replaceChildren(empty('登录连廊', '用' + identity + '登录，查看你参与的项目。组织成员需要有已获批的设备。',
     [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
       h('a', { class: 'btn primary', href: to, text: '用' + identity + '登录' })]))
 }
@@ -225,7 +229,9 @@ const ICONS = {
   list: 'M4 6h16M4 12h16M4 18h16', flag: 'M5 21V4m0 0h11l-2 4 2 4H5', reply: 'M9 14 4 9l5-5M4 9h9a7 7 0 0 1 7 7v3',
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', spark: 'M12 3v4m0 10v4M3 12h4m10 0h4',
   x: 'M6 6l12 12M18 6 6 18', file: 'M7 3h7l5 5v13H7zM14 3v5h5', code: 'M9 8l-4 4 4 4M15 8l4 4-4 4', chat: 'M5 5h14v10H9l-4 4z',
-  chev: 'M6 9l6 6 6-6', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 12h2m12 0h2M12 4v2m0 12v2'
+  chev: 'M6 9l6 6 6-6', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 12h2m12 0h2M12 4v2m0 12v2',
+  plug: 'M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4', tag: 'M3 12V4h8l10 10-8 8zM7.5 7.5h.01',
+  out: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10'
 }
 function icon(name) {
   const ns = 'http://www.w3.org/2000/svg'
@@ -321,30 +327,55 @@ function flag(issue) {
   return says && h('div', { class: 'flag', tone: TONE[issue.state] }, icon(says[0]), h('span', {}, h('b', { text: says[1] + '：' }), says[2]))
 }
 
-// ---------- the top: project, filters, views ----------
+// ---------- the frame: the sidebar for where you are, the header for the project you are in ----------
+const hueOf = (id) => [...String(id)].reduce((hue, c) => (hue * 31 + c.charCodeAt(0)) % 360, 0)
+async function logout() {
+  await api('POST', '/v1/project/web/logout').catch(() => {})
+  location.replace('/board/')
+}
+function renderSide(page) {
+  const side = $('side')
+  const link = (to, label, mark, current, title) => h('a', { class: 'nav', href: to, title, 'aria-current': current ? 'page' : null }, mark, h('span', { class: 'label', text: label }))
+  const pmark = (p) => h('span', { class: 'pmark', style: { '--hue': String(hueOf(p.id)) }, 'aria-hidden': 'true', text: [...p.name][0] ?? '·' })
+  side.replaceChildren(
+    h('a', { class: 'brand', href: href(S.project?.id ?? S.projects[0]?.id) }, h('b', { 'aria-hidden': 'true' }), h('span', {}, h('strong', { text: '连廊' }), h('small', { text: '人和 Agent 一起做项目' }))),
+    h('nav', { class: 'nav-group', 'aria-label': '页面' },
+      link(href(S.project?.id ?? S.projects[0]?.id), '看板', icon('board'), page === 'board'),
+      link('#/releases', '发布版本', icon('tag'), page === 'releases'),
+      link('#/agents', '接入 Agent', icon('plug'), page === 'agents')),
+    h('div', { class: 'nav-title' }, h('span', { text: '项目' }),
+      h('button', { class: 'btn quiet icon', title: '新建项目', 'aria-label': '新建项目', onclick: newProject }, icon('plus'))),
+    h('nav', { class: 'nav-group projects', 'aria-label': '项目' }, S.projects.length
+      ? S.projects.map((p) => link(href(p.id), p.name, pmark(p), page === 'board' && p.id === S.project?.id, p.name))
+      : h('p', { class: 'help', text: '还没有项目' })),
+    h('div', { class: 'grow' }),
+    h('div', { class: 'me' }, face(S.me.user_id),
+      h('div', { class: 'who' }, h('b', { text: S.me.display_name || S.me.user_id }), h('small', { text: S.me.user_id })),
+      h('button', { class: 'btn quiet icon', title: '退出登录', 'aria-label': '退出登录', onclick: logout }, icon('out'))))
+  side.hidden = false
+}
+
 const VIEW = { board: '看板', list: '列表' }
-function renderTop(counts, releases = false) {
+function renderTop(counts) {
   const top = $('top')
+  renderSide('board')
+  if (!S.project) return (top.hidden = true)
   const members = S.board?.members ?? []
   const pressed = (on) => (on ? 'true' : 'false')
   const reset = () => (S.shown = {})
+  const owner = S.project.role === 'owner'
   top.replaceChildren(
     h('div', { class: 'bar' },
-      h('div', { class: 'logo' }, h('b', { 'aria-hidden': 'true' }), h('span', { text: '项目看板' })),
-      h('nav', { class: 'page-tabs', 'aria-label': '项目导航' },
-        h('a', { href: href(S.project?.id), 'aria-current': !releases && 'page', text: '看板' }),
-        h('a', { href: '#/releases', 'aria-current': releases && 'page', text: '发布版本' }),
-        S.me.receiver_download && h('a', { href: '/board/agents', text: '接入 Agent' })),
-      !releases && h('div', { class: 'picker' }, S.projects.length > 0 && h('select', { 'aria-label': '切换项目', onchange: (e) => (e.target.value === '+' ? (e.target.value = S.project.id, newProject()) : go(e.target.value)) },
-        S.projects.map((p) => h('option', { value: p.id, selected: p.id === S.project?.id, text: p.name })), h('option', { value: '+', text: '新建项目…' }))),
-      !releases && S.project && h('button', { class: 'btn quiet', onclick: settings }, icon('gear'), S.project.role === 'owner' ? '项目设置' : '成员'),
+      // On a narrow screen the sidebar's project list folds away; this picker stands in for it.
+      h('select', { class: 'mobile-picker', 'aria-label': '切换项目', onchange: (e) => (e.target.value === '+' ? (e.target.value = S.project.id, newProject()) : go(e.target.value)) },
+        S.projects.map((p) => h('option', { value: p.id, selected: p.id === S.project.id, text: p.name })), h('option', { value: '+', text: '新建项目…' })),
+      h('div', { class: 'title' }, h('h1', { text: S.project.name }), chip([owner ? '负责人' : '成员'])),
+      h('button', { class: 'people-stack', title: '项目成员', 'aria-label': `项目成员 ${members.length} 人`, onclick: settings },
+        members.slice(0, 5).map((m) => face(m.user_id)), members.length > 5 && h('span', { class: 'more', text: '+' + (members.length - 5) })),
       h('div', { class: 'grow' }),
-      h('div', { class: 'me' }, face(S.me.user_id), h('span', { class: 'name', text: S.me.display_name || S.me.user_id }),
-        h('button', { text: '退出', onclick: async () => {
-          await api('POST', '/v1/project/web/logout').catch(() => {})
-          location.replace('/board/')
-        } }))),
-    ...(!releases && S.board ? [h('div', { class: 'tools' },
+      h('button', { class: 'btn quiet', onclick: settings }, icon('gear'), owner ? '项目设置' : '成员'),
+      h('button', { class: 'btn primary', onclick: () => newIssue() }, icon('plus'), '新建 Issue')),
+    S.board && h('div', { class: 'tools' },
       h('input', { id: 'q', type: 'search', class: 'search', value: S.q, placeholder: '搜索（按 /）', 'aria-label': '搜索 Issue',
         oninput: (e) => { S.q = e.target.value; reset(); render() } }),
       h('span', { class: 'sep' }),
@@ -354,16 +385,14 @@ function renderTop(counts, releases = false) {
         '我负责的', h('span', { class: 'n', text: String(counts.mine) })),
       h('button', { class: 'filter', 'aria-pressed': pressed(S.scope === 'created'), onclick: () => { S.scope = S.scope === 'created' ? 'all' : 'created'; reset(); render() } },
         '我创建的', h('span', { class: 'n', text: String(counts.created) })),
-      members.length > 1 && h('select', { class: 'filter', style: { width: 'auto', minHeight: '28px', height: '28px', paddingRight: '26px' }, 'aria-label': '负责人',
+      members.length > 1 && h('select', { class: 'filter who-filter', 'aria-label': '负责人',
         onchange: (e) => { S.who = e.target.value || null; reset(); render() } },
       h('option', { value: '', text: '所有负责人' }), members.map((m) => h('option', { value: m.user_id, selected: S.who === m.user_id, text: m.display_name || m.user_id }))),
-      h('span', { class: 'sep' }),
+      h('div', { class: 'grow' }),
       h('div', { class: 'seg', role: 'group', 'aria-label': '布局' }, Object.entries(VIEW).map(([k, label]) =>
         h('button', { 'aria-pressed': pressed(S.view === k), onclick: () => { S.view = k; render() } }, icon(k), label))),
       S.view === 'board' && h('div', { class: 'seg', role: 'group', 'aria-label': '分组' }, [['none', '不分组'], ['person', '按负责人']].map(([k, label]) =>
-        h('button', { 'aria-pressed': pressed(S.group === k), onclick: () => { S.group = k; render() }, text: label }))),
-      h('div', { class: 'grow' }),
-      h('button', { class: 'btn primary', onclick: () => newIssue() }, icon('plus'), '新建 Issue'))] : []))
+        h('button', { 'aria-pressed': pressed(S.group === k), onclick: () => { S.group = k; render() }, text: label })))))
   top.hidden = false
 }
 

@@ -31,6 +31,12 @@ export function loadConfig(env = process.env) {
   if (forgeLogin && (!forgeLogin.members || Array.isArray(forgeLogin.members) || typeof forgeLogin.members !== 'object' ||
       Object.entries(forgeLogin.members).some(([id, user]) => !/^[1-9]\d*$/.test(id) || typeof user !== 'string' || !user.trim())))
     throw new Error('invalid CLOISTER_WEB_GITEA_MEMBERS')
+  function mcpUrl(raw: string) {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('CLOISTER_MCP_PUBLIC_URL must be https')
+    if (url.username || url.password || url.search || url.hash) throw new Error('invalid CLOISTER_MCP_PUBLIC_URL')
+    return url.href.replace(/\/$/, '')
+  }
   const tokenKeyPem = pem('CLOISTER_SIGNING_PUBLIC_KEY') ?? pem('CLOISTER_SIGNING_KEY')
   if (!tokenKeyPem) throw new Error('missing org_token verification key')
   return {
@@ -47,6 +53,8 @@ export function loadConfig(env = process.env) {
     // starts (access). Without CLOISTER_WEB_BOARD_URL the board and its sessions are off.
     webBoardUrl: env.CLOISTER_WEB_BOARD_URL ? new URL(env.CLOISTER_WEB_BOARD_URL).origin : undefined,
     receiverArchive: env.CLOISTER_RECEIVER_ARCHIVE,
+    // The remote MCP the board's 接入 Agent page tells members' agents to add. Unset, the page says it is not offered.
+    mcpUrl: env.CLOISTER_MCP_PUBLIC_URL ? mcpUrl(env.CLOISTER_MCP_PUBLIC_URL) : undefined,
     cloudDispatchEnabled: env.CLOISTER_DISPATCH_CLOUD_ENABLED !== 'false',
     forgeLogin,
     accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? env.CLOISTER_WEB_BOARD_URL ?? '').replace(/\/$/, '')
