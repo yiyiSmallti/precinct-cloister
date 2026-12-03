@@ -12,6 +12,7 @@ import type { Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import type { Flow } from './flow.ts'
 import { registerDispatchPage } from './dispatch-web.ts'
+import { browserLoginRefusal, registerBrowserEnrollment } from './web-enrollment.ts'
 import { registerReceiverDownload } from './receiver-download.ts'
 import { startForgeLogin, finishForgeLogin, forgeCallback } from './web-gitea.ts'
 import { readCookie, SESSION_COOKIE, sessionToken, webMember } from './access.ts'
@@ -44,6 +45,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
   const login = '/v1/project/web/login'
   const nonceCookie = (reply: FastifyReply, value: string, maxAge: number) =>
     set(reply, `${LOGIN_COOKIE}=${value}; Path=/v1/project/web; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`)
+  const enrollment = cfg.forgeLogin && registerBrowserEnrollment(app, db, cfg.forgeLogin.members, board, set, cookie)
   const page = (reply: FastifyReply, name: string) =>
     reply
       .type(assets[name])
@@ -65,7 +67,11 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
   app.get('/v1/project/web/login', async (req, reply) => {
     const nonce = secret('wbn')
     if (cfg.forgeLogin) {
-      const to = await startForgeLogin(db, cfg.forgeLogin, board, nonce, boardPath((req.query as Record<string, string>).return))
+      const query = req.query as Record<string, unknown>
+      const back = boardPath(query.return)
+      const attempt = back === '/cloister-mcp/oauth/finish' && typeof query.mcp_attempt === 'string' &&
+        /^[a-zA-Z0-9_-]{43}$/.test(query.mcp_attempt) ? query.mcp_attempt : null
+      const to = await startForgeLogin(db, cfg.forgeLogin, board, nonce, back, attempt)
       return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.href, 302)
     }
     const to = new URL(cfg.accessPublicUrl + '/v1/access/web/login')
@@ -90,7 +96,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     return startSession(reply, row.org_user_id, row.return_to)
   })
 
-  async function startSession(reply: FastifyReply, member: string, back: string) {
+  async function startSession(reply: FastifyReply, member: string, back: string, whenUnapproved?: () => Promise<FastifyReply>) {
     const token = secret('wbs')
     const inserted = await db.query(
       `INSERT INTO web_sessions(session_hash, org_user_id, expires_at)
@@ -99,8 +105,9 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')`,
       [sha256(token), member, SESSION_TTL_S]
     )
-    if (!inserted.rowCount) return reply.redirect(loginRefusalPath(back, 'not_member'), 302)
+    if (!inserted.rowCount) return whenUnapproved ? whenUnapproved() : reply.redirect(loginRefusalPath(back, 'not_member'), 302)
     await audit(db, { origin: 'project', actor: member, action: 'web.session_start', resource: 'user:' + member })
+    enrollment?.clear(reply)
     return cookie(reply, token, SESSION_TTL_S).redirect(boardPath(back), 302)
   }
 
@@ -108,11 +115,21 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     const {state, code, error} = req.query as Record<string, string>
     const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
-    nonceCookie(reply, '', 0)
     const result = await finishForgeLogin(db, cfg.forgeLogin!, board, nonce, state, code, error === 'access_denied')
     if (!result) return reply.redirect('/board/?login_error=expired', 302)
-    if (!result.member) return reply.redirect(loginRefusalPath(result.returnTo, 'not_member'), 302)
-    return startSession(reply, result.member, result.returnTo)
+    // A stale tab's callback must not clear a newer login's browser nonce.
+    nonceCookie(reply, '', 0)
+    if (!result.member) {
+      await enrollment?.invalidate(req)
+      enrollment?.clear(reply)
+      cookie(reply, '', 0)
+      return reply.redirect(browserLoginRefusal(result.returnTo, result.mcpAttempt), 302)
+    }
+    const identity = { uid: result.uid!, member: result.member }
+    await enrollment!.invalidate(req, identity)
+    return startSession(reply, identity.member, result.returnTo,
+      () => enrollment!.start(req, reply, identity, result.returnTo, result.mcpAttempt,
+        () => startSession(reply, identity.member, result.returnTo)))
   })
 
   app.get('/v1/project/web/me', async (req, reply) => {
@@ -121,7 +138,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
     if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider })
     return reply.header('cache-control', 'private, no-store').send({
-      user_id: who.org_user_id, display_name: who.display_name, session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), mcp_url: cfg.mcpUrl ?? null, login, provider
+      user_id: who.org_user_id, display_name: who.display_name, ...(who.enrollment_attempt ? {enrollment_attempt: who.enrollment_attempt} : {}), session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), mcp_url: cfg.mcpUrl ?? null, login, provider
     })
   })
 
@@ -136,6 +153,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       const who = ended.rows[0]?.org_user_id
       if (who) await audit(db, { origin: 'project', actor: who, action: 'web.session_end', resource: 'user:' + who })
     }
+    await enrollment?.invalidate(req)
+    enrollment?.clear(reply)
     return cookie(reply, '', 0).code(204).send()
   })
 }

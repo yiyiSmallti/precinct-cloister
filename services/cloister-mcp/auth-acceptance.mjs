@@ -10,6 +10,9 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import pg from 'pg';
 import express from 'express';
+import Fastify from 'fastify';
+import { enrollmentProof } from '@precinct/cloister-project/src/browser-enrollment.ts';
+import { registerBrowserEnrollment } from '@precinct/cloister-project/src/web-enrollment.ts';
 import { rejects } from 'node:assert/strict';
 import { auth } from '@modelcontextprotocol/sdk/client/auth.js';
 import { startCloud } from '../../e2e/cloud-env.ts';
@@ -24,8 +27,10 @@ const callback='http://127.0.0.1:43567/callback';
 const opaque=()=>randomBytes(32).toString('base64url');
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const me='00013';
+const attestPath='/internal/v1/browser-enrollment/attest';
+let enrollmentApi,attestStatus;
 let env, sql, server, as, store, binaryDir, pgStarted=false, stage='initialize';
-let peer, peerDb, peerUrl, faultServer, faultUrl, faultPath, holdNextPolicy;
+let peer, peerDb, peerUrl, faultServer, faultUrl, faultPath, heldRequest;
 let local, target, client, verifier, tokens;
 const clientState=opaque();
 const provider={
@@ -73,8 +78,8 @@ async function boardLogin(location,member,refuseDevice=false) {
 async function form(path,cookie,params) {
   return call(issuer+'/'+path,{method:'POST',headers:{Origin:origin,Cookie:cookie},body:new URLSearchParams(params)});
 }
-async function consent(boardCookie,decision='allow',loginDenied=false) {
-  const start=await call(target);
+async function beginConsent(decision,previous,authorizationUrl=target) {
+  const start=await call(authorizationUrl,{headers:previous ? {Cookie:previous} : {}});
   check(start.status===303,'OAuth authorize');
   const binding=takeCookie(start,'cloister_mcp_oauth');
   const page=await call(start.headers.get('location'),{headers:{Cookie:binding}});
@@ -83,6 +88,19 @@ async function consent(boardCookie,decision='allow',loginDenied=false) {
   const csrf=html.match(/name="csrf" value="([\w-]+)"/)?.[1];
   const approved=await form('consent',binding,{decision,csrf});
   check(approved.status===303,'consent decision');
+  return approved;
+}
+function loginHandoff(result) {
+  check(result.status===303,'missing board session redirects');
+  const login=new URL(result.headers.get('location'),origin);
+  const attempt=login.searchParams.get('mcp_attempt');
+  check(/^[A-Za-z0-9_-]{43}$/.test(attempt) &&
+    login.href===origin+'/v1/project/web/login?return='+encodeURIComponent(finish)+'&mcp_attempt='+attempt,'exact board login URL');
+  check(result.headers.getSetCookie().some(line=>line.includes('Max-Age=86400;')),'waiting cookie lasts one day');
+  return {login,attempt,binding:takeCookie(result,'cloister_mcp_oauth')};
+}
+async function consent(boardCookie,decision='allow',loginDenied=false) {
+  const approved=await beginConsent(decision);
   if(decision==='deny') {
     check(new URL(approved.headers.get('location')).searchParams.get('error')==='access_denied','denial before board login');
     return;
@@ -91,10 +109,8 @@ async function consent(boardCookie,decision='allow',loginDenied=false) {
   check((await call(issuer+'/denied',{headers:{Cookie:handoff}})).status===400,'login must have been attempted before denial');
   let result=await call(finish,{headers:{Cookie:[handoff,boardCookie].filter(Boolean).join('; ')}});
   if(!boardCookie) {
-    check(result.status===303,'missing board session redirects');
-    const login=new URL(result.headers.get('location'),origin);
-    check(login.pathname==='/v1/project/web/login' && login.searchParams.get('return')===finish,'fixed return');
-    handoff=takeCookie(result,'cloister_mcp_oauth');
+    const {login,binding}=loginHandoff(result);
+    handoff=binding;
     if(loginDenied) {
       check((await call(issuer+'/denied')).status===400,'denial is browser-bound');
       const refused=await boardLogin(login.pathname+login.search,'member-b',true);
@@ -122,27 +138,185 @@ async function grant(flow) {
   check(await sdk({authorizationCode:uri.searchParams.get('code')})==='AUTHORIZED','SDK code exchange');
   return tokens;
 }
-// Only the selected board call crosses the fault listener. All healthy checks use real Project data.
+async function waiting(previous,authorizationUrl=target) {
+  const start=await beginConsent('allow',previous,authorizationUrl);
+  check(start.headers.getSetCookie().some(line=>line.includes('Max-Age=600;')),'initial finish cookie TTL');
+  const flow=loginHandoff(await call(finish,{headers:{Cookie:takeCookie(start,'cloister_mcp_oauth')}}));
+  // Seed the Forge login result beside the real WeCom flow, then read the applicant's actual /status proof.
+  const token='wbe_'+opaque();
+  await sql.query(`INSERT INTO project_browser_enrollments
+    (token_hash,proof_hash,forge_uid,org_user_id,return_to,mcp_attempt,departure_count)
+    VALUES ($1,$2,'13',$3,$4,$5,0)`,[digest(token),digest(enrollmentProof(token)),me,finish,flow.attempt]);
+  const status=await enrollmentApi.inject({method:'GET',url:'/v1/project/web/enroll/status',
+    headers:{cookie:'cloister_enrollment='+token}});
+  check(status.statusCode===200 && status.json().mcpAttempt===flow.attempt,'Project enrollment status');
+  return {...flow,proof:status.json().csrf};
+}
+function context(flow,attempt=flow.attempt) {
+  return call(finish,{headers:{Cookie:flow.binding,'X-Cloister-Enrollment':attempt}});
+}
+const resume=(flow,boardCookie,attempt=flow.attempt)=>call(finish+'?enrollment='+attempt,
+  {headers:{Cookie:flow.binding+'; '+boardCookie}});
+async function preapprove(flow,member) {
+  const response=await context(flow);
+  check(response.status===200,'browser-bound context');
+  const info=await response.json();
+  check(info.clientId===client.client_id && info.clientName===provider.clientMetadata.client_name &&
+    info.redirectUri===callback && info.preapprovedMember===null && /^[\w-]{43}$/.test(info.csrf),'new enrollment context');
+  const params={decision:'approve_enrollment',enrollment_attempt:flow.attempt,csrf:info.csrf,member,applicant_proof:flow.proof};
+  const wrongOrigin=await call(finish,{method:'POST',headers:{Cookie:flow.binding,Origin:'https://different.example'},
+    body:new URLSearchParams(params)});
+  check(wrongOrigin.status===403 && (await form('finish',flow.binding,{...params,csrf:opaque()})).status===403,'exact origin and CSRF');
+  const malformed=await form('finish',flow.binding,{...params,applicant_proof:'invalid'});
+  const wrongProof=await form('finish',flow.binding,{...params,applicant_proof:digest(opaque())});
+  const wrongMember=await form('finish',flow.binding,{...params,member:'member-b'});
+  check(malformed.status===400 && wrongProof.status===403 && wrongMember.status===403,'first preapproval requires attested identity');
+  check((await (await context(flow)).json()).preapprovedMember===null,'rejected proof leaves flow unapproved');
+  for(let i=0;i<2;i++) {
+    const saved=await form('finish',flow.binding,params);
+    check(saved.status===204 && !saved.headers.has('location'),'idempotent preapproval without redirect');
+  }
+  check((await form('finish',flow.binding,{...params,member:'other'})).status===403,'cannot rebind member');
+  check((await (await context(flow)).json()).preapprovedMember===member,'preapproved identity restored on refresh');
+}
+async function startAuthorizationServer() {
+  store=new DatabaseSync(join(work,'mcp.sqlite'));
+  const app=express();
+  as=installAuth(app,{secretDir:work,projectUrl:env.project,fetchImpl:boardFetch,database:store});
+  server=app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  local='http://127.0.0.1:'+server.address().port;
+}
+async function enrolledSession(attempt) {
+  const cookie=await boardLogin('/v1/project/web/login?return='+encodeURIComponent(finish),me);
+  const raw=cookie.slice('cloister_board='.length);
+  const updated=await sql.query(`UPDATE web_sessions s SET enrollment_attempt=$1,enrollment_device_id=d.device_id
+    FROM devices d WHERE s.session_hash=$2 AND s.org_user_id=d.org_user_id AND d.state='approved'`,[attempt,digest(raw)]);
+  check(updated.rowCount===1,'seed Project-issued enrollment session');
+  return cookie;
+}
+async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
+  const old=await waiting();
+  await preapprove(old,me);
+  const nextAuthorization=new URL(target);
+  const nextState=opaque();
+  nextAuthorization.searchParams.set('state',nextState);
+  const live=await waiting(old.binding,nextAuthorization);
+  check(old.attempt!==live.attempt && (await context(old)).status===400 && (await context(live,old.attempt)).status===400,
+    'superseded tab cannot read enrollment');
+  const stale=await resume(live,boardCookie,old.attempt);
+  check(stale.status===400 && !stale.headers.has('location') && (await stale.text()).includes('原 Agent'),'stale tab restart');
+  await preapprove(live,me);
+  check((await resume(live,otherBoardCookie)).status===403,'other member session rejected');
+  check((await resume(live,boardCookie)).status===403,'ordinary session of attested member rejected');
+
+  const deny=(query,binding=live.binding)=>call(issuer+'/denied?'+query,{headers:{Cookie:binding}});
+  const query='enrollment='+live.attempt;
+  for (const invalid of ['enrollment='+old.attempt,query+'&'+query,query+'&extra=1',query.slice(0,-1)]) {
+    const mismatch=await deny(invalid);
+    check(mismatch.status===400 && !mismatch.headers.has('location'),'mismatched or malformed denial');
+  }
+  check((await deny(query,old.binding)).status===400 && (await (await context(live)).json()).preapprovedMember===me,
+    'stale denial preserves the current flow');
+  const denied=await deny(query);
+  check(denied.status===303,'matching Gitea denial');
+  const refusal=new URL(denied.headers.get('location'));
+  check(refusal.origin+refusal.pathname===callback && refusal.searchParams.get('state')===nextState &&
+    refusal.searchParams.get('iss')===issuer && refusal.searchParams.get('error')==='access_denied' &&
+    !refusal.searchParams.has('code') && (await deny(query)).status===400,'single denial to original Agent');
+
+  const expired=await waiting();
+  store.prepare("UPDATE oauth_pending SET expires=unixepoch() WHERE id LIKE 'finish.%'").run();
+  check((await context(expired)).status===400 && (await resume(expired,boardCookie)).status===400,'expired enrollment');
+  const manual=await waiting();
+  check((await resume(manual,boardCookie)).status===403,'manual fallback also requires enrollment session');
+  const manualSession=await enrolledSession(manual.attempt);
+  const confirmation=await resume(manual,manualSession);
+  check(confirmation.status===200 && (await confirmation.text()).includes('确认连廊成员身份'),'matching return without preapproval');
+  const native=await waiting();
+  await preapprove(native,me);
+  check((await call(finish,{headers:{Cookie:native.binding+'; '+boardCookie}})).status===403,
+    'omitting the query must not authorize with a different board session');
+  const plain=await call(finish,{headers:{Cookie:native.binding+'; '+await enrolledSession(native.attempt)}});
+  check(plain.status===200 && (await plain.text()).includes('确认连廊成员身份') &&
+    plain.headers.getSetCookie().some(line=>line.includes('Max-Age=600;')),'native return still requires short-lived confirmation');
+
+  const superseded=await waiting();
+  const info=await (await context(superseded)).json();
+  const params={decision:'approve_enrollment',enrollment_attempt:superseded.attempt,member:me,
+    csrf:info.csrf,applicant_proof:superseded.proof};
+  for (const [upstream,expected] of [[410,410],[503,503],[200,503]]) {
+    attestStatus=upstream;
+    const failed=await form('finish',superseded.binding,params);
+    check(failed.status===expected && (await (await context(superseded)).json()).preapprovedMember===null,
+      'only a Project 204 can save preapproval');
+  }
+  attestStatus=undefined;
+  const attesting=pauseRequest(attestPath);
+  const late=form('finish',superseded.binding,params);
+  let approved;
+  await whilePaused(attesting,async()=>{approved=await waiting(superseded.binding);});
+  check((await late).status===410,'superseded during Project attestation');
+  await preapprove(approved,me);
+  check((await resume(approved,manualSession)).status===403,'same member session from another enrollment rejected');
+  const approvedSession=await enrolledSession(approved.attempt);
+  server.closeAllConnections();
+  await new Promise(done=>server.close(done));
+  as.close();
+  store.close();
+  await startAuthorizationServer();
+  const restored=await (await context(approved)).json();
+  check(restored.clientId===client.client_id && restored.preapprovedMember===me,'enrollment restored after MCP restart');
+  faultPath='/v1/projects';
+  try { check((await resume(approved,approvedSession)).status===503,'policy must be available'); }
+  finally { faultPath=null; }
+  const gate=pauseRequest();
+  const delayed=resume(approved,approvedSession);
+  let success;
+  await whilePaused(gate,async()=>{success=await resume(approved,approvedSession);});
+  check(success.status===303 && (await delayed).status===400,'only one enrollment callback');
+  const dest=new URL(success.headers.get('location'));
+  const code=dest.searchParams.get('code');
+  check(dest.origin+dest.pathname===callback && dest.searchParams.get('state')===clientState &&
+    dest.searchParams.get('iss')===issuer && /^[\w-]{43}$/.test(code),'original Agent callback');
+  const exchange=v=>form('token','',{grant_type:'authorization_code',client_id:client.client_id,
+    redirect_uri:callback,code,code_verifier:v,resource});
+  await expectInvalid(await exchange(opaque()));
+  check(await sdk({authorizationCode:code})==='AUTHORIZED','enrollment code exchanged by original SDK client');
+  check((await as.resolveBearer(tokens.access_token))?.member===me && (await initialize(tokens.access_token)).status===200,
+    'enrollment token initializes MCP as the approved member');
+  await expectInvalid(await exchange(verifier));
+}
+// Use Project's Forge-only routes alongside its running WeCom instance, with the same local database.
 async function boardFetch(input, init) {
-  const path=new URL(input).pathname;
-  const response=await fetch(path===faultPath ? faultUrl+path : input, init);
-  if (path==='/v1/projects' && response.ok && holdNextPolicy) {
-    const gate=holdNextPolicy;
-    holdNextPolicy=null;
+  const url=new URL(input);
+  const path=url.pathname;
+  let response;
+  if (path===attestPath) {
+    check(url.origin===env.project && !url.search && init.method==='POST' && init.redirect==='error' &&
+      init.headers['Content-Type']==='application/json' && !init.headers.Cookie,'trusted Project attestation request');
+    const result=await enrollmentApi.inject({method:init.method,url:path,headers:init.headers,payload:init.body});
+    response=new Response(null,{status:attestStatus ?? result.statusCode});
+  } else {
+    response=await fetch(path===faultPath ? faultUrl+path : input, init);
+  }
+  if (heldRequest?.path===path && response.ok) {
+    const gate=heldRequest;
+    heldRequest=null;
     gate.arrived.resolve();
     await gate.release.promise;
   }
   return response;
 }
-function pausePolicy() {
-  const gate={arrived:Promise.withResolvers(),release:Promise.withResolvers()};
-  holdNextPolicy=gate;
+function pauseRequest(path='/v1/projects') {
+  const gate={path,arrived:Promise.withResolvers(),release:Promise.withResolvers()};
+  heldRequest=gate;
   return gate;
 }
-async function afterPolicy(gate, action) {
+async function whilePaused(gate, action) {
   try {
     await Promise.race([gate.arrived.promise, new Promise((_,reject)=>
-      AbortSignal.timeout(5000).addEventListener('abort',()=>reject(Error('policy barrier timeout'))))]);
+      AbortSignal.timeout(5000).addEventListener('abort',()=>reject(Error('Project barrier timeout'))))]);
     await action();
   } finally { gate.release.resolve(); }
 }
@@ -181,10 +355,11 @@ try {
   const enrolled=await env.enroll(me,'acceptance device');
   await env.enroll('member-b','second member device');
   sql=new pg.Client({connectionString:env.databaseUrl});await sql.connect();
+  enrollmentApi=Fastify();
+  registerBrowserEnrollment(enrollmentApi,sql,{'13':me},env.project);
   await writeFile(join(work,'oauth-key'),randomBytes(32),{mode:0o600});
-  const app=express();store=new DatabaseSync(join(work,'mcp.sqlite'));
+  await startAuthorizationServer();
   const options={secretDir:work,projectUrl:env.project,fetchImpl:boardFetch};
-  as=installAuth(app,{...options,database:store});
   // A second receiver uses its own SQLite connection against the same token families.
   peerDb=new DatabaseSync(join(work,'mcp.sqlite'));
   peer=createApp({...options,database:peerDb}).listen(0,'127.0.0.1');
@@ -194,7 +369,6 @@ try {
     res.writeHead(503).end();
   }).listen(0,'127.0.0.1');
   await once(faultServer,'listening');faultUrl='http://127.0.0.1:'+faultServer.address().port;
-  server=app.listen(0,'127.0.0.1');await once(server,'listening');local='http://127.0.0.1:'+server.address().port;
 
   stage='discovery, PKCE, consent and real board login';
   check(await sdk()==='REDIRECT','SDK discovery');
@@ -204,6 +378,8 @@ try {
   const initial=await consent(null);
   const realSession=initial.boardCookie.slice('cloister_board='.length);
   const second=await boardLogin('/v1/project/web/login?return='+encodeURIComponent(finish),'member-b');
+  stage='enrollment handoff, preapproval and original Agent callback';
+  await enrollmentAcceptance(initial.boardCookie,second);
   stage='member switch';
   const switched=await form('finish',initial.binding+'; '+second,{decision:'allow',csrf:initial.csrf});
   check(switched.status===403,'board session switch denied');
@@ -213,7 +389,8 @@ try {
   const granted=await grant(approved);
   const caller=await as.resolveBearer(granted.access_token);
   check(caller?.member===me && caller?.session===realSession,'string member and native session');
-  const row=store.prepare('SELECT uid,expires,access_until FROM oauth_grants').get();
+  const row=store.prepare('SELECT uid,expires,access_until FROM oauth_grants WHERE access_hash=?').get(
+    createHash('sha256').update(granted.access_token).digest('base64url'));
   check(row.uid===me && row.expires<=Math.floor(Date.now()/1000)+120 && row.access_until<=row.expires,'family lifetime bounded by board');
   check(!await as.resolveBearer('mca_'+opaque()),'Gitea bearer excluded');
   stage='healthy MCP initialize and transient Project failures';
@@ -231,9 +408,9 @@ try {
     await unavailable(granted);
   } finally { await sql.query('ALTER TABLE offline_policy_layers RENAME TO policy_layers'); }
   stage='rotation while an old bearer check is in flight';
-  const reading=pausePolicy();
+  const reading=pauseRequest();
   const oldAccess=initialize(granted.access_token);
-  await afterPolicy(reading, async()=>{
+  await whilePaused(reading, async()=>{
     check(await sdk()==='AUTHORIZED' && tokens.refresh_token!==granted.refresh_token,'SDK refresh rotation');
   });
   check((await oldAccess).status===401,'in-flight old bearer rejected after rotation');
@@ -247,10 +424,10 @@ try {
   await expectInvalid(await refresh(granted.refresh_token,local,otherClient));
   await expectInvalid(await refresh(tokens.refresh_token,local,otherClient));
   const race=tokens;
-  const gate=pausePolicy();
+  const gate=pauseRequest();
   const pending=refresh(race.refresh_token,peerUrl);
   let winner;
-  await afterPolicy(gate,async()=>{
+  await whilePaused(gate,async()=>{
     const response=await refresh(race.refresh_token);
     check(response.status===200,'concurrent winner');
     winner=await response.json();
@@ -262,9 +439,9 @@ try {
   await expectInvalid(await refresh(race.refresh_token));
   stage='family expires during validation';
   const expiring=await grant(await consent(initial.boardCookie));
-  const expiringGate=pausePolicy();
+  const expiringGate=pauseRequest();
   const expiringRefresh=refresh(expiring.refresh_token,peerUrl);
-  await afterPolicy(expiringGate,async()=>{
+  await whilePaused(expiringGate,async()=>{
     store.prepare('UPDATE oauth_grants SET expires=unixepoch() WHERE client=?').run(client.client_id);
   });
   await expectInvalid(await expiringRefresh);
@@ -289,18 +466,21 @@ try {
   stage='native logout';
   await sql.query("UPDATE devices SET state='approved' WHERE device_id=$1",[enrolled.device]);
   await grant(await consent(initial.boardCookie));
+  const loggedOut=await waiting();
+  await preapprove(loggedOut,me);
   const beforeLogout=tokens;
   const logoutRefresh=await grant(await consent(initial.boardCookie));
-  const delayed=pausePolicy();
+  const delayed=pauseRequest();
   const refreshing=refresh(beforeLogout.refresh_token,peerUrl);
-  await afterPolicy(delayed,async()=>{
+  await whilePaused(delayed,async()=>{
     const logout=await fetch(env.project+'/v1/project/web/logout',{method:'POST',headers:{Cookie:initial.boardCookie,'X-Cloister-Web':'1'}});
     check(logout.status===204 && (await initialize(beforeLogout.access_token)).status===401,'board logout revoked access');
+    check((await resume(loggedOut,initial.boardCookie)).status===401,'logged-out enrollment cannot issue a code');
     await expectInvalid(await refresh(logoutRefresh.refresh_token));
   });
   await expectInvalid(await refreshing);
   await expectInvalid(await refresh(beforeLogout.refresh_token));
-  console.log('PASS native member OAuth: SDK login, consent, browser-bound login denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation, in-flight logout.');
+  console.log('PASS native member OAuth: SDK login, enrollment context after restart, applicant attestation, same-member session isolation, in-flight preapproval replacement, idempotent preapproval, tab isolation, attempt-bound Gitea denial, single-use original Agent return, consent, browser-bound login denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation, in-flight logout.');
 } catch(error) {
   // The OAuth SDK and browser transports may include sensitive URLs in exception messages.
   console.error('FAIL '+stage);process.exitCode=1;
@@ -309,6 +489,7 @@ try {
   for(const listener of [peer,faultServer]) if(listener){
     listener.closeAllConnections();await new Promise(done=>listener.close(done));
   }
+  await enrollmentApi?.close();
   peerDb?.close();
   as?.close();store?.close();await sql?.end();await env?.stop();
   if(pgStarted)execFileSync(join(binaryDir,'pg_ctl'),['-D',join(work,'pg'),'-m','immediate','-w','stop'],{stdio:'ignore'});

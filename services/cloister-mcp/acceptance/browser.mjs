@@ -162,6 +162,7 @@ export async function readBoard(browser, path, expected = 200) {
 
 export async function followConsent({ browser, start, callback, account, clientName, scenario }) {
   let current = sameSite(start), body, source, redirectedFrom;
+  let mcpAttempt;
   let postedLogin = false, boardRoute = false, idpReturn = false, denialRoute = false;
   const submitted = new Set();
   for (let steps = 0; steps < 40; steps++) {
@@ -188,6 +189,7 @@ export async function followConsent({ browser, start, callback, account, clientN
       check(submitted.has('cloister-consent ' + initialConsent), 'Cloister 在初次确认之前跳转到了看板或 Gitea');
     }
     if (path.startsWith(projectWeb)) boardRoute = true;
+    if (path === projectWeb + 'login' && current.searchParams.has('mcp_attempt')) mcpAttempt=current.searchParams.get('mcp_attempt');
     if (path === nativeAuthorize) {
       const redirect = current.searchParams.get('redirect_uri');
       if (redirect) check(boardRoute && new URL(redirect).href === origin + boardCallback &&
@@ -195,7 +197,7 @@ export async function followConsent({ browser, start, callback, account, clientN
     }
     if (path === boardCallback) idpReturn = Boolean(current.searchParams.get('code'));
     if (path === memberDenied) {
-      check(scenario === 'unmapped' && idpReturn && redirectedFrom === boardCallback && !current.search,
+      check(scenario === 'unmapped' && idpReturn && redirectedFrom === boardCallback && (mcpAttempt ? current.search === '?enrollment=' + mcpAttempt : !current.search),
         'Cloister 进入了意外的成员拒绝回跳');
       denialRoute = true;
     }

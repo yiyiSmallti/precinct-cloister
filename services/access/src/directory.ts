@@ -57,7 +57,8 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
     // Mirrors Project's webMember predicate. Project owns the session and its revocation.
     const member = (await db.query(`SELECT s.org_user_id FROM web_sessions s JOIN users u USING(org_user_id)
       WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
-        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved')`, [sha256(token)])).rows[0]
+        AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id=s.org_user_id AND d.state='approved'
+          AND (s.enrollment_device_id IS NULL OR s.enrollment_device_id=d.device_id))`, [sha256(token)])).rows[0]
     if (!member) throw new HttpError(401, 'unauthorized', 'board session expired or revoked')
     if (!admins.has(member.org_user_id)) throw new HttpError(403, 'forbidden', 'directory administrator required')
     return member.org_user_id as string

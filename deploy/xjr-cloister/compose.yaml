@@ -66,6 +66,7 @@ services:
       PORT: "8085"
       CLOISTER_DISPATCH_CLOUD_ENABLED: "false"
       CLOISTER_RECEIVER_ARCHIVE: /run/cloister/receivers/cloister-agent-clients.tar.gz
+      CLOISTER_MCP_DIRECTORY_ADMINS: rc001
       CLOISTER_MCP_PUBLIC_URL: https://xjrckj.com:18081/cloister-mcp
       CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
       CLOISTER_ACCESS_PUBLIC_URL: https://xjrckj.com:18081

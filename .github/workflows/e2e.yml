@@ -32,6 +32,10 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python3 -IB deploy/xjr-cloister/update/acceptance/receiver-release.py
+      - name: Complete the original Agent login after first-device approval
+        run: |
+          npm ci --prefix services/cloister-mcp/acceptance --workspaces=false --ignore-scripts
+          sh e2e/browser-enrollment.sh
       - name: Retain member authorization across an upstream restart
         run: sh services/cloister-mcp/auth-acceptance.sh
       - name: Verify and install releases while retaining the previous working copy

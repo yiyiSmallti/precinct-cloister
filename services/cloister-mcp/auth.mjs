@@ -7,7 +7,7 @@ import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { DatabaseSync } from 'node:sqlite';
-import { boardIdentity, boardSessionPattern, BoardStatus } from './auth-board.mjs';
+import { boardAuthorization, boardSessionPattern, BoardStatus } from './auth-board.mjs';
 import { hash, now, opaque, openOAuthStore } from '../gitea-mcp/oauth-store.mjs';
 
 const origin = 'https://xjrckj.com:18081';
@@ -16,6 +16,7 @@ const resource = origin+'/cloister-mcp';
 const issuer = origin+path;
 const finish = path+'/finish';
 const boardLogin='/v1/project/web/login?return='+encodeURIComponent(finish);
+const enrollmentLifetime = 24*60*60;
 const cookieName = 'cloister_mcp_oauth';
 const cookieOptions = {httpOnly:true,secure:true,sameSite:'lax',path};
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
@@ -87,9 +88,9 @@ function binding(req) {
   const raw=cookie(req,cookieName,randomPattern);
   return raw && hash(raw);
 }
-function freshBrowser(res) {
+function freshBrowser(res,ttl=600) {
   const raw = opaque();
-  res.cookie(cookieName,raw,{...cookieOptions,maxAge:600000});
+  res.cookie(cookieName,raw,{...cookieOptions,maxAge:ttl*1000});
   return hash(raw);
 }
 // This AS serves exactly one resource. Older clients can omit the RFC 8707 parameter;
@@ -121,7 +122,7 @@ export function installAuth(app, {
   database, dbPath='/state/policy.db', secretDir='/secret',
   projectUrl=process.env.CLOISTER_PROJECT_URL || 'http://127.0.0.1:18085', fetchImpl=fetch
 }={}) {
-  const checkBoard=boardIdentity(projectUrl,fetchImpl);
+  const {checkBoard,attestEnrollment}=boardAuthorization(projectUrl,fetchImpl);
   const redirects=loadRedirectPolicy(secretDir);
   const key=readFileSync(join(secretDir,'oauth-key'));
   if (key.length!==32) throw Error('Expected 32 raw bytes for the Cloister MCP key');
@@ -199,7 +200,11 @@ export function installAuth(app, {
       'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
     if (req.method==='HEAD') return res.set('Allow','GET, POST').status(405).end();
     if (!['/authorize','/finish','/denied','/consent','/register','/token'].includes(req.path)) return jsonError(res,404,'invalid_request');
-    if (req.originalUrl.includes('?') && req.path!=='/authorize') return jsonError(res,400,'invalid_request');
+    if (req.originalUrl.includes('?') && req.path!=='/authorize') {
+      if (req.method!=='GET' || !['/finish','/denied'].includes(req.path)) return jsonError(res,400,'invalid_request');
+      if (!/^\?enrollment=[A-Za-z0-9_-]{43}$/.test(req.originalUrl.slice(req.originalUrl.indexOf('?'))) ||
+          req.get('X-Cloister-Enrollment')!==undefined) return restart(res);
+    }
     next();
   });
   const form = express.urlencoded({extended:false,limit:'8kb',parameterLimit:16});
@@ -276,52 +281,135 @@ export function installAuth(app, {
     const status=error instanceof BoardStatus ? error.status : 503;
     return jsonError(res,status,status===503?'temporarily_unavailable':'access_denied');
   }
+  function restart(res,status=400) {
+    const message='本次授权已失效或与当前登录不匹配，请从原 Agent 重新发起授权。';
+    if (res.req.accepts(['json','html'])==='html') return res.status(status).type('html').send(
+      '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>重新发起授权</title><main><p>'+message+'</p></main></html>');
+    return res.status(status).json({error:'invalid_request',error_description:message});
+  }
+  function issueCode(data,credential) {
+    const code=opaque();
+    store.put('code',code,data.client,{redirect:data.redirect,challenge:data.challenge,resource,member:data.member,credential},
+      Math.min(60,credential.until-now()));
+    return code;
+  }
   routes.get('/denied',(req,res)=>{
     const browser=binding(req);
+    const enrollment=req.query.enrollment;
     const flow=browser && store.transaction(()=>{
       const pending=store.pending('finish',browser,browser);
-      if (pending?.loginAttempted !== true || !redirects.valid(pending.redirect)) return null;
+      if (pending?.loginAttempted!==true || !redirects.valid(pending.redirect) ||
+          (enrollment!==undefined && pending.attempt!==enrollment)) return null;
       return store.pending('finish',browser,browser,true);
     });
-    if (!flow) return jsonError(res,400,'invalid_request');
+    if (!flow) return enrollment===undefined ? jsonError(res,400,'invalid_request') : restart(res);
     return clientRedirect(res,flow,{error:'access_denied'});
   });
   routes.get('/finish',async (req,res)=>{
     const browser=binding(req);
+    const lookup=req.get('X-Cloister-Enrollment');
+    const enrollment=req.query.enrollment;
+    const pending=browser && store.pending('finish',browser,browser);
+    if (lookup!==undefined) {
+      if (!randomPattern.test(lookup) || pending?.attempt!==lookup || !redirects.valid(pending.redirect)) return restart(res);
+      if (!pending.enrollmentOpened) {
+        const opened=store.transaction(()=>{
+          const live=store.pending('finish',browser,browser,true);
+          if (!live) return false;
+          store.put('finish',browser,browser,{...live,enrollmentOpened:true},live.deadline-now());
+          return true;
+        });
+        if (!opened) return restart(res);
+      }
+      // Older pending records contain a self-reported enrollmentMember. Only restore Project-attested consent.
+      return res.json({clientId:pending.client,clientName:pending.name,redirectUri:pending.redirect,csrf:pending.csrf,
+        preapprovedMember:pending.attestedMember ?? null});
+    }
+
     const confirmed=browser && store.pending('confirm',browser,browser);
-    const flow=confirmed || (browser && store.pending('finish',browser,browser));
-    if (!flow || !redirects.valid(flow.redirect)) return jsonError(res,400,'invalid_request');
+    const flow=confirmed || pending;
+    if (!flow || !redirects.valid(flow.redirect) || (enrollment!==undefined && flow.attempt!==enrollment)) return restart(res);
     const session=cookie(req,'cloister_board',boardSessionPattern);
     if (confirmed && (!session || confirmed.sessionHash!==hash(session))) {
       store.pending('confirm',browser,browser,true);
-      return jsonError(res,403,'access_denied');
+      return restart(res,403);
     }
     let actor;
     try { actor=await checkBoard(session); }
     catch (error) {
       if (error instanceof BoardStatus && error.status===401 && !confirmed && !flow.loginAttempted &&
           store.pending('finish',browser,browser,true)) {
-        const returning=freshBrowser(res);
-        store.put('finish',returning,returning,{...flow,loginAttempted:true},600);
-        return res.status(303).set('Location',boardLogin).end();
+        const attempt=opaque();
+        const returning=freshBrowser(res,enrollmentLifetime);
+        store.put('finish',returning,returning,{...flow,loginAttempted:true,attempt,csrf:opaque(),
+          deadline:now()+enrollmentLifetime},enrollmentLifetime);
+        return res.status(303).set('Location',boardLogin+'&mcp_attempt='+attempt).end();
       }
+      if (enrollment!==undefined && boardDenied(error)) return restart(res,error.status);
       return finishError(res,error);
     }
+    if ((enrollment!==undefined || flow.enrollmentOpened || flow.attestedMember!==undefined) &&
+        actor.enrollmentAttempt!==flow.attempt) return restart(res,403);
     if (confirmed) {
-      if (actor.member!==confirmed.member) return jsonError(res,403,'access_denied');
+      if (actor.member!==confirmed.member || !store.pending('confirm',browser,browser)) return restart(res,403);
       return showMember(res,confirmed);
     }
-    if (!store.pending('finish',browser,browser,true)) return jsonError(res,400,'invalid_request');
-    const next=freshBrowser(res);
-    const data={...flow,csrf:opaque(),member:actor.member,display:actor.display,until:actor.until,sessionHash:hash(session)};
-    store.put('confirm',next,next,data,Math.min(600,actor.until-now()));
-    showMember(res,data);
+    // Re-read under the write lock after Project I/O. Another tab may have
+    // approved enrollment, replaced this flow, or already taken the code.
+    const result=store.transaction(()=>{
+      const live=store.pending('finish',browser,browser);
+      if (!live || actor.until<=now() || (live.attestedMember!==undefined && live.attestedMember!==actor.member) ||
+          ((live.enrollmentOpened || live.attestedMember!==undefined) && actor.enrollmentAttempt!==live.attempt)) return null;
+      if (!store.pending('finish',browser,browser,true)) return null;
+      if (enrollment!==undefined && live.attempt===enrollment && live.attestedMember===actor.member) {
+        return {code:issueCode({...live,member:actor.member},{session,until:actor.until})};
+      }
+      const next=freshBrowser(res);
+      const data={...live,csrf:opaque(),member:actor.member,display:actor.display,until:actor.until,sessionHash:hash(session)};
+      store.put('confirm',next,next,data,Math.min(600,actor.until-now()));
+      return {data};
+    });
+    if (!result) return restart(res);
+    if (result.code) return clientRedirect(res,flow,{code:result.code});
+    showMember(res,result.data);
   });
   routes.post('/finish',form,async (req,res)=>{
     if (req.headers.origin!==origin || !req.is('application/x-www-form-urlencoded')) return jsonError(res,403,'access_denied');
     const browser=binding(req);
+    if (req.body?.decision==='approve_enrollment') {
+      const {enrollment_attempt:attempt,csrf,member,applicant_proof:proof}=req.body;
+      if (typeof attempt!=='string' || !randomPattern.test(attempt) || typeof member!=='string' ||
+          !member.trim() || member.length>128 || member!==member.trim() || /[\p{Cc}]/u.test(member) ||
+          typeof proof!=='string' || !/^[a-f0-9]{64}$/.test(proof)) return jsonError(res,400,'invalid_request');
+      if (!browser) return restart(res,403);
+      function preapprovalStatus(flow) {
+        if (!flow || flow.deadline<=now()) return 410;
+        if (flow.attempt!==attempt || flow.csrf!==csrf || !redirects.valid(flow.redirect) ||
+            (flow.attestedMember!==undefined && flow.attestedMember!==member)) return 403;
+        return 204;
+      }
+      const status=preapprovalStatus(store.pending('finish',browser,browser));
+      if (status!==204) return restart(res,status);
+      try {
+        await attestEnrollment(attempt,member,proof);
+      } catch (error) {
+        if (error instanceof BoardStatus && error.status===410) return restart(res,410);
+        return finishError(res,error);
+      }
+      // Project's answer is only valid for the original live flow, including on a retry.
+      const saved=store.transaction(()=>{
+        const flow=store.pending('finish',browser,browser);
+        const current=preapprovalStatus(flow);
+        if (current!==204 || flow.attestedMember===member) return current;
+        if (!store.pending('finish',browser,browser,true)) return 410;
+        store.put('finish',browser,browser,{...flow,attestedMember:member},flow.deadline-now());
+        return 204;
+      });
+      return saved===204 ? res.status(204).end() : restart(res,saved);
+    }
     const data=browser && store.pending('confirm',browser,browser);
-    if (!data || !redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny'].includes(req.body?.decision))
+    if (!data) return restart(res,403);
+    if (!redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny'].includes(req.body?.decision))
       return jsonError(res,403,'access_denied');
     if (!store.pending('confirm',browser,browser,true)) return jsonError(res,403,'access_denied');
     if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'});
@@ -329,10 +417,7 @@ export function installAuth(app, {
     if (!session || hash(session)!==data.sessionHash) return jsonError(res,403,'access_denied');
     try {
       const credential=await revalidate(data.member,{session,until:data.until});
-      const code=opaque();
-      store.put('code',code,data.client,{redirect:data.redirect,challenge:data.challenge,resource,member:data.member,credential},
-        Math.min(60,credential.until-now()));
-      clientRedirect(res,data,{code});
+      clientRedirect(res,data,{code:issueCode(data,credential)});
     } catch(error) {finishError(res,error);}
   });
   // Prevent parser errors or upstream diagnostics from escaping to the host logger.
