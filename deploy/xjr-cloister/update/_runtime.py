@@ -318,8 +318,19 @@ def route_body(baseline, candidate):
 
 def check_site_files(stage):
     for key in ("compose.yaml", "mcp/compose.yaml"):
-        if compose_template(live(key)) != compose_template(stage / key):
-            raise ValueError(key + " changes the trusted Compose configuration; site review required")
+        before, after = compose_template(live(key)), compose_template(stage / key)
+        if before == after:
+            continue
+        # Older xjr installations predate the board's MCP address. Permit exactly
+        # this insertion at Project's existing receiver archive and public origin.
+        archive = ("literal", "      CLOISTER_RECEIVER_ARCHIVE: /run/cloister/receivers/cloister-agent-clients.tar.gz")
+        origin = ("literal", "      CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081")
+        mcp_url = ("literal", "      CLOISTER_MCP_PUBLIC_URL: https://xjrckj.com:18081/cloister-mcp")
+        if key == "compose.yaml" and before.count(archive) == 1 and mcp_url not in before:
+            index = before.index(archive) + 1
+            if before[index:index + 1] == [origin] and after == before[:index] + [mcp_url] + before[index:]:
+                continue
+        raise ValueError(key + " changes the trusted Compose configuration; site review required")
     installed = locations(ROUTE)
     candidate = locations(stage / "cloister.conf")
     # Exact locations can override a stricter prefix/regex in a sibling include.
