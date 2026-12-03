@@ -20,6 +20,7 @@
     "./crypto": "./src/crypto.ts",
     "./db": "./src/db.ts",
     "./events": "./src/events.ts",
+    "./invites": "./src/invites.ts",
     "./audit": "./src/audit.ts",
     "./policy": "./src/policy.ts"
   }

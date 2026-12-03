@@ -323,15 +323,24 @@ def check_site_files(stage):
         before, after = compose_template(live(key)), compose_template(stage / key)
         if before == after:
             continue
-        # Older xjr installations predate the board's MCP address. Permit exactly
-        # this insertion at Project's existing receiver archive and public origin.
+        # Only the Project receiver stanza can acquire its fixed public MCP URL
+        # and the same reserved directory-admin IDs Access already uses. Neither
+        # approval permits changing an installed value or another service.
         archive = ("literal", "      CLOISTER_RECEIVER_ARCHIVE: /run/cloister/receivers/cloister-agent-clients.tar.gz")
         origin = ("literal", "      CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081")
         mcp_url = ("literal", "      CLOISTER_MCP_PUBLIC_URL: https://xjrckj.com:18081/cloister-mcp")
-        if key == "compose.yaml" and before.count(archive) == 1 and mcp_url not in before:
+        admins = ("literal", "      CLOISTER_MCP_DIRECTORY_ADMINS: rc001")
+        if key == "compose.yaml" and before.count(archive) == 1:
             index = before.index(archive) + 1
-            if before[index:index + 1] == [origin] and after == before[:index] + [mcp_url] + before[index:]:
+            expected = list(before)
+            if mcp_url not in before and expected[index:index + 1] == [origin]:
+                expected.insert(index, mcp_url)
+            if after == expected:
                 continue
+            if before.count(admins) == 1 and admins in before[:index] and expected[index:index + 2] == [mcp_url, origin]:
+                expected.insert(index, admins)
+                if after == expected:
+                    continue
         raise ValueError(key + " changes the trusted Compose configuration; site review required")
     installed = locations(ROUTE)
     candidate = locations(stage / "cloister.conf")

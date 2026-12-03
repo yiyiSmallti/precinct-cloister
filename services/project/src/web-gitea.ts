@@ -6,11 +6,11 @@ import type { Config } from './config.ts'
 type Login = NonNullable<Config['forgeLogin']>
 export const forgeCallback = '/v1/project/web/gitea/callback'
 
-export async function startForgeLogin(db: Db, config: Login, board: string, nonce: string, returnTo: string) {
+export async function startForgeLogin(db: Db, config: Login, board: string, nonce: string, returnTo: string, mcpAttempt: string | null = null) {
   const state = secret('gws')
   await db.query('DELETE FROM project_web_forge_logins WHERE expires_at<=now()')
-  await db.query("INSERT INTO project_web_forge_logins VALUES($1,$2,$3,now()+interval '10 minutes')",
-    [sha256(state), sha256(nonce), returnTo])
+  await db.query("INSERT INTO project_web_forge_logins(state_hash,nonce_hash,return_to,expires_at,mcp_attempt) VALUES($1,$2,$3,now()+interval '10 minutes',$4)",
+    [sha256(state), sha256(nonce), returnTo, mcpAttempt])
   const to = new URL(config.publicUrl + '/login/oauth/authorize')
   to.search = new URLSearchParams({
     client_id: config.clientId, redirect_uri: board + forgeCallback, response_type: 'code', scope: 'read:user',
@@ -22,11 +22,11 @@ export async function startForgeLogin(db: Db, config: Login, board: string, nonc
 export async function finishForgeLogin(db: Db, config: Login, board: string, nonce: string, state: string, code: string, denied = false) {
   if ((!code && !denied) || !nonce || !state) return
   const row = (await db.query(
-    'DELETE FROM project_web_forge_logins WHERE state_hash=$1 AND nonce_hash=$2 AND expires_at>now() RETURNING return_to',
+    'DELETE FROM project_web_forge_logins WHERE state_hash=$1 AND nonce_hash=$2 AND expires_at>now() RETURNING return_to,mcp_attempt',
     [sha256(state), sha256(nonce)]
   )).rows[0]
   if (!row) return
-  if (denied) return { member: null, returnTo: row.return_to }
+  if (denied) return { member: null, uid: null, returnTo: row.return_to, mcpAttempt: row.mcp_attempt }
   const response = await fetch(config.apiUrl + '/login/oauth/access_token', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
     body: new URLSearchParams({
@@ -46,5 +46,5 @@ export async function finishForgeLogin(db: Db, config: Login, board: string, non
   const id = String(user.id)
   const member = Number.isSafeInteger(user.id) && user.id > 0 && user.active !== false && !user.prohibit_login &&
     Object.hasOwn(config.members, id) ? config.members[id] : null
-  return { member, returnTo: row.return_to }
+  return { member, uid: id, returnTo: row.return_to, mcpAttempt: row.mcp_attempt }
 }
