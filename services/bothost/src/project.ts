@@ -53,12 +53,17 @@ interface Deps {
 // Hold the same Issue row that Project locks for withdrawal/reassignment until the
 // host command/launch commits; a service token and trigger ID alone do not grant consent.
 async function currentCloud(q: Queryable, project: string, issue: string, generation: number, user: string, trigger: string) {
-  return !!(await q.query(`SELECT FROM issues i JOIN project_assignment_offers o ON o.issue_id=i.id
-    AND o.generation=i.generation AND o.assignee=i.assignee
+  // Live: the assignee accepted the cloud offer, or the generation went straight to their device
+  // (ADR 0008 决定 6: dispatch_device, no offer at all).
+  return !!(await q.query(`SELECT FROM issues i
     JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
     JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
     WHERE i.project_id=$1 AND i.id=$2 AND i.generation=$3 AND i.assignee=$4 AND i.trigger_id=$5
-      AND i.state NOT IN ('closed','completed') AND o.mode='cloud' AND o.status IN ('accepted','running')
+      AND i.state NOT IN ('closed','completed')
+      AND (EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation
+             AND o.assignee=i.assignee AND o.mode='cloud' AND o.status IN ('accepted','running'))
+        OR (NOT EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation)
+            AND EXISTS (SELECT FROM issue_events e WHERE e.issue_id=i.id AND e.generation=i.generation AND e.event='dispatch_device')))
     FOR SHARE OF i,m,u`, [project,issue,generation,user,trigger])).rowCount
 }
 

@@ -418,7 +418,8 @@
                   "type": "string",
                   "pattern": "^(?!\\.{1,2}/)(?![^/]+/\\.{1,2}$)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
                   "maxLength": 255
-                }
+                },
+                "primary": { "description": "device when the assignee's bot runs on their device (ADR 0008 决定 6): no inbox offer, the start gate is on the panel.", "enum": ["device", "cloud"] }
               },
               "if": {
                 "properties": {

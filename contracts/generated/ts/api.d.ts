@@ -67,6 +67,10 @@ export type ProjectCommand = {
        */
       workspace_id?: string
       repo?: string
+      /**
+       * device when the assignee's bot runs on their device (ADR 0008 决定 6): no inbox offer, the start gate is on the panel.
+       */
+      primary?: 'device' | 'cloud'
     }
   | {
       /**

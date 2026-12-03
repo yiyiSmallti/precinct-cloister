@@ -101,7 +101,7 @@
     },
     "daily_bot": {
       "allow_local_primary": true,
-      "default_primary": "cloud",
+      "default_primary": "device",
       "max_device_instances": 2,
       "wecom_conversation": true,
       "proactive_push_hours": "08:00-21:00",
