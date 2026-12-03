@@ -38,7 +38,7 @@
     - Issue 增加 `parent` 和 `blocked_by`；上游 Issue 完成后，下游自动解除阻塞。Index 提交的子 Issue 落在提议，由成员本人确认后派出。
     - 开工须本人确认：状态机在已分派和进行中之间加「待确认」，Router 接受并做完计划后进入，本人点「开工」才执行，不能关掉；看板加「待确认」列，watchdog 标出停留过久的。
     - `orchestrator_report` 增加可选字段 `executors`（用了哪些执行者、各做了什么），随 `ticket` 行进变更流，写进 Issue 时间线，只作说明，Cloister 不据此做判断。设备上的报告、交付物经 bot 工作区复制进变更流，`services/project` 照 3.7 读取，不另开回报接口。
-    - 桌面执行交付：代码类由 `cloister` 插件用 org_token 换短期 git 令牌，经 git 代理只推 `issue-<id>` 分支并开 PR；文件类在本机提交为待定 revision。云沙盒任务可由设备上的 Index 发起，带 Issue id。
+    - 桌面执行交付：代码类由成员用自己本机的 git 凭据推送 `issue-<id>` 分支并自己开 PR（连廊不持 Gitea 写凭据，SPEC 3.7）；文件类在本机提交为待定 revision。云沙盒任务可由设备上的 Index 发起，带 Issue id。
     - 策略：`daily_bot.default_primary` 默认值从 `cloud` 改为 `device`，只影响没有显式设置的组织和新成员；组织任务不设执行者白名单，`executors.local.enabled` 仍是总开关。
     - 收件分流：装了 Alcove 的成员（有已批准的设备，且注册过设备 BotInstance）按 `issue.assigned` Trigger 收件，经 `bot.turn` 到设备上的引擎，不再给他发收件邀请；成员收件端（`services/agent-inbox`、`services/agent-channels`）和 `/v1/project/dispatch/*` 只供没装 Alcove 的成员，是兜底。
 
@@ -65,7 +65,7 @@
 - F14 总 bot 扩权：bot 宿主握手按能力授权，在 `decisions` 之外加 `project.read`（读组织内全部项目，项目不能退出）、`knowledge.write`、`notify` 三项，Source 在企微群之外加项目变更与定时巡检。知识写入一律是待定 revision（`org:knowledge` 命名空间），没有免审；有知识评审权限的成员在连廊看板的「知识」页签里批准后才生效，驳回的不生效，权限由管理员在目录里授予。页签列出待评审的变更，显示与上一版的差异和总 bot 给的理由。通知经 Outbox，收件人只限与事项相关的成员。派单、执行、改 Issue 状态、批准交付（包括评论、改派、批准或驳回知识 revision）一律 403 并记审计；服务端按令牌里的 `org:bot` 身份拦，不只靠宿主。知识分级与按分类免审列为以后再定。
 - F15 Issue 层级与依赖：Issue 可带 `parent` 和 `blocked_by`（同一项目内，不许成环）。上游没完成时，下游停在受阻、不向负责人派单；最后一个上游已完成的同一事务里，下游自动回到待分派并派单，时间线记触发者 `project` 和上游 Issue。上游被关闭不会自动解除。`parent` 首期只表示归属，不联动状态。Index 把子任务升级成子 Issue 时，bot 发不出 explicit 请求（F9），所以子 Issue 落在提议，由成员本人确认后派出，创建人记为确认的人。
 - F16 派单只派给人：Issue 的负责人是成员，Cloister 不指定也不登记执行者，执行规划归负责人的 Index。`orchestrator_report` 可带 `executors`（用了哪些执行者、各做了什么），随 `ticket` 行进变更流，写进 Issue 时间线，只作说明，不影响状态、评审或看板列。设备上的报告、交付物、`executors` 经 bot 工作区复制进变更流，`services/project` 照 3.7 读取，不另开回报接口；评论、评审意见、CI 失败以 Trigger 经 `bot.turn` 送到设备上的引擎。时间线的触发者仍是成员。
-- F17 桌面执行交付：代码类，`cloister` 插件（Alcove 宿主一侧）用 org_token 换短期 git 令牌，经 git 代理只推本 Issue 本代的 `issue-<id>` 分支并开 PR；令牌只换给插件，不进执行者的环境，也不是 Gitea 凭据。文件类在本机提交待定 revision，评审、写回、基线已变的处理同 F10。设备上的 Index 可以为 Issue 派云沙盒，带 Issue id，交付同 F10、F11。
+- F17 桌面执行交付：代码类，`cloister` 插件在成员对应好的仓库代码工作区里拉起本机执行者，结束后提交并用成员自己的 git 凭据推送本 Issue 本代的 `issue-<id>` 分支，成员自己开 PR，webhook 认领后建交付单；执行者拿不到任何组织令牌。文件类在本机提交待定 revision，评审、写回、基线已变的处理同 F10。设备上的 Index 可以为 Issue 派云沙盒，带 Issue id，交付同 F10、F11。
 - F18 第 2 层默认位置与执行者：组织任务不设执行者白名单，可以用任何已登记的执行者，包括本机模式；`executors.local.enabled` 仍是总开关，关掉后本机不能执行任何任务。本机模式用用户自己的订阅，模型流量不经 Gatehouse、不做脱敏、不进组织审计，这是已知取舍；组织要管住这一点，只能关总开关，或者以后再加白名单。`daily_bot.default_primary` 默认 `device`，成员有一台已批准的设备时首次就把它注册成主力；只影响没有显式设置的组织和新加入的成员，已显式写了 `cloud` 的组织和已在云端激活的成员不自动迁移。`daily_bot.allow_local_primary` 仍有效，禁止后 Index 只在云端。
 - F19 收件分流：装了 Alcove 的成员（至少一台已批准、未撤销的设备，且这台设备注册过设备 BotInstance）收 Issue 走 `issue.assigned` Trigger，主力在本机时经 `bot.turn` 到设备上的引擎，不再给他发收件邀请；其余成员仍走收件端和 `/v1/project/dispatch/*`，是兜底，两条硬规则（确认只在已登录的看板网页上做；确认前标题和正文不进本地、不进模型）不变。判定在生成本代派单时做，不看设备是否在线；已发出的邀请不收回。
 - F20 开工须本人确认：项目 Issue 的 Router 接受并做完计划后进入「待确认」，不派任何 Worker；本人看过计划、点「开工」后进入进行中，也可以先改计划再开工，或者退回，退回则回到待分派。这一关对每个项目 Issue 都有，不能在设置里关掉。主力在本机时在 Alcove 面板上确认，主力在云端时确认卡发到客户端或企微。watchdog 标出在「待确认」停留过久的 Issue 并提醒负责人；看板有「待确认」一列。

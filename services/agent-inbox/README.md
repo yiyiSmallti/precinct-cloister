@@ -1,6 +1,6 @@
 # 连廊成员桌面收件端
 
-按 [ADR 0008](https://github.com/yiyiSmallti/precinct-charter/blob/main/docs/adr/0008-three-tiers-and-alcove-as-ade.md) 的设计，装了 Alcove 的成员（有已批准的设备，且注册过设备上的 bot 实例）不用本目录：派单以 `issue.assigned` Trigger 经 `cloister` 插件送到本机的 Index，也不再给他发这里的收件邀请。本目录这种直接投进 Codex 或 Claude Code 对话的方式降为兜底，只供没装 Alcove 的成员。这是设计，还没有实现，在那之前本目录仍是现行的收件方式。
+按 [ADR 0008](https://github.com/yiyiSmallti/precinct-charter/blob/main/docs/adr/0008-three-tiers-and-alcove-as-ade.md) 的设计，装了 Alcove 的成员（有已批准的设备，且设备上的 bot 实例 14 天内连过连廊）不用本目录：派单以 `issue.assigned` Trigger 经 `cloister` 插件送到本机的 Index，也不再给他发这里的收件邀请。本目录这种直接投进 Codex 或 Claude Code 对话的方式降为兜底，只供没装 Alcove 的成员。这一分流已实现（`services/project` 的 `offer`：这类成员直接派到设备，不建收件邀请），其余成员仍走本目录。
 
 接收器把派给当前成员的连廊任务通知送到一个明确绑定的对话。Codex 会先问“收到这个任务，是否开始？”，并显示本人确认链接。打开链接后可在看板查看派单人提供的标题和正文。只有本人在已登录的看板上确认并选择该接收器后，它才领取本代任务、发送执行内容并回报结果。同一成员的不同桌面可同时收件，由看板决定唯一执行端。
 
