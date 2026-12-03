@@ -1,6 +1,6 @@
 # Cloister 首期执行 Spec
 
-版本 0.2 · 对应 PRD 0.2（新增 3.7 项目与任务流转、M7）
+版本 0.3 · 对应 PRD 0.3（0.2 新增 3.7 项目与任务流转、M7；0.3 按 [ADR 0008](https://github.com/yiyiSmallti/precinct-charter/blob/main/docs/adr/0008-three-tiers-and-alcove-as-ade.md) 增补 3.3、3.5、3.6、3.7、M8 和第 6 节风险，标 ADR 0008 的增补都是设计，没有实现）
 
 ## 1. 技术栈
 
@@ -74,6 +74,18 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 实现说明（总 bot）：总 bot 在每用户的表里占一个伪用户 `org:bot`（冒号保证不会和企微 userid 撞），只有云端实例。企微群消息经准入（发送者须是已加入的成员；单个群每分钟超过 `WECOM_GROUP_PER_MIN` 条的丢弃）后成为它的 `wecom-group` Trigger，没有回复通道。它的引擎握手得到 `acceptMode: observe`、空的 `trustedSources`、`observedSources: ["org"]`、能力只有 `decisions`；引擎用 `decision.recorded` 上报每条 Decision，存 `org_bot_decisions`，其中"would accept"的另记审计，控制台用 `GET /v1/admin/org-bot/decisions` 查看。宿主不让它做任何事：`channel.send` 一律丢弃，日程与本机任务不支持，用它的 business token 派云端任务或投递给成员都是 403。握手里的 `acceptMode`、`observedSources` 与 `decisions` 能力、`decision.recorded` 方法是对 daily-tools 宿主接口 v1 的增补，Dovetail 的引擎都已实现。`observedSources` 是后补的：群里的人不在引擎的任何名单上，只给空的 `trustedSources` 时，引擎不问模型就把每条消息按 `not_a_member` 忽略，总 bot 什么都不评估；点名为被观察的 Source 之后，任何人的消息都只作为推断出来的候选去评估，不当显式请求。C6 有两个脚本：`e2e/c6.ts` 用引擎替身验 bot 宿主这一侧的全部行为（含刷屏上限、非成员、成员 bot 不上报）；`e2e/c6-engine.ts` 换成真实的引擎（precinct-dovetail 的 `@precinct/daily` 跑在 dsh 里，假模型），验两边真的对得上——上面这个缺口就是它第一次跑时发现的。
 
+总 bot 扩权（ADR 0008，设计，未实现）：总 bot 是三层里的第 1 层。在上面的 observe 之外，bothost 握手按能力再授予三项，作用只到提议、整理和提醒：`project.read`、`knowledge.write`、`notify`。握手仍给 `acceptMode: observe`、空的 `trustedSources`、`observedSources: ["org"]`；`capabilities` 在 `decisions` 之外加这三项。引擎经 daily-tools 宿主接口里对应的新方法使用它们（方法名实现期定），宿主只放行握手给出的能力。能力和方法是对宿主接口 v1 的增补，按次版本号发；成员的引擎握手里没有这三项，总 bot 也不复用成员引擎的 `org-tools`。
+
+驱动总 bot 的 Source 在 `wecom-group` 之外加两个（名字实现期定）：项目变更，即 `services/project` 的事件（Issue 状态转换、交付单、评审、CI、watchdog 信号），由 `services/project` 以服务令牌调 bothost 的内部端点送入；定时巡检，即 bothost 的 schedule 到点给总 bot 一条 Trigger。过去总 bot 不支持日程，这是新开的一种；巡检的周期和配置方式实现期定，引擎能不能自己建日程，ADR 0008 没写，仍按不支持。
+
+- `project.read`：只读组织内全部项目的 Issue、交付单、评审、CI 结果和 watchdog 信号，项目不能退出（用户 2026-12-02 决定）。宿主用 `org:bot` 的 business token 调 `services/project` 的只读接口，令牌只带读范围；项目没有「退出总 bot 可读范围」的开关。
+- `knowledge.write`：写组织知识，放在伪用户 `org:knowledge` 的命名空间里（同项目工作区 `project:<id>` 的做法）。所有写入一律提交为待定 revision，机制同 3.7 文件类：`revisions.state = proposed`，`parent` 是提交时的最新版本；提交时带总 bot 给的理由（字段名实现期定）。由有知识评审权限的成员在连廊看板的「知识」页签里批准后生效，批准时 parent 不是最新就返回冲突；驳回的不生效。没有免审，首期也不分级、不分类。知识评审权限由管理员在目录里授予（数据结构和控制台入口实现期定）。`org:bot` 的令牌在 sync 里只能提交 `proposed`，不能批准、驳回，也不能直接写最新版本。评审在看板「知识」页签里做（3.7）。
+- `notify`：经 Outbox 通知相关的人。消息在宿主里进收件人的 Outbox，与入队同一事务，补发、按 id 幂等和企微熔断都沿用上面。收件人只能是与事项相关的组织成员，例如 Issue 的创建人与负责人、项目负责人、有知识评审权限的成员；不发企微群（群里主动行为仍在首期外）。消息带「总 bot」来源标记，不冒充成员。停滞提醒的做法是：定时巡检或项目变更的 Trigger 到来后，总 bot 用 `project.read` 找出停滞的 Issue，再经 `notify` 发给相关的人。条数上限与同一事项去重沿用企微通道的循环保护，具体值实现期定。
+
+仍然拒绝：派单、执行、改 Issue 状态、批准交付，不因握手里多了三项能力而放宽，一律 403 并记审计。具体是：建、改、分派 Issue，改 `parent`、`blocked_by`，用它的 business token 派云端任务（`POST /v1/tasks`）或投递给成员；`task.launch` 和本机任务（上面已经不支持）；Issue 状态转换、改派；交付单的评审、批准、合并，以及待定知识 revision 的批准和驳回，包括它自己提交的。写 Issue 评论也拒绝：评论经 Subscription 直接到 Worker（F13），等于绕过派单。拦截放在两层：宿主对引擎的调用不在授权列表里就丢弃；服务端按令牌里的 `org:bot` 身份拒绝，所以引擎绕过宿主也写不进去。`channel.send` 仍一律丢弃，总 bot 发通知只走 `notify`。
+
+「形成提议」不新增写入能力，仍走 3.7 的路径：Decision 里 would accept 的在看板上成提议，人确认后才成为 Issue、才能派出。ADR 0008 的三项能力里没有建「提议」状态 Issue 这一项，所以总 bot 自己不建单。验收见 PRD C11。
+
 实现说明（退出组织，PRD F7）：access 在一个事务里把成员标为已退出、撤销其全部设备并各发 `wipe`、停用工作区密钥、删 gateway_token，并按当时的策略 `memory.on_leave` 留下一条 `leave_jobs`。bothost 的 leave worker 执行：停掉该成员的引擎连接、daily 回合进程和未结束的云端任务；策略为 `export_then_destroy` 时先把 bot 记录（Trigger、Outbox、落账、日程、本机任务、bot 工作区变更流）和编排器上的 bot 工作区打包存进 `leave_exports`；然后删除 bothost 里该成员的全部 bot 记录、设备事件日志里发给他各设备的消息与回合副本（只留撤销与 `wipe`）、sync 里的 bot 工作区变更流与租约、编排器上的 bot 工作区目录。组织工作区留在云端（归组织）。管理员移除成员走同一条路。退出后重新加入从零开始，工作区密钥用新版本；加入与退出用成员行锁串行，上一次的清理没做完时加入返回 409。
 
 导出是成员自己的记忆：随这次退出被撤销的设备用它最后一个 refresh_token 取回（`POST /v1/access/export`）；更早单独被撤销的设备（丢失、被盗）取不到。管理员能看到导出存在与大小、能删除，但只有策略 `memory.admin_access` 为 `read` 时才能读内容，被拒的读取也记审计。导出目前没有自动过期，要管理员删除。
@@ -106,48 +118,75 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 动作：每个任务的每次运行只处理一次（`watchdog_actions` 先占位，多副本和后续轮询都看得到）。暂停任务（快照、租约还给设备）→ 写审计 `watchdog.pause` → 调 bothost 的内部端点，bothost 给该成员的 Router 路由一条 `watchdog` Trigger，并直接给本人发一条带任务链接的通知（客户端和企微），不依赖模型回合。暂停请求带 `expected_run`，编排器在同一把任务锁里核对，所以针对上一次运行的结论不会停掉恢复后的新一次运行。某一步失败就从做到的那一步接着做（审计记录的 id 按任务和运行固定，重复写只有一条）；暂停已经生效但应答丢了时，重试会看到任务在同一次运行里已暂停，照常记审计并通知。
 - 健康：按 `WATCHDOG_HEALTH_MS` 探测 bothost、orchestrator，以及配置了地址的 access、sync、Gatehouse；连续 `WATCHDOG_HEALTH_FAILS` 次失败记为 down。结果存 `watchdog_health`，控制台用 `GET /v1/admin/health` 读；状态变化写审计 `watchdog.health_down` / `watchdog.health_up`。
 - 成员 bot 的 Ticket：按游标增量读各成员的 bot 变更流，只投影还开着、最新 Assignment 在跑、又不是在等人（有待回答的问题、投递失败，或最近的 report 是 waiting / ready / blocked / failed / dropped）的 Ticket。没有 report（`silent`）：在跑的 Assignment `WATCHDOG_TICKET_SILENT_S`（默认 1800）秒没有新 report，按看门狗自己的时钟算，主力设备事件流断着（bot 不在可达的地方）时不计时；回合数（`turns`）：worker 连续 `WATCHDOG_TICKET_TURNS_N`（默认 8）个回合结束（`idleAt` 前进）都没有新 report。每段安静期（同一个 Assignment、同一条最近 report）只处理一次（`watchdog_ticket_actions`）：调 bothost 的内部端点（带 `ticket_id` 和 `spell`，不带 `task_id`），给 Router 一条 `watchdog` Trigger、给本人发通知（客户端和企微），写审计 `watchdog.ticket`。只提醒，不停工作：引擎没有暂停单个 Ticket 的方法，Ticket 对应的云端任务已经由上面两条任务规则看着。
+- 待确认停留过久（ADR 0008，设计，未实现）：Issue 进入待确认后，超过 `WATCHDOG_CONFIRM_S`（名字和默认值实现期定）还没点「开工」或退回，就在看板上标出，并给负责人本人发提醒（客户端与企微），写审计。按进入待确认的时间（`issue_events`）算，每次停留只处理一次（`watchdog_actions` 占位，同上）；不自动开工，也不自动退回。上面两条 Ticket 规则只投影有在跑 Assignment 的 Ticket，待确认的不在其中，所以单列这一条。
 - 没做："沙盒 CPU 长期打满无事件"需要编排器报 cgroup 用量，目前用"长时间没有事件"代替。
 
 ### 3.6 策略
 
 - 三级：edition → department → user；合并规则"下级只能收紧"由 `services/org` 的合并函数实现，输出带版本号的策略快照；结构见架构文档 6.4。
 - 下发：Alcove `cloister` 插件轮询 + 长连接推送；Gatehouse 经 Resolve 拿到当前版本。
+- 组织任务不设执行者白名单（ADR 0008，设计，未实现）：组织任务（工作区归 `cloister` 插件的任务）可以用任何已登记的执行者，包括本机模式，策略里没有执行者白名单这一项。`executors.local.enabled` 仍是总开关，关掉后本机不能执行任何任务（`gateway-token`、`bot-gateway-token` 照现状返回 403）。宿主仍尽量约束：内置运行时和托管模式的执行者由 `cloister` 插件的拉起钩子给组织网关路由，模型流量经过 Gatehouse；工作区只读期间以只读方式拉起，`PRECINCT_ORG_BLOCKED` 时拒绝启动，不碰个人凭据；做不到只读的执行者，在只读期间不在组织工作区里拉起。这些由 Alcove 宿主执行：`task.launch` 带 `executor` 时，宿主只核对执行者是否已登记、能否满足只读要求，做不到就回 `accepted: false` 并带原因，Router 换一个或请人决定。本机模式用用户自己的订阅，模型流量不经 Gatehouse、不做脱敏、不进组织审计，Cloister 看不到也核验不了，这是已知取舍（第 6 节）；组织要管住只能关 `executors.local.enabled`，或者以后再加白名单。「组织工作区固定用 dsh」改为「可以用任何执行者」。
+- `daily_bot.default_primary`（ADR 0008，设计，未实现）：默认值从 `cloud` 改为 `device`：成员有一台已批准的设备时，首次就把它注册成主力。只影响没有显式设置这一项的组织和新加入的成员；已经显式写了 `cloud` 的组织、已经在云端激活的成员不自动迁移。`daily_bot.allow_local_primary` 仍有效，禁止后 Index 只在云端；设备离线时沿用架构文档 4.6 的排队与一键切回；云端的 Index 派本机执行者只能沿用 `local_task` 确认卡（3.7）。
 
 ### 3.7 项目与任务流转
 
-PRD 第 3 节第 11 项、F9–F13。状态机与 Gitea 流转见 [task-flow.html](task-flow.html)，服务入口、成员权限和运行配置见 [services/project](../services/project/README.md)。
+PRD 第 3 节第 11 项、F9–F13。状态机与 Gitea 流转见 [task-flow.html](task-flow.html)，服务入口、成员权限和运行配置见 [services/project](../services/project/README.md)。ADR 0008 在本节的增补（PRD 第 12 项、F14–F20）逐处标出，都是设计，没有实现；没标的是现状。
 
-**服务与数据。** 新服务 `services/project`（TS），表放在同一个 Postgres：`projects`（名称、负责人、项目工作区、策略开关）、`project_members`（成员与角色 owner / member）、`project_repos`（绑定的 Gitea 仓库）、`issues`（标题、正文、创建人、负责人、交付物类型 `file | code | answer`、是否要评审、状态、当前 `ticket_id`）、`issue_events`（时间线，只追加：状态转换、评论、交付、评审，各带触发者和时间）、`deliveries`（交付单：Issue、轮次、类型、引用——文件类是待写回的 revision，代码类是仓库和 PR 编号，答复类是正文；状态 open / changes_requested / approved / merged / closed；CI 结果）。Issue 在 Cloister 里，不放 Gitea：项目里的任务不全是代码。
+**三层里的位置（ADR 0008，设计，未实现）。** Issue 只派给人：负责人是成员，Cloister 不指定、不登记、也不需要知道执行者。负责人的 bot 就是成员的 bot（Router，ADR 0008 称 Index），默认在这位成员本机的 Alcove（`daily_bot.default_primary` 默认 `device`，见 3.6）；设备离线时沿用架构文档 4.6 的排队和一键切回云端。云端的 Index 可以派云沙盒，派本机执行者只能沿用 `local_task` 确认卡，要有设备在线、有人接下。执行规划归负责人的 Index，不归 Cloister：交给哪个执行者、拆成几步、还是请本人动手，都由它决定。本机的 dsh、Index 运行时、Pi、Codex、Claude Code 是第 3 层的执行者，不直连 Cloister：Worker 只经 `orchestrator_report` 向 Router 报告，交付由 Router 和宿主提交，时间线的触发者仍是成员。Router 是否接受仍照下文；接受并做完计划后，Issue 停在「待确认」，不派任何 Worker，本人看过计划、点「开工」才执行，这一关对每个项目 Issue 都有，不能关掉（见下文状态机）。下文的「负责人的 bot」指这个 Index；「Worker」在云端是沙盒里的 Worker，在设备上是 Index 选的执行者。
+
+**服务与数据。** 新服务 `services/project`（TS），表放在同一个 Postgres：`projects`（名称、负责人、项目工作区、策略开关）、`project_members`（成员与角色 owner / member）、`project_repos`（绑定的 Gitea 仓库）、`issues`（标题、正文、创建人、负责人、交付物类型 `file | code | answer`、是否要评审、状态、当前 `ticket_id`）、`issue_events`（时间线，只追加：状态转换、评论、交付、评审，各带触发者和时间）、`deliveries`（交付单：Issue、轮次、类型、引用——文件类是待写回的 revision，代码类是仓库和 PR 编号，答复类是正文；状态 open / changes_requested / approved / merged / closed；CI 结果）。Issue 在 Cloister 里，不放 Gitea：项目里的任务不全是代码。ADR 0008 再加（设计）：`issues.parent`（可空）；`issue_blockers`（下游 Issue、上游 Issue，对外字段叫 `blocked_by`）；`issues.blocked_reason`（`dependency` 或 `worker`，空表示没受阻）；`issue_events` 的回报事件带可选的 `executors`。
 
 **状态机。** 状态只由下表的事件推动，`services/project` 在一个事务里改 `issues.state` 并写 `issue_events`；同一事件重复到达按事件 id 幂等。
 
 | 转换 | 触发 | 来源 |
 |---|---|---|
-| 提议 → 待分派 | 人确认 | 总 bot 的 Decision（`org_bot_decisions`）里 would accept 的，可以在看板上转成提议 |
+| 提议 → 待分派 | 人确认 | 总 bot 的 Decision（`org_bot_decisions`）里 would accept 的，可以在看板上转成提议；Index 提交的子 Issue 直接落在提议，由成员本人确认，创建人记为确认的人（ADR 0008） |
 | 待分派 → 已分派 | 负责人 bot 的 Router 接受 | bot 变更流里 `issue:<id>` 的 `thread` 行订阅了一个 Ticket |
-| 已分派 → 进行中 | Assignment running | bot 变更流 |
+| 已分派 → 待确认（ADR 0008） | Router 做完计划，Ticket 停在待确认，没有在跑的 Assignment；原「已分派 → 进行中」由这一行和下一行取代，项目 Issue 都要经过待确认 | bot 变更流里 `ticket` 行的状态（字段由 Dovetail SPEC 定） |
+| 待确认 → 进行中（ADR 0008） | 本人点「开工」，Assignment running | 本人在面板或确认卡上操作，引擎采纳后写 `ticket` 行，经 bot 变更流 |
+| 待确认 → 待分派（ADR 0008） | 本人退回 | 同上；随后 `thread.stop` |
 | 进行中 ⇄ 等人 / 受阻 | Worker 报 `waiting` / `blocked`；人回复 | bot 变更流；watchdog 判停滞的同样进这一列并标记 |
 | 进行中 → 评审中 | Worker 报 `ready` 并带交付物 | bot 变更流 |
 | 进行中 → 已完成 | 答复类免评审，`ready` 即采纳 | bot 变更流 |
 | 评审中 → 进行中 | 要求修改；CI 失败 | 看板上的评审；Gitea webhook |
 | 评审中 → 已完成 | 人批准后写回 / 合并 / 采纳成功；免评审的文件类收到交付即自动批准，写回成功才算 | 看板；Gitea webhook；`services/project` 自己 |
-| → 待分派 | bot 不接；Worker 报 `failed` / `dropped`；负责人改派 | bot 变更流（不接看 `decision` 行，见下）；看板 |
+| → 待分派 | bot 不接；Worker 报 `failed` / `dropped`；负责人改派；本人在待确认里退回（ADR 0008） | bot 变更流（不接看 `decision` 行，见下）；看板 |
 | → 已关闭 | 拒绝交付；不做了 | 看板；Gitea PR 未合并就关闭 |
+| → 受阻（依赖）（ADR 0008） | 新建、人确认提议、退回、改派，本来要转入待分派，但 `blocked_by` 里还有未完成的上游 | `services/project` 自己 |
+| 受阻（依赖）→ 待分派（ADR 0008） | 最后一个未完成的上游变为已完成（自动，触发者 `project`）；或人把最后一个未完成的上游从 `blocked_by` 里删掉（触发者是这个人） | `services/project` 自己；看板 |
 
 改派、退回待分派或主动撤回时，bothost 发送 `thread.stop` 停止原代的执行。重新派单创建新 Ticket。要求修改和 CI 失败时保留原 Ticket。批准并写回、合并或采纳成功时发送 `thread.closed merged`。拒绝交付或 PR 未合并即关闭时发送 `thread.closed closed`。
+
+**待确认：开工须本人确认（ADR 0008，设计，未实现）。** Router 接受并做完计划后，Ticket 停在待确认，引擎不派任何 Worker（这是引擎一侧的约束，Dovetail SPEC 定）。本人看过计划、点「开工」才执行，也可以先改计划再开工，或者退回。这一关对每个项目 Issue 都有，没有策略开关，不能关掉。确认的地方：主力在本机时是 Alcove 面板，经 `daily` 插件转给引擎（`plan.update`，Dovetail SPEC 9.2）；主力在云端时发一张确认卡到客户端或企微，点击由 bothost 落账并经 `action.settled` 告诉引擎，做法同 3.3「改设置要人确认」，点击只能由负责人本人发出，卡片的补发和企微熔断走既有规则。点「开工」后引擎写 `ticket` 行，`services/project` 从变更流读到 Assignment running 才把 Issue 推到进行中；退回走「→ 待分派」，同样发 `thread.stop`。负责人不在时任务会停着，watchdog 标出停留过久的（3.5），不自动开工也不自动退回。服务端也把一道关：Issue 不在进行中时，`services/project` 拒绝为它换 git 令牌，带这个 `issue_id` 的 `POST /v1/tasks` 也拒绝（409），引擎一侧出错时不会越过本人确认。看板有「待确认」一列。
+
+**依赖与自动解除阻塞（ADR 0008，设计，未实现）。** `blocked_by` 是同一项目内的上游 Issue 列表，写入时检查，不许成环。只有「已完成」算上游完成，「已关闭」不算。
+
+- 转入：Issue 要转入待分派时（新建、人确认提议、退回、改派），只要有未完成的上游，就改为转入受阻，`blocked_reason = dependency`，不向负责人派单：没有 `issue.assigned` Trigger，也没有派单邀请。Worker 报的 `blocked` 记 `blocked_reason = worker`，和依赖受阻同在看板的「等人 / 受阻」列，靠原因区分；只有 `dependency` 的受阻会被自动解除，`worker` 的仍由人回复解除。
+- 解除：上游转已完成的同一个事务里（同一事件 id 重复到达幂等），`services/project` 查所有 `blocked_by` 含它的下游；下游处于 `dependency` 受阻、其余上游也都已完成的，转待分派，写 `issue_events`（触发者 `project`，带上游 Issue id），并像普通的待分派一样落一条派单命令，服务重启后从未发出的命令继续。人在看板上删掉依赖时走同一个转换，触发者是这个人。
+- 上游被关闭：不解除。下游停在受阻，看板标出「上游已关闭」，由人删依赖或关掉下游。
+- 已分派及之后：再加未完成的上游，只记录并在看板上标出，不改状态，也不停手上的活。
+- `parent`：首期只表示归属，看板按它归拢子 Issue；父子之间不联动状态（ADR 0008 没有规定父子联动）。Index 把子任务升级成子 Issue 时用它，见下「设备上的收件与回报」。
 
 **和引擎怎么连。** bothost 加一个 Source `project`，只收 `services/project` 的内部调用（服务令牌），和 client、delivery 一样以 `org` 送进引擎、原 Source 记在 `meta.cloisterSource`。与 delivery 不同：Issue 是人开的，Trigger 带 `human: true` 和创建人为 actor，所以是 explicit 请求；总 bot 的提议要人点确认后才以确认人为 actor 发出。每个 Issue 一个 Thread `issue:<id>`，Trigger 种类：`issue.assigned`（标题、正文、项目工作区或仓库；另带 Trigger 字段 `deliverable`，文件、代码类和要评审的答复类再带 `review: true`：文件、代码类即使免评审也带，交付要写回或合并之后才算完）、`issue.comment`、`issue.review`（要求修改的意见、CI 失败摘要）。Router 接受后建的 Ticket 订阅这个 Thread；带 `review` 的还以 own 方式跟随它，`ready` 不结束 Ticket，等上面的 `thread.closed`。之后的评论和评审意见经 Subscription 直接到 Worker，不再经 Eval。`services/project` 和 watchdog 一样按游标读 sync 的 bot 变更流：`issue:*` 的 `thread` 行的 `subscriptions` 给出 Ticket，`ticket` 行给出最近一次报告和交付物。Router 不接时不会有 Ticket，所以另读 `decision` 表：它按 Thread 存，`thread = issue:<id>` 的行里结论为 `ignore` 或 `unavailable` 的就是不接，`value` 里的理由写进时间线，Issue 回到待分派；结论为 `accept` 而 10 分钟内仍没有订阅的 Ticket，标异常。
 
 Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliverable` 两个可选字段；`orchestrator_report` 在 `ready` 时带 `deliverable`（`{kind: "file", paths}`、`{kind: "code", repo, branch, pr}`、`{kind: "answer", text, sources}`），随 `ticket` 行进变更流；宿主 → 引擎加 `thread.closed`、`thread.stop` 两个请求。Ticket 与 Issue 的对应不用引擎另报，`thread` 行本来就在变更流里。daily-tools 宿主接口按次版本号增补。
 
-**文件类：写回前停一下。** 现在云端任务结束就提交新 revision、把租约交回设备（3.4）。Issue 的任务改成：结束时把产出提交成**待定 revision**（`revisions.state = proposed`，`parent` 是任务开始时的 base_revision），不动工作区的最新版本；交付单显示它和 parent 的文件差异，文本逐行，Word / Excel 首期并排给两版的预览。批准时 sync 把它提升为正式 revision：parent 仍是最新版本就直接提升；不是就返回冲突，Issue 回到进行中，Trigger 里写明基线已变，Worker 在新基线上重做。被拒绝的待定 revision 保留到 Issue 关闭后再清理。免评审的文件类不跳过这一步：`services/project` 收到 `ready` 就自动批准，走同一个提升，成功才进已完成并发 `thread.closed merged`，冲突同样回到进行中。项目工作区放在伪用户 `project:<id>` 的命名空间里（同 `org:bot` 的做法），成员设备可以只读拉取；成员自己在本机改要走同样的待定 revision 和评审，首期只做云端任务这一条。
+**设备上的收件与回报（ADR 0008，设计，未实现）。** 设备上的 Index 不另开通路，就走上面「和引擎怎么连」的 `issue.assigned` Trigger：主力在本机时，bothost 经 `bot.turn` 把 Trigger 送到设备上的引擎，主力在云端时送云端引擎。评论、评审意见、CI 失败（`issue.comment`、`issue.review`）同样以 Trigger 经 `bot.turn` 送到设备引擎，要求修改仍回到同一个 Ticket。Router 是否接受、建 Ticket、选执行者、派 Worker 都在引擎里，`bot 不接` 时退回待分派，照上文不变。设备离线时 Trigger 排队，一键切回云端后由云端的 Index 接着处理（3.3）。报告、交付物和 `executors` 由引擎写在 `ticket` 行上，经 bot 工作区复制进 sync 的变更流（3.3），`services/project` 照上文按游标读取，不另开回报接口；「已分派 → 待确认 → 进行中」同样由变更流推动：计划做完的 Ticket 停在待确认，本人点「开工」后 Assignment running 才推到进行中。
+
+`orchestrator_report` 增加可选字段 `executors`（用了哪些执行者、各做了什么，格式由 Dovetail 定）。`ticket` 行的报告带它时，`services/project` 把它写进 `issue_events` 的回报事件，显示在时间线上，原样存、原样显示（长度上限实现期定），只是说明文字：不进状态机，不影响交付单、评审、看板列和完成判定，Cloister 不据此做判断。
+
+Index 把子任务升级成子 Issue 派给别人时（`parent` 指向当前 Issue），因为 bot 发不出 explicit 请求（F9），它建的子 Issue 落在提议，由成员本人在面板或看板上点确认后才派出，创建人记为确认的人；确认之前 `issue_events` 里只记这笔是这位成员的 Index 提交的。
+
+**收件端兜底与分流（ADR 0008，设计，未实现）。** 收件端（`services/agent-inbox`、`services/agent-channels`，现状已实现）和 `/v1/project/dispatch/*` 的邀请、确认、领取、回报，只供没装 Alcove 的成员，行为同现状；两条硬规则不变：确认开始只能在已登录的看板网页上完成，确认之前标题和正文不进本地、不进模型。装了 Alcove 的成员不再收到收件邀请。判定放在 `services/project` 生成本代派单的时候（新建、重新指派、依赖解除后转入待分派）：负责人至少有一台已批准、未撤销的设备，且这台设备注册过 `device:<device_id>` 的 BotInstance（装了 Alcove 并启用 `daily` 插件），就算装了 Alcove，只发 `issue.assigned` Trigger，不创建收件邀请；否则创建收件邀请。判定不看设备是否在线，离线时 Trigger 排队，不回头补发邀请。已经发出的邀请不收回，仍可确认；之后的新一代派单再按当时的状态判定。
+
+**文件类：写回前停一下。** 现在云端任务结束就提交新 revision、把租约交回设备（3.4）。Issue 的任务改成：结束时把产出提交成**待定 revision**（`revisions.state = proposed`，`parent` 是任务开始时的 base_revision），不动工作区的最新版本；交付单显示它和 parent 的文件差异，文本逐行，Word / Excel 首期并排给两版的预览。批准时 sync 把它提升为正式 revision：parent 仍是最新版本就直接提升；不是就返回冲突，Issue 回到进行中，Trigger 里写明基线已变，Worker 在新基线上重做。被拒绝的待定 revision 保留到 Issue 关闭后再清理。免评审的文件类不跳过这一步：`services/project` 收到 `ready` 就自动批准，走同一个提升，成功才进已完成并发 `thread.closed merged`，冲突同样回到进行中。项目工作区放在伪用户 `project:<id>` 的命名空间里（同 `org:bot` 的做法），成员设备可以只读拉取；成员自己在本机改要走同样的待定 revision 和评审：现状只做云端任务这一条，本机这一条按 ADR 0008 提前为设计，见下面「桌面执行交付」。
 
 文件交付的版本由宿主确定。编排器在公布文件 `ready` 事件前固化当次文件清单。Project 读取 `Assignment.report.sourceEventId`，核对云任务、事件序号、派单代次、Ticket、Assignment 和 run，再把这份清单绑定到交付轮次。Worker 随后修改工作区时，已交付的内容仍可复现。文件与代码验收见 [C9](../e2e/c9.ts) 和 [C10](../e2e/c10/run.sh)。
 
 **代码类：Gitea。**
 
 - 凭据：组织在 Gitea 里建一个 bot 账号，登记一个 OAuth2 应用，管理员在控制台授权一次。刷新令牌加密存在 `services/project`，访问令牌一小时过期（Gitea 默认 `ACCESS_TOKEN_EXPIRATION_TIME`），用时现换。Gitea 的令牌不进沙盒，也不下发到设备。
-- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `cloister-cli branch` 返回的本代分支，由代理用 bot 账号的访问令牌转发给 Gitea。首代使用 `issue-<id>`，重新分派时为新代分配独立分支。已登记的 PR 沿用其分支。首期代码类 Issue 只派云端执行；设备上的本机任务以后走同一个代理，用 org_token 换的短期令牌。
+- 推送：沙盒只放通 Gatehouse 和 Cloister API（3.4），所以 Worker 的 git remote 指向 Cloister 的 git 代理 `/cloister/git/<project>/<repo>.git`；代理用 business_token 鉴权，范围 `repo.push:<project>/<repo>`，只允许推 `cloister-cli branch` 返回的本代分支，由代理用 bot 账号的访问令牌转发给 Gitea。首代使用 `issue-<id>`，重新分派时为新代分配独立分支。已登记的 PR 沿用其分支。首期代码类 Issue 只派云端执行；设备上的执行按 ADR 0008 提前为设计，走同一个代理，由 `cloister` 插件用 org_token 换短期令牌，不进执行者的环境，见下面「桌面执行交付」。
 - 开 PR：Worker 用包装器 `cloister-cli pr open`（范围 `repo.pr:<project>/<repo>`），由 `services/project` 调 Gitea 的建 PR 接口，同时带上评审人（默认 Issue 创建人，项目可配固定评审人），正文写 Issue 链接。
 - 保护：`main` 设为保护分支，要求 PR 和至少一个批准，并开启必需的状态检查、配上 CI 的检查名（Gitea 里要单独开，只要求批准不会挡住 CI 未过或还在跑的合并）；bot 账号不在直推名单里。所以代码类不能免评审，开 Issue 时这一项固定为要评审；自动合并也就只会在 CI 通过后发生。项目绑定仓库时 `services/project` 检查这几项，包括状态检查至少配了一个检查名，不满足就拒绝绑定并说明缺哪项。
 - webhook：`POST /v1/project/gitea/webhook`，用 Gitea 的签名头校验；按 `X-Gitea-Event-Type` 分发，按项目仓库、派单代次及已登记的分支和 PR 关联 Issue：
@@ -164,11 +203,19 @@ Dovetail 侧的改动见 Dovetail SPEC 第 9 节：Trigger 加 `review`、`deliv
 
 webhook 会丢：每 5 分钟按开着的交付单向 Gitea 对一次 PR 状态，补上漏掉的事件。
 
-**看板与通知。** `GET /v1/projects/{id}/board` 返回各列的 Issue 和按负责人汇总的负载（已分派 + 进行中的数量算忙），看板页轮询或订阅客户端长连接上的 `project.changed`。看板首期做在 Alcove 里（Dovetail `cloister` 插件的页面），控制台只给管理员一个跨项目的只读总览。浏览器里另有同样功能的网页看板（project 服务的 `/board`）：成员用企微登录，只有已加入且有已获批设备的成员拿得到会话，会话与设备的 org_token 走同一套项目权限，见 `services/project/README.md`。「请评审」「被退回」「已完成」经 bothost 的 Outbox 推给相关的人，走现有的客户端与企微通道。
+**桌面执行交付（ADR 0008，设计，未实现）。** 主力在本机时，负责人的 Index 在设备上驱动本机执行者。执行者不直连 Cloister，也拿不到组织令牌：Worker 只经 `orchestrator_report` 向 Router 报告，交付由 Router 和宿主提交。
 
-**权限与策略。** 项目负责人管成员和仓库；项目成员能开 Issue、能派给项目里任何成员的 bot、能评审。策略加 `projects.enabled`（默认开）和 `projects.code.auto_merge`（默认关）。所有转换、评审、写回、合并写审计，`actor` 是人或 `project`，`on_behalf_of` 是 Issue 创建人。
+- 代码类：`cloister` 插件（在 Alcove 宿主一侧，不在执行者进程里）用 org_token 向 `services/project` 换一个短期 git 令牌（接口路径实现期定），换取时带 Issue id。`services/project` 核对调用者是该 Issue 当前代的受理人、Issue 没有结束，再签发范围为 `repo.push:<project>/<repo>` 和 `repo.pr:<project>/<repo>`、TTL ≤ 1 h 的令牌，范围与 TTL 同 3.1 的 business_token。令牌只换给插件，不进执行者的环境，与「Gitea 令牌不进沙盒」同理；它是 Cloister git 代理的令牌，不是 Gitea 凭据。成员在 Alcove 里把项目绑定的仓库对应到本机的一个组织工作区（一份 clone，这一步在 Alcove 一侧），Worker 在其中 `issue-<id>` 的 worktree 和分支上提交，推送和开 PR 由插件经 git 代理做。代理规则不变：只放行 `cloister-cli branch` 返回的本代分支，首代 `issue-<id>`，推 `main` 或别的分支一律拒绝。PR 之后的 CI、评审、合并、webhook 与云端完全相同；要求修改时 `issue.review` 经 `bot.turn` 回到设备上的引擎，同一个 Ticket 继续。
+- 文件类：项目工作区只读拉到本机（上文已允许），Worker 改的是一份副本。交付时宿主用 org_token 向 sync 提交待定 revision（`revisions.state = proposed`），`parent` 是任务开始时拉取的 base_revision；设备不能直接写最新版本。提交带 Issue id 和派工代次。引擎的 `ticket` 行报 `ready` 并带 `{kind: "file", paths}`，经变更流到 `services/project`（照上文读取），`services/project` 按 Issue id、派工代次和 Ticket 找到这份待定 revision，建交付单，Issue 转评审中；revision 编号是否写进 `deliverable`、对不上时怎么办，实现期定。待定 revision 一经提交不可变，所以不用像云端那样另外固化文件清单。其余同上文文件类：交付单显示与 parent 的差异，批准时 parent 仍是最新版本才提升，否则返回冲突，Issue 回到进行中，Trigger 里写明基线已变，由 Index 在新基线上重做。免评审的文件类同样走这一步。
+- 云沙盒：设备上的 Index 可以为 Issue 派云沙盒。`POST /v1/tasks` 加可选的 `issue_id`；带了就核对调用者是该 Issue 当前代的受理人，任务的事件和交付进该 Issue 的时间线与交付单，规则同云端执行；沙盒仍不带 Gitea 令牌。云端的 Index 可以派云沙盒，派本机执行者只能沿用 `local_task` 确认卡。
 
-**首期外。** 对外动作类交付单（批准后才执行的发通知、在业务系统里提交）；Gitea 以外的代码平台（迁移前还在用 Gogs 的，代码类按文件类处理，评审在看板上）；Issue 依赖与里程碑；成员本机改项目工作区走评审。
+ADR 0008 已没有待定项。知识分级与按分类免审列为以后再定：首期所有知识写入都要人审，量大到审不过来时再加。
+
+**看板与通知。** `GET /v1/projects/{id}/board` 返回各列的 Issue 和按负责人汇总的负载（已分派 + 进行中的数量算忙），看板页轮询或订阅客户端长连接上的 `project.changed`。看板首期做在 Alcove 里（Dovetail `cloister` 插件的页面），控制台只给管理员一个跨项目的只读总览。浏览器里另有同样功能的网页看板（project 服务的 `/board`）：成员用企微登录，只有已加入且有已获批设备的成员拿得到会话，会话与设备的 org_token 走同一套项目权限，见 `services/project/README.md`。「请评审」「被退回」「已完成」经 bothost 的 Outbox 推给相关的人，走现有的客户端与企微通道。ADR 0008（设计）：看板接口另返回每个 Issue 的 `parent`、`blocked_by` 和受阻原因，按 `parent` 归拢子 Issue；总 bot 的 `project.read` 读的就是这些只读接口（3.3）。待确认是看板的一列。看板另有「知识」页签（ADR 0008，设计）：读 sync 里 `org:knowledge` 的待定知识变更，列出待评审的变更（与上一版的差异、总 bot 给的理由），可以批准或驳回。批准、驳回经 `services/project` 调 sync，只有目录里授予了知识评审权限的成员能做，`org:bot` 不能。Alcove 里的看板页（`cloister` 插件）和网页看板（`/board`）都有这个页签。
+
+**权限与策略。** 项目负责人管成员和仓库；项目成员能开 Issue、能派给项目里任何成员（由这位成员的 Index 规划怎么做，ADR 0008）、能评审。策略加 `projects.enabled`（默认开）和 `projects.code.auto_merge`（默认关）。所有转换、评审、写回、合并写审计，`actor` 是人或 `project`，`on_behalf_of` 是 Issue 创建人。
+
+**首期外。** 对外动作类交付单（批准后才执行的发通知、在业务系统里提交）；Gitea 以外的代码平台（迁移前还在用 Gogs 的，代码类按文件类处理，评审在看板上）；Issue 里程碑；Cloister 指定或登记某台设备上的某个执行者（ADR 0008 不采纳）。Issue 依赖和成员本机改项目工作区走评审，原先列在这里，已按 ADR 0008 提前为设计（见上文）。
 
 ## 4. 里程碑
 
@@ -179,7 +226,8 @@ webhook 会丢：每 5 分钟按开着的交付单向 Gitea 对一次 PR 状态�
 - M5 组织层与审计（2 周）：目录同步、策略三级、投递、组织知识最小实现、审计查询、gateway-policy。验收 C2、C8。
 - M6 watchdog 与控制台补齐（1.5 周）。验收 C7。
 - M7 项目与任务流转（3.5 周）：`services/project` 与状态机、bothost 的 `project` Source、sync 待定 revision（1.5 周）；git 代理、Gitea 适配与 webhook（1 周）；看板接口与通知（0.5 周）；e2e（0.5 周）。验收 C9、C10。Dovetail 侧的 `deliverable` 与 Alcove 看板页另算。
-- 合计约 17 周；TS 与 Go 两人并行可压到 12 周。
+- M8 三层协作（ADR 0008，设计，7 周）：总 bot 扩权与知识（2 周）：握手按能力授权与三个宿主方法、项目变更与定时巡检两个 Source、`org:bot` 令牌在 `services/project` 与 sync 的限制及 403 审计、`notify` 入 Outbox、`org:knowledge` 命名空间与目录里的知识评审权限、知识待定 revision 的批准与驳回、看板「知识」页签；Issue 依赖、待确认与回报（1.5 周）：`parent`、`blocked_by` 与受阻原因、转入与自动解除、Index 提交的子 Issue 落在提议、「待确认」状态与看板列、云端的确认卡、watchdog 的待确认规则、`ticket` 行报告里 `executors` 进时间线；桌面执行交付与收件分流（2 周）：org_token 换短期 git 令牌与 git 代理的放行与拒绝、设备提交待定 revision 并与 `ticket` 行的 `ready` 对上、`POST /v1/tasks` 的 `issue_id`、按「有已批准设备且注册过设备 BotInstance」分流并不再给装了 Alcove 的成员发收件邀请；策略（0.5 周）：`default_primary` 默认值与首次注册设备为主力、contracts 与 policy schema 变更；e2e（1 周）：C11、C12，以及 C9、C10 的确认步骤。验收 C11、C12。Alcove 的 `task_source` 与任务面板、Index 的子 Ticket、执行者选择与待确认、`cloister` 插件的令牌换取与拉起钩子、Dovetail 宿主接口与 `orchestrator_report.executors` 的增补另算。
+- 合计约 24 周；TS 与 Go 两人并行，M1–M7 的 17 周可压到 12 周，M8 几乎都在 TS 侧，不跟着压，合计约 19 周。
 
 ## 5. 测试策略
 
@@ -193,3 +241,5 @@ webhook 会丢：每 5 分钟按开着的交付单向 Gitea 对一次 PR 状态�
 - bothost 与 Dovetail `cloister` 插件、`daily-tools` 引擎三方联调是首期最大的集成风险：先用 contracts 与假端点各自推进，M4 集中联调。
 - 项目状态靠 bot 变更流推断：引擎写变更流晚了或 Ticket 的 Thread 没写进去，看板就停在旧状态。对策：C9 断言每一步 10 秒内到看板；变更流里找不到对应 Ticket 的已分派 Issue 超过 10 分钟标异常。
 - 代码类依赖组织先从 Gogs 迁到 Gitea；迁移前代码类只能按文件类做。
+- 组织任务不设执行者白名单（ADR 0008）：选本机模式执行者的组织任务，模型流量不经 Gatehouse、不做脱敏、不进组织审计，Cloister 也看不到。对策只有关 `executors.local.enabled`，或者以后再加白名单。
+- 开工必须本人确认（ADR 0008）：负责人不在时任务会停在待确认。对策：watchdog 标出停留过久的并提醒负责人，不自动开工、不自动退回。
