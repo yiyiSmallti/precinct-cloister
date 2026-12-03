@@ -192,10 +192,19 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
       return
     }
     const paths = Array.isArray(d.paths) && d.paths.every((p: any) => typeof p === 'string') ? d.paths : proposal.entries.map((e: any) => e.path)
-    await deliver(c, flow, i, await nextRound(c, i), key, {
+    // The proposal takes the delivery's round, and the reference carries the identity preview and
+    // sync_promote_project_revision match on (its device: task, no cloud task row).
+    const round = await nextRound(c, i)
+    if (proposal.round !== round)
+      await c.query('UPDATE project_revision_proposals SET round=$2 WHERE proposal_id=$1', [proposal.proposal_id, round])
+    await deliver(c, flow, i, round, key, {
       kind: 'file',
       paths,
       proposal_id: proposal.proposal_id,
+      task_id: proposal.task_id,
+      assignment_id: proposal.assignment_id,
+      run: proposal.run,
+      device: true,
       note: typeof r.summary === 'string' ? r.summary : ''
     })
     return
@@ -233,8 +242,9 @@ async function apply(c: Client, flow: Flow, user: string, seq: string, change: a
       if (v.kind === 'ignore' && typeof v.evalId === 'string' && v.evalId.startsWith('return-') && v.threadKey?.startsWith('org:issue:')) {
         const ret = (
           await c.query(
-            `SELECT * FROM issues WHERE id=$1 AND assignee=$2 AND state IN ('awaiting','assigned','running','waiting','blocked') FOR UPDATE`,
-            [v.threadKey.slice(10), user]
+            `SELECT * FROM issues WHERE id=$1 AND assignee=$2 AND ticket_id=$3 AND trigger_id=ANY($4::text[])
+            AND state IN ('awaiting','assigned','running','waiting','blocked') FOR UPDATE`,
+            [v.threadKey.slice(10), user, v.evalId.slice('return-'.length), v.triggerIds]
           )
         ).rows[0]
         if (ret) await flow.unassign(c, ret, 'project', 'returned: ' + JSON.stringify(v.reason ?? ''))
