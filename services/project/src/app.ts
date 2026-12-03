@@ -16,8 +16,10 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const key = orgTokenPublicKey(cfg.tokenKeyPem)
   const user = (req: FastifyRequest) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl)
   const params = (req: FastifyRequest) => req.params as Record<string, string>
-  const serviceToken = Buffer.from(cfg.serviceToken)
+  // Without a service token configured, no request is a service's.
+  const serviceToken = Buffer.from(cfg.serviceToken ?? '')
   const isService = (req: FastifyRequest) => {
+    if (!serviceToken.length) return false
     const bearer = Buffer.from((req.headers.authorization ?? '').replace(/^Bearer\s+/i, ''))
     return bearer.length === serviceToken.length && timingSafeEqual(bearer, serviceToken)
   }
