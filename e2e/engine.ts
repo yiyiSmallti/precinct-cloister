@@ -33,7 +33,8 @@ export class Engine {
           this.got.push(f)
           if (this.mute.has(f.method)) continue
           const result = f.method === 'source.deliver' ? { accepted: true, duplicate: false }
-            : f.method === 'action.settled' ? { applied: f.params?.kind === 'confirm' } : { ok: true }
+            : f.method === 'action.settled' ? { applied: f.params?.kind === 'confirm' }
+            : f.method === 'plan.update' ? { applied: true } : { ok: true }
           this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, result }) + '\n')
         } else this.waiting.get(f.id)?.(f)
       }

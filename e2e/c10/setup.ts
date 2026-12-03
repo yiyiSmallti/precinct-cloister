@@ -139,6 +139,8 @@ export async function setupGitea(hookUrl: string, hookSecret: (id: number) => st
       call('POST', base + '/releases', { tag_name: version, name: version, target_commitish: 'main', draft, prerelease }),
     version: async () => await (await call('GET', '/version')).json(),
     branch: (name: string) => call('POST', base + '/branches', { new_branch_name: name, old_branch_name: 'main' }),
+    protect: (name: string, contexts: string[]) =>
+      call('POST', base + '/branch_protections', { rule_name: name, enable_status_check: true, status_check_contexts: contexts }),
     pull: async (pr: number) => (await call('GET', base + '/pulls/' + pr)).json(),
     reviews: async (pr: number) => (await call('GET', base + '/pulls/' + pr + '/reviews')).json(),
     review: (pr: number, event: string, body: string) => call('POST', base + '/pulls/' + pr + '/reviews', { event, body }),

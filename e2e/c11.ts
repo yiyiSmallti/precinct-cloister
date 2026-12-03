@@ -13,6 +13,7 @@
 // or leaves no audit record.
 //
 // Needs DATABASE_URL only. Report: e2e/report/c11.md.
+import { readFileSync } from 'node:fs'
 import pg from 'pg'
 import { chooseCloud } from './project-cloud-consent.ts'
 import { call, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
@@ -54,8 +55,15 @@ try {
   // ---------- project.read ----------
   const read = await eng.request('project.read', { view: 'issues', project: project.id })
   step('project.read returns the project\'s Issues', Array.isArray(read.result?.items) && read.result.items.some((i: any) => i.id === issue.id), read)
+  const ci = await eng.request('project.read', { view: 'ci', project: project.id })
+  step('project.read view ci answers with the project\'s pull requests (none without Gitea), not an error', Array.isArray(ci.result?.items) && !ci.error, ci)
 
   // ---------- knowledge: pending until reviewed ----------
+  // The public TLS server forwards the 知识 tab's API to services/project like the rest of the board's.
+  const conf = readFileSync(new URL('../deploy/xjr-cloister/cloister.conf', import.meta.url), 'utf8')
+  const routes = [...conf.matchAll(/location ~ (\S+) \{([^}]*)\}/g)].map(m => ({ re: new RegExp(m[1]), proxied: /proxy_pass http:\/\/127\.0\.0\.1:18085;/.test(m[2]) }))
+  const routed = ['/v1/org/knowledge/revisions', '/v1/org/knowledge/revisions/r1/approve'].map(path => routes.find(r => r.re.test(path))?.proxied === true)
+  step('deploy/xjr-cloister/cloister.conf proxies /v1/org/knowledge to services/project', routed.every(Boolean), routed)
   const w1 = await eng.request('knowledge.write', { id: 'kn_1', target: 'faq/报价', content: '报价单周五前发给客户。', reason: '本周三个 Issue 都在问报价时限' })
   const w2 = await eng.request('knowledge.write', { id: 'kn_2', target: 'faq/休假', content: '休假找人事。', reason: '群里问过一次' })
   const queue = (await knowledge('GET', '?state=proposed', member.token)).json

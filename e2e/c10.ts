@@ -14,7 +14,7 @@ import { TokenSigner } from '../services/access/src/crypto.ts'
 import { projectChanges } from '../services/project/src/projection.ts'
 import pg from 'pg'
 import { migrate } from '../services/access/src/db.ts'
-import { GiteaClient } from '../services/project/src/gitea-client.ts'
+import { ciContexts, GiteaClient } from '../services/project/src/gitea-client.ts'
 import { registerGitea } from '../services/project/src/gitea.ts'
 import { setupGitea } from './c10/setup.ts'
 
@@ -283,6 +283,17 @@ try {
   assert.equal(discovered[0].base, 'main')
   assert.equal(discovered[0].branch, branch)
   assert.equal(discovered[0].pr, pr)
+  const service = (method: string, url: string, payload?: object) =>
+    app.inject({ method: method as any, url, headers: { authorization: 'Bearer ' + cfg.serviceToken }, payload })
+  // The org bot's project.read view ci: gitea_pulls is keyed by (issue_id, generation).
+  const ciView = await service('GET', '/internal/v1/project/views/ci?project=' + project)
+  assert.equal(ciView.statusCode, 200, ciView.body)
+  assert.deepEqual(ciView.json().items.map((p: any) => [p.issue_id, p.pr, p.base]), [[issue, pr, 'main']])
+  // An engine's issue.propose from this code dispatch proposes a code sub-Issue on the same repository.
+  const proposed = await service('POST', '/internal/v1/project/propose', { ticket_id: ticket, title: 'C10 sub-issue', body: 'split', proposed_by: 'bot:worker' })
+  assert.equal(proposed.statusCode, 201, proposed.body)
+  const sub = (await db.query('SELECT kind,repo,state,parent,proposed_by FROM issues WHERE id=$1', [proposed.json().proposalId])).rows[0]
+  assert.deepEqual(sub, { kind: 'code', repo, state: 'proposed', parent: issue, proposed_by: 'bot:worker' })
   const rounds = async () =>
     (await db.query('SELECT * FROM deliveries WHERE issue_id=$1 ORDER BY round', [issue])).rows
   const firstRound = (await rounds())[0]
@@ -377,6 +388,10 @@ try {
 
   // Retargeting the PR to another base: it is no longer this Issue's delivery.
   await control.branch('release')
+  // A PR's required CI is its base branch's protection, not main's.
+  await control.protect('release', ['release-ci'])
+  assert.deepEqual(await ciContexts(readonly, repo, 'release'), ['release-ci'])
+  assert.deepEqual(await ciContexts(readonly, repo), ['manifest-json'])
   const retargeted = await member.retarget(pr, 'release')
   assert.equal(retargeted.base.ref, 'release')
   await assert.rejects(integration.reconcile(), 'a retargeted PR fails the identity check')
