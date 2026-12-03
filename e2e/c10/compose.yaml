@@ -25,13 +25,6 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
-  worker:
-    image: node:24-bookworm
-    network_mode: none
-    command: [sh, -c, "until test -f /go; do sleep .2; done; exec node /c10-worker.mjs"]
-    volumes:
-      - bus:/bus
-    tmpfs: [/worker]
   runner:
     image: node:24-bookworm
     command: [sh, -c, "until test -f /go; do sleep .2; done; exec node /runner.mjs"]
@@ -43,11 +36,7 @@ services:
       postgres: {condition: service_healthy}
       gitea: {condition: service_healthy}
       runner: {condition: service_started}
-      worker: {condition: service_started}
     environment:
       DATABASE_URL: postgresql://postgres@postgres/c10
-    volumes:
-      - bus:/bus
 volumes:
   gitea-data:
-  bus:
