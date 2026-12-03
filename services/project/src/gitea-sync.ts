@@ -155,7 +155,7 @@ export async function snapshot(
     ])
     return
   }
-  const contexts = await ciContexts(client, row.repo)
+  const contexts = await ciContexts(client, row.repo, row.base ?? 'main')
   const statuses = await client.pages(base + '/commits/' + sha + '/statuses')
   const latest = new Map<string, any>()
   for (const s of statuses.sort((a, b) => b.id - a.id)) if (!latest.has(s.context)) latest.set(s.context, s)
