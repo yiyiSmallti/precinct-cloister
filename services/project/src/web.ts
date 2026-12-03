@@ -20,7 +20,7 @@ const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
 const LOGIN_COOKIE = 'cloister_login'
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
+const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -54,6 +54,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       .send(files[name])
 
   app.get('/board', (_req, reply) => reply.redirect('/board/', 302))
+  // 接入 Agent used to be a page of its own; it is a view of the board now.
+  app.get('/board/agents', (_req, reply) => reply.redirect('/board/#/agents', 302))
   app.get('/board/', (_req, reply) => page(reply, 'index.html'))
   app.get('/board/:name', (req, reply) => {
     const { name } = req.params as { name: string }
@@ -119,7 +121,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
     if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider })
     return reply.header('cache-control', 'private, no-store').send({
-      user_id: who.org_user_id, display_name: who.display_name, session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), login, provider
+      user_id: who.org_user_id, display_name: who.display_name, session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), mcp_url: cfg.mcpUrl ?? null, login, provider
     })
   })
 

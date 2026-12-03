@@ -8,13 +8,14 @@
 // session sees a project its member is not in; a session survives sign-out, the member leaving or their last device
 // being revoked; the device path (org_token) changes.
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
 import { createHash } from 'node:crypto'
 import { call, reportDir, startCloud } from './cloud-env.ts'
 
-const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+const sha = (s: string | Buffer) => createHash('sha256').update(s).digest('hex')
 
 const members = [
   { userid: 'zhangsan', name: '张三', department: [2] },
@@ -28,7 +29,13 @@ const ok = (what: string) => {
   console.log('ok  ', what)
 }
 
-const env = await startCloud('web-board', { bothost: true, project: true, sandbox: false, fakeOrch: true, members })
+// The receiver archive and MCP address the 接入 Agent page hands to members' agents.
+const archive = join(mkdtempSync(join(tmpdir(), 'web-board-')), 'cloister-agent-clients.tar.gz')
+const archiveBytes = Buffer.from('not really a tarball, only its digest matters here')
+writeFileSync(archive, archiveBytes)
+const mcpUrl = 'https://board.example/cloister-mcp'
+const env = await startCloud('web-board', { bothost: true, project: true, sandbox: false, fakeOrch: true, members,
+  projectEnv: { CLOISTER_RECEIVER_ARCHIVE: archive, CLOISTER_MCP_PUBLIC_URL: mcpUrl } })
 const db = new pg.Client({ connectionString: env.databaseUrl })
 await db.connect()
 try {
@@ -49,9 +56,9 @@ try {
   assert.match(csp, /default-src 'none'/)
   assert.match(csp, /frame-ancestors 'none'/)
   assert.match(page.bytes.toString(), /\/board\/board\.js/)
-  for (const asset of ['board.js', 'board.css']) assert.equal((await call('GET', board + '/board/' + asset)).status, 200)
+  for (const asset of ['board.js', 'board.css', 'agents.js']) assert.equal((await call('GET', board + '/board/' + asset)).status, 200)
   assert.equal((await call('GET', board + '/board/state.json')).status, 302)
-  ok('the page and its two files are served under a CSP that allows only this origin and no framing')
+  ok('the page and its three files are served under a CSP that allows only this origin and no framing')
 
   const anonymous = await call('GET', board + '/v1/project/web/me')
   assert.equal(anonymous.status, 401)
@@ -102,6 +109,28 @@ try {
   const stored = (await db.query("SELECT count(*)::int AS n FROM web_sessions WHERE session_hash = $1", [zs.cookie!.split('=')[1]])).rows[0].n
   assert.equal(stored, 0, 'the session token itself is not stored')
   ok('WeCom sign-in through access ends on the board with an HttpOnly, SameSite=Lax session, stored only as a hash')
+
+  // ---------- 接入 Agent ----------
+  assert.equal(me.json.mcp_url, mcpUrl)
+  assert.equal(me.json.receiver_download, true)
+  const moved = await call('GET', board + '/board/agents')
+  assert.equal(moved.status, 302)
+  assert.equal(moved.headers.get('location'), '/board/#/agents')
+  assert.equal((await call('GET', board + '/v1/project/web/receiver')).status, 401)
+  const receiver = await as(zs.cookie!, 'GET', '/v1/project/web/receiver')
+  assert.equal(receiver.status, 200)
+  assert.equal(receiver.json.sha256, sha(archiveBytes))
+  assert.equal(receiver.json.size, archiveBytes.length)
+  assert.equal(receiver.json.url, '/board/agents/download/' + receiver.json.sha256)
+  const anonymousDownload = await call('GET', board + receiver.json.url)
+  assert.equal(anonymousDownload.status, 302)
+  assert.match(anonymousDownload.headers.get('location') ?? '', /^\/v1\/project\/web\/login\?return=%2Fboard%2F%23%2Fagents$/)
+  const download = await fetch(board + receiver.json.url, { headers: { cookie: zs.cookie! } })
+  assert.equal(download.status, 200)
+  assert.ok(Buffer.from(await download.arrayBuffer()).equals(archiveBytes))
+  const stale = await fetch(board + '/board/agents/download/' + '0'.repeat(64), { headers: { cookie: zs.cookie! } })
+  assert.equal(stale.status, 410)
+  ok('接入 Agent gets the MCP address from me, the archive digest only with a session, and a download pinned to that digest')
 
   for (const userid of ['wangwu', 'zhaoliu']) {
     const r = await signIn(userid)

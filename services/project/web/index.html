@@ -4,13 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>项目看板</title>
+<title>连廊</title>
 <link rel="stylesheet" href="/board/board.css">
 <script type="module" src="/board/board.js"></script>
 </head>
 <body>
+<div class="shell">
+<aside class="side" id="side" aria-label="导航" hidden></aside>
+<div class="stage" id="stage">
 <header class="top" id="top" hidden></header>
 <main id="main" aria-live="polite"></main>
+</div>
+</div>
 <div class="scrim" id="scrim" hidden></div>
 <aside class="peek" id="peek" aria-label="Issue" hidden></aside>
 <dialog id="dialog"></dialog>
