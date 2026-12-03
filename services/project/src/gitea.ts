@@ -163,10 +163,11 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
                 String(issue.upstream_id) === String(id) &&
                 String(pr.head.repo?.id) === String(id) && String(pr.base.repo?.id) === String(id) &&
                 pr.base?.ref === base) {
+              // sha stays NULL: the first snapshot sees the head arrive and emits 'opened', like a claimed row.
               await q.query(
-                `INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,sha,opened_by_human,base)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true,$9) ON CONFLICT (issue_id,generation) DO NOTHING`,
-                [issue.id, gen, issue.ticket_id, bound.project_id, bound.repo, pr.head.ref, pr.number, pr.head?.sha ?? null, base]
+                `INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,opened_by_human,base)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT (issue_id,generation) DO NOTHING`,
+                [issue.id, gen, issue.ticket_id, bound.project_id, bound.repo, pr.head.ref, pr.number, base]
               )
               rows.push({ issue_id: issue.id, generation: gen })
             }
