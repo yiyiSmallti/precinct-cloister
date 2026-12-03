@@ -748,6 +748,13 @@ try {
     assert(env.fakeOrch)
     db = new pg.Client({ connectionString: env.databaseUrl })
     await db.connect()
+    // The edition policy holds proactive WeCom pushes outside 08:00-21:00 (Asia/Shanghai); e2e/wecom.ts covers
+    // that window. The notices checked here would be held, rightly, whenever C9 runs at night, so it is lifted.
+    const policy = (path: string, body?: object) => call(body ? 'PUT' : 'GET', env!.access + path, { token: env!.adminToken, body })
+    const layer = ok(await policy('/v1/admin/policy/layers'), '读取版本策略').find((l: any) => l.level === 'edition')
+    const rules = structuredClone(layer.rules)
+    delete rules.daily_bot.proactive_push_hours
+    ok(await policy(`/v1/admin/policy/layers/edition/${layer.target}`, { rules }), '取消企微主动推送时段')
   })
   const cloud = env!
   const database = db!
