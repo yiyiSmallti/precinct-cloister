@@ -30,35 +30,63 @@ const unavailable = () => new TemporarilyUnavailableError('Cloister Project temp
 
 function loopbackRedirect(value) {
   if (typeof value!=='string' || value.length>512 ||
-      !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?\/[A-Za-z0-9._~/-]*$/.test(value)) return false;
+      !/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9]\d{0,4})?\/[A-Za-z0-9._~/-]*$/.test(value)) return false;
   try {
     const uri = new URL(value);
     return !uri.pathname.includes('//') && !value.split('/').some(p=>p==='.' || p==='..');
   } catch { return false; }
 }
-function loadRedirectPolicy(secretDir) {
-  let approved = [];
+// These files are controlled by the operator. Remote HTTPS and app callbacks
+// are registered as complete URIs; only a loopback listener can vary its port.
+function canonicalCallback(value) {
+  if (typeof value!=='string' || value.length>2048 || /[#\\\s*\p{Cc}]/u.test(value)) return null;
   try {
-    approved = JSON.parse(readFileSync(join(secretDir,'oauth-https-redirects.json'),'utf8'));
-  } catch (err) {
-    if (err.code!=='ENOENT') throw Error('Invalid OAuth HTTPS redirect configuration');
+    const uri=new URL(value);
+    if (uri.href!==value || uri.username || uri.password ||
+        ['code','state','iss','error'].some(k=>uri.searchParams.has(k))) return null;
+    return uri;
+  } catch { return null; }
+}
+function nativeCallback(value) {
+  const uri=canonicalCallback(value);
+  if (!uri || uri.origin!=='null' || !/^[a-z][a-z0-9+.-]*:\/(?!\/{2})/.test(value)) return false;
+  // Opaque browser URLs and file handlers are not application callbacks.
+  if (['about:','blob:','data:','file:','filesystem:','intent:','javascript:','vbscript:','view-source:'].includes(uri.protocol))
+    return false;
+  return !uri.port && !value.split(/[/?]/).some(part=>part==='.' || part==='..');
+}
+function pinnedCallbacks(dir, file, valid) {
+  let entries;
+  try { entries=JSON.parse(readFileSync(join(dir,file),'utf8')); }
+  catch (err) {
+    if (err.code==='ENOENT') return new Set();
+    throw Error('Invalid OAuth redirect configuration: '+file);
   }
-  function canonicalHttps(value) {
-    if (typeof value!=='string' || value.length>2048 || !value.startsWith('https://') ||
-        /[#\\\s*]/.test(value) || value.split('/')[2].includes('@')) return false;
-    try {
-      const url=new URL(value);
-      return url.href===value && !url.username && !url.password &&
-        !['code','state','iss','error'].some(k=>url.searchParams.has(k));
-    } catch { return false; }
-  }
-  if (!Array.isArray(approved) || !approved.every(canonicalHttps)) throw Error('Invalid OAuth HTTPS redirect configuration');
-  const https=new Set(approved);
+  if (!Array.isArray(entries) || !entries.every(valid)) throw Error('Invalid OAuth redirect configuration: '+file);
+  return new Set(entries);
+}
+function loadRedirectPolicy(secretDir) {
+  const https=pinnedCallbacks(secretDir,'oauth-https-redirects.json',value=>canonicalCallback(value)?.protocol==='https:');
+  const native=pinnedCallbacks(secretDir,'oauth-native-redirects.json',nativeCallback);
+  const pinned=value=>https.has(value) || native.has(value);
   return {
-    valid:value=>https.has(value) || loopbackRedirect(value),
-    matches:(requested,registered)=>https.has(requested) ? requested===registered :
+    valid:value=>pinned(value) || loopbackRedirect(value),
+    matches:(requested,registered)=>pinned(requested) || pinned(registered) ? requested===registered :
       loopbackRedirect(requested) && loopbackRedirect(registered) && redirectUriMatches(requested,registered)
   };
+}
+function redirectMetadataError(uris,policy) {
+  if (!Array.isArray(uris) || !uris.length || uris.length>8)
+    return 'redirect_uris must be an array containing 1 to 8 callback URIs';
+  if (!uris.every(policy.valid))
+    return 'redirect_uris must use an HTTP or HTTPS loopback callback or an exact callback URI approved by the operator';
+  return null;
+}
+function callbackSource(value) {
+  const uri=new URL(value);
+  // Custom application schemes have no web origin. CSP expects a scheme
+  // source here, and the member should see the protocol that will open.
+  return uri.origin==='null' ? uri.protocol : uri.origin;
 }
 function clientRedirect(res, flow, fields) {
   const query=new URLSearchParams(fields);
@@ -69,12 +97,16 @@ function clientRedirect(res, flow, fields) {
   res.status(303).set('Location',flow.redirect+separator+query.toString()).end();
 }
 function clientMetadata(input, redirects) {
+  const redirectError=redirectMetadataError(input.redirect_uris,redirects);
+  if (redirectError) throw new InvalidClientMetadataError(redirectError);
   const name = input.client_name ?? 'Local MCP client';
-  if (typeof name!=='string' || !name.trim() || name.length>100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
-      input.token_endpoint_auth_method!=='none' || !input.redirect_uris?.length || input.redirect_uris.length>8 ||
-      !input.redirect_uris.every(redirects.valid) || (input.scope && input.scope!=='mcp') ||
-      input.grant_types?.some(t=>!['authorization_code','refresh_token'].includes(t)) ||
-      input.response_types?.some(t=>t!=='code')) throw new InvalidClientMetadataError('Unsupported public client metadata');
+  if (typeof name!=='string' || !name.trim() || name.length>100 || /[\p{Cc}\p{Cf}]/u.test(name))
+    throw new InvalidClientMetadataError('client_name must contain 1 to 100 displayable characters');
+  if (input.token_endpoint_auth_method!=='none') throw new InvalidClientMetadataError('token_endpoint_auth_method must be none');
+  if (input.scope && input.scope!=='mcp') throw new InvalidClientMetadataError('scope must be mcp');
+  if (input.grant_types?.some(t=>!['authorization_code','refresh_token'].includes(t)))
+    throw new InvalidClientMetadataError('grant_types may contain only authorization_code and refresh_token');
+  if (input.response_types?.some(t=>t!=='code')) throw new InvalidClientMetadataError('response_types may contain only code');
   return {client_id:input.client_id, client_id_issued_at:input.client_id_issued_at,
     client_name:name.trim(), redirect_uris:input.redirect_uris, scope:'mcp',
     token_endpoint_auth_method:'none', grant_types:['authorization_code','refresh_token'],response_types:['code']};
@@ -111,7 +143,7 @@ function consentPage(data, confirmedMember=false) {
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title><main><h1>${title}</h1>${account}
 <dl><dt>客户端自报名称</dt><dd>${escapeHtml(data.name)}</dd><dt>客户端 ID</dt><dd>${escapeHtml(data.client)}</dd>
-<dt>回调来源</dt><dd>${escapeHtml(new URL(data.redirect).origin)}</dd><dt>完整回调 URI</dt><dd>${escapeHtml(data.redirect)}</dd>
+<dt>回调来源</dt><dd>${escapeHtml(callbackSource(data.redirect))}</dd><dt>完整回调 URI</dt><dd>${escapeHtml(data.redirect)}</dd>
 <dt>资源</dt><dd>${resource}</dd><dt>授权范围</dt><dd><code>mcp</code>：以该成员的现有权限调用连廊原生工具，包括访问项目和派工。授权最迟在本次看板会话到期时结束。</dd></dl>
 <form method="post" action="${confirmedMember ? finish : path+'/consent'}"><input type="hidden" name="csrf" value="${escapeHtml(data.csrf)}">
 <button name="decision" value="deny">拒绝</button> <button name="decision" value="allow">${confirmedMember ? '确认并授权' : '同意并使用连廊看板登录'}</button></form></main></html>`;
@@ -209,8 +241,9 @@ export function installAuth(app, {
   });
   const form = express.urlencoded({extended:false,limit:'8kb',parameterLimit:16});
   routes.post('/register',express.json({limit:'8kb'}),(req,res,next)=>{
-    if (!req.is('application/json') || !Array.isArray(req.body?.redirect_uris) ||
-        !req.body.redirect_uris.every(redirects.valid)) return jsonError(res,400,'invalid_client_metadata');
+    const description=req.is('application/json') ? redirectMetadataError(req.body?.redirect_uris,redirects) :
+      'Client registration requires an application/json request body';
+    if (description) return res.status(400).json({error:'invalid_client_metadata',error_description:description});
     req.body.token_endpoint_auth_method ??= 'none';
     next();
   });
@@ -257,7 +290,7 @@ export function installAuth(app, {
     const session=binding(req);
     const data=session && store.pending('consent',session,session);
     if (!data || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
-    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+new URL(data.redirect).origin);
+    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+callbackSource(data.redirect));
     // Chrome serializes Origin as null on form navigation under no-referrer.
     // Keep the same-origin POST verifiable and omit referrers to other origins.
     res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data));
@@ -276,7 +309,7 @@ export function installAuth(app, {
     res.status(303).set('Location',finish).end();
   });
   function showMember(res,data) {
-    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+new URL(data.redirect).origin);
+    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+callbackSource(data.redirect));
     res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data,true));
   }
   function finishError(res,error) {

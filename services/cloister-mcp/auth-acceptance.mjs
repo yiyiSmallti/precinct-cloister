@@ -25,6 +25,10 @@ const work=await mkdtemp('/tmp/cloister-member-auth-');
 const origin='https://xjrckj.com:18081',resource=origin+'/cloister-mcp',issuer=resource+'/oauth';
 const finish='/cloister-mcp/oauth/finish';
 const callback='http://127.0.0.1:43567/callback';
+const nativeCallback='com.example.cloister-acceptance:/oauth/callback';
+const otherNativeCallback='com.example.cloister-acceptance:/oauth/other';
+const httpsCallback='https://callback.example.invalid/oauth?channel=desktop&flow=mcp';
+const otherHttpsCallback='https://callback.example.invalid/oauth?channel=other&flow=mcp';
 const opaque=()=>randomBytes(32).toString('base64url');
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const me='00013';
@@ -83,14 +87,27 @@ async function boardLogin(location,member,refuseDevice=false) {
 async function form(path,cookie,params) {
   return call(issuer+'/'+path,{method:'POST',headers:{Origin:origin,Cookie:cookie},body:new URLSearchParams(params)});
 }
-async function beginConsent(decision,previous,authorizationUrl=target) {
+function readConsent(page,html,metadata) {
+  const {redirect=callback,name=provider.clientMetadata.client_name,formSource}=metadata;
+  const escapedRedirect=redirect.replaceAll('&','&amp;');
+  check(page.status===200 && html.includes('<dd>'+escapedRedirect+'</dd>') &&
+    html.includes('<dd>'+name+'</dd>') && html.includes('<dd>'+resource+'</dd>'),'per-client consent');
+  if(formSource) {
+    const formAction=page.headers.get('content-security-policy')?.split(';')
+      .map(directive=>directive.trim().split(/\s+/)).find(([name])=>name==='form-action');
+    check(formAction?.length===3 && formAction.includes("'self'") && formAction.includes(formSource) &&
+      html.includes('<dd>'+formSource+'</dd>') && !html.includes('<dd>null</dd>'),'private scheme in consent and CSP form-action');
+  }
+  const csrf=html.match(/name="csrf" value="([\w-]+)"/)?.[1];
+  check(csrf,'consent CSRF');
+  return csrf;
+}
+async function beginConsent(decision,previous,authorizationUrl=target,metadata={}) {
   const start=await call(authorizationUrl,{headers:previous ? {Cookie:previous} : {}});
   check(start.status===303,'OAuth authorize');
   const binding=takeCookie(start,'cloister_mcp_oauth');
   const page=await call(start.headers.get('location'),{headers:{Cookie:binding}});
-  const html=await page.text();
-  check(html.includes(callback) && html.includes('Cloister member acceptance') && html.includes(resource),'per-client consent');
-  const csrf=html.match(/name="csrf" value="([\w-]+)"/)?.[1];
+  const csrf=readConsent(page,await page.text(),metadata);
   const approved=await form('consent',binding,{decision,csrf});
   check(approved.status===303,'consent decision');
   return approved;
@@ -104,8 +121,8 @@ function loginHandoff(result) {
   check(result.headers.getSetCookie().some(line=>line.includes('Max-Age=86400;')),'waiting cookie lasts one day');
   return {login,attempt,binding:takeCookie(result,'cloister_mcp_oauth')};
 }
-async function consent(boardCookie,decision='allow',loginDenied=false) {
-  const approved=await beginConsent(decision);
+async function consent(boardCookie,decision='allow',loginDenied=false,metadata={}) {
+  const approved=await beginConsent(decision,undefined,metadata.url,metadata);
   if(decision==='deny') {
     check(new URL(approved.headers.get('location')).searchParams.get('error')==='access_denied','denial before board login');
     return;
@@ -133,7 +150,7 @@ async function consent(boardCookie,decision='allow',loginDenied=false) {
   check(result.status===200,'member confirmation');
   const identityPage=await result.text();
   check(identityPage.includes(me) && identityPage.includes('确认连廊成员身份'),'actual member displayed');
-  return {binding:takeCookie(result,'cloister_mcp_oauth'),boardCookie,csrf:identityPage.match(/name="csrf" value="([\w-]+)"/)?.[1]};
+  return {binding:takeCookie(result,'cloister_mcp_oauth'),boardCookie,csrf:readConsent(result,identityPage,metadata)};
 }
 async function grant(flow) {
   const result=await form('finish',flow.binding+'; '+flow.boardCookie,{decision:'allow',csrf:flow.csrf});
@@ -142,6 +159,109 @@ async function grant(flow) {
   check(uri.origin+uri.pathname===callback && uri.searchParams.get('state')===clientState,'downstream callback');
   check(await sdk({authorizationCode:uri.searchParams.get('code')})==='AUTHORIZED','SDK code exchange');
   return tokens;
+}
+function registerClient(metadata) {
+  return call(issuer+'/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)});
+}
+async function redirectFlow(label,registered,redirect,mismatch,formSource) {
+  const name='Cloister redirect acceptance';
+  const registration=await registerClient({client_name:name,redirect_uris:[registered],token_endpoint_auth_method:'none'});
+  check(registration.status===201,'DCR returned HTTP '+registration.status);
+  const info=await registration.json();
+  check(info.client_id && info.token_endpoint_auth_method==='none' && !('client_secret' in info) &&
+    info.redirect_uris?.length===1 && info.redirect_uris[0]===registered,'public client registered its callback');
+
+  const verifier=opaque(),state=opaque();
+  const url=new URL(issuer+'/authorize');
+  url.search=new URLSearchParams({response_type:'code',client_id:info.client_id,redirect_uri:redirect,
+    code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256',state,resource});
+  const wrong=new URL(url);
+  wrong.searchParams.set('redirect_uri',mismatch);
+  const denied=await call(wrong);
+  check(denied.status===400 && !denied.headers.has('location') &&
+    (await denied.json()).error==='invalid_request','authorize rejects a mismatched redirect_uri');
+
+  const flow=await consent(null,'allow',false,{url,name,redirect,formSource});
+  const result=await form('finish',flow.binding+'; '+flow.boardCookie,{decision:'allow',csrf:flow.csrf});
+  check(result.status===303,'member confirmation sends a callback redirect');
+  // Stop at Location. The harness does not follow the callback or invoke an OS scheme handler.
+  const location=result.headers.get('location');
+  check(location?.startsWith(redirect+(redirect.includes('?') ? '&' : '?')),'303 Location preserves the exact callback');
+  const destination=new URL(location);
+  const code=destination.searchParams.get('code');
+  check(/^[\w-]{43}$/.test(code ?? '') && destination.searchParams.get('state')===state &&
+    destination.searchParams.get('iss')===issuer && !destination.searchParams.has('error'),'callback carries code, state and issuer');
+  const original=new URL(redirect);
+  for (const key of ['code','state','iss']) {
+    check(destination.searchParams.getAll(key).length===1,'one callback parameter: '+key);
+    destination.searchParams.delete(key);
+  }
+  check(destination.href===original.href,'303 Location matches the authorized callback');
+
+  const exchange=(redirect_uri,code_verifier)=>form('token','',{grant_type:'authorization_code',client_id:info.client_id,
+    redirect_uri,code,code_verifier,resource});
+  // For loopback, the registered port is valid at authorize. The code binds the actual port.
+  const wrongTokenRedirect=registered===redirect ? mismatch : registered;
+  const invalidExchange=await exchange(wrongTokenRedirect,verifier);
+  check(invalidExchange.status===400 && (await invalidExchange.json()).error==='invalid_grant',
+    'token rejects a mismatched redirect_uri (HTTP '+invalidExchange.status+')');
+  const redeemed=await exchange(redirect,verifier);
+  check(redeemed.status===200,'PKCE token exchange returned HTTP '+redeemed.status);
+  const token=await redeemed.json();
+  check(token.token_type?.toLowerCase()==='bearer' && token.access_token && token.refresh_token,'issued MCP token pair');
+  check((await initialize(token.access_token)).status===200,'the issued bearer initializes the real MCP receiver');
+  const identity=await as.resolveBearer(token.access_token);
+  check(identity?.member===me && flow.boardCookie==='cloister_board='+identity.session,'token uses the signed-in member session');
+  console.log('PASS Issue #48 '+label+': DCR, authorize, consent, member login, 303 Location and PKCE token; callback navigation and OS launch untested.');
+}
+async function rejectedRedirectRegistration(metadata) {
+  const marker='untrusted-dcr-acceptance-input';
+  const response=await registerClient({client_name:marker,token_endpoint_auth_method:'none',...metadata});
+  check(response.status===400 && !response.headers.has('location'),'DCR rejects callback metadata with HTTP 400');
+  const body=await response.text();
+  const error=JSON.parse(body);
+  check(!body.includes(marker),'DCR error does not echo client input');
+  check(error.error==='invalid_client_metadata' && typeof error.error_description==='string' &&
+    /\bredirect_uris\b/.test(error.error_description),'DCR error_description identifies redirect_uris');
+}
+async function redirectAcceptance() {
+  let failures=0;
+  async function run(label,action) {
+    try { await action(); }
+    catch (error) {
+      if (!(error instanceof CheckError)) throw error;
+      failures++;
+      console.error('FAIL Issue #48 '+label+': '+error.message);
+    }
+  }
+  for (const scheme of ['http','https']) {
+    for (const host of ['localhost','127.0.0.1','[::1]']) {
+      const base=scheme+'://'+host;
+      const label=scheme+' '+host;
+      await run(label,()=>redirectFlow(label,base+':43567/oauth/callback',base+':43568/oauth/callback',base+':43568/oauth/other'));
+    }
+  }
+  await run('configured native redirect',()=>redirectFlow('configured native redirect',nativeCallback,nativeCallback,
+    otherNativeCallback,new URL(nativeCallback).protocol));
+  for (const redirect of ['workbuddy://oauth/callback','vscode://workbuddy/oauth/callback']) {
+    const scheme=new URL(redirect).protocol;
+    await run('configured '+scheme+' desktop callback',()=>redirectFlow('configured '+redirect,redirect,redirect,redirect+'/other',scheme));
+  }
+  await run('configured remote HTTPS',()=>redirectFlow('configured remote HTTPS',httpsCallback,httpsCallback,otherHttpsCallback));
+
+  const invalidRegistrations=[
+    ['missing redirect_uris',{}],
+    ['empty redirect_uris',{redirect_uris:[]}],
+    ['unconfigured native redirect',{redirect_uris:['com.example.cloister-acceptance:/untrusted-dcr-acceptance-input']}],
+    ['unconfigured remote HTTPS',{redirect_uris:['https://callback.example.invalid/untrusted-dcr-acceptance-input']}]
+  ];
+  for (const [label,metadata] of invalidRegistrations) {
+    await run(label,async()=>{
+      await rejectedRedirectRegistration(metadata);
+      console.log('PASS Issue #48 '+label+': DCR returns an actionable redirect_uris error without echoing input.');
+    });
+  }
+  check(failures===0,failures+' redirect regression cases failed');
 }
 async function forgeLogin(location) {
   const url=new URL(location,origin);
@@ -459,6 +579,8 @@ try {
   sql=new pg.Client({connectionString:env.databaseUrl});await sql.connect();
   await startEnrollmentProject();
   await writeFile(join(work,'oauth-key'),randomBytes(32),{mode:0o600});
+  await writeFile(join(work,'oauth-native-redirects.json'),JSON.stringify([nativeCallback,otherNativeCallback,'workbuddy://oauth/callback','vscode://workbuddy/oauth/callback']),{mode:0o600});
+  await writeFile(join(work,'oauth-https-redirects.json'),JSON.stringify([httpsCallback,otherHttpsCallback]),{mode:0o600});
   await startAuthorizationServer();
   const options={secretDir:work,projectUrl:env.project,fetchImpl:boardFetch};
   // A second receiver uses its own SQLite connection against the same token families.
@@ -521,8 +643,7 @@ try {
   check(!await as.resolveBearer(granted.access_token),'old access discarded');
 
   stage='refresh overlap across receivers and replay';
-  const registered=await call(issuer+'/register',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(provider.clientMetadata)});
+  const registered=await registerClient(provider.clientMetadata);
   check(registered.status===201,'second public client');
   const otherClient=(await registered.json()).client_id;
   await expectInvalid(await refresh(granted.refresh_token,local,otherClient));
@@ -582,6 +703,8 @@ try {
   await expectInvalid(await refreshing);
   await expectInvalid(await refresh(beforeLogout.refresh_token));
   console.log('PASS WeCom/native OAuth: SDK login, consent, browser-bound denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation and in-flight logout.');
+  stage='Issue #48 redirect acceptance';
+  await redirectAcceptance();
 } catch(error) {
   // The OAuth SDK and browser transports may include sensitive URLs in exception messages.
   console.error('FAIL '+stage+(error instanceof CheckError ? ': '+error.message : ' ('+error.name+')'));process.exitCode=1;
