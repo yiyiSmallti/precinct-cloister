@@ -7,6 +7,7 @@ import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { DatabaseSync } from 'node:sqlite';
+import { sendConsentPage } from './consent-page.mjs';
 import { boardAuthorization, boardSessionPattern, BoardStatus } from './auth-board.mjs';
 import { hash, now, opaque, openOAuthStore } from '../gitea-mcp/oauth-store.mjs';
 
@@ -87,12 +88,6 @@ function redirectMetadataError(uris,policy) {
     return new InvalidRedirectUriError('redirect_uris must use an HTTP or HTTPS loopback callback or an exact callback URI approved by the operator');
   return null;
 }
-function callbackSource(value) {
-  const uri=new URL(value);
-  // Custom application schemes have no web origin. CSP expects a scheme
-  // source here, and the member should see the protocol that will open.
-  return uri.origin==='null' ? uri.protocol : uri.origin;
-}
 function clientRedirect(res, flow, fields) {
   const query=new URLSearchParams(fields);
   if (flow.state) query.set('state',flow.state);
@@ -137,21 +132,6 @@ function validTarget(params) {
 }
 function safeState(state) {
   return state===undefined || (typeof state==='string' && state.length<=1024 && /^[\x21-\x7e]+$/.test(state));
-}
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
-}
-function consentPage(data, confirmedMember=false) {
-  const title=confirmedMember ? '确认连廊成员身份' : '授权连廊 MCP 客户端';
-  const account=confirmedMember ? `<p>将使用连廊成员 <strong>${escapeHtml(data.display)}</strong>（<code>${escapeHtml(data.member)}</code>）完成授权。</p>` :
-    '<p>请核对发起登录的客户端和回调地址。同意后将使用连廊看板登录，并确认实际成员身份。</p>';
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title><main><h1>${title}</h1>${account}
-<dl><dt>客户端自报名称</dt><dd>${escapeHtml(data.name)}</dd><dt>客户端 ID</dt><dd>${escapeHtml(data.client)}</dd>
-<dt>回调来源</dt><dd>${escapeHtml(callbackSource(data.redirect))}</dd><dt>完整回调 URI</dt><dd>${escapeHtml(data.redirect)}</dd>
-<dt>资源</dt><dd>${resource}</dd><dt>授权范围</dt><dd><code>mcp</code>：以该成员的现有权限调用连廊原生工具，包括访问项目和派工。授权最迟在本次看板会话到期时结束。</dd></dl>
-<form method="post" action="${confirmedMember ? finish : path+'/consent'}"><input type="hidden" name="csrf" value="${escapeHtml(data.csrf)}">
-<button name="decision" value="deny">拒绝</button> <button name="decision" value="allow">${confirmedMember ? '确认并授权' : '同意并使用连廊看板登录'}</button></form></main></html>`;
 }
 function jsonError(res, status, error) { return res.status(status).json({error}); }
 
@@ -295,10 +275,7 @@ export function installAuth(app, {
     const session=binding(req);
     const data=session && store.pending('consent',session,session);
     if (!data || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
-    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+callbackSource(data.redirect));
-    // Chrome serializes Origin as null on form navigation under no-referrer.
-    // Keep the same-origin POST verifiable and omit referrers to other origins.
-    res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data));
+    return sendConsentPage(res,data,{resource,action:path+'/consent'});
   });
   routes.post('/consent',form,(req,res)=>{
     if (req.headers.origin!==origin || !req.is('application/x-www-form-urlencoded')) return jsonError(res,403,'access_denied');
@@ -314,8 +291,7 @@ export function installAuth(app, {
     res.status(303).set('Location',finish).end();
   });
   function showMember(res,data) {
-    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+callbackSource(data.redirect));
-    res.set('Referrer-Policy','same-origin').type('html').send(consentPage(data,true));
+    return sendConsentPage(res,data,{resource,action:finish,confirmedMember:true});
   }
   function finishError(res,error) {
     const status=error instanceof BoardStatus ? error.status : 503;

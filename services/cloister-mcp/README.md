@@ -48,7 +48,7 @@ WorkBuddy Windows 5.9.3 和 5.11.3 的桌面自定义 MCP 实现会识别 `inval
 ```sh
 tar -czf - services/cloister-mcp/Dockerfile services/cloister-mcp/compose.yaml \
   services/cloister-mcp/server.mjs services/cloister-mcp/dispatch.mjs services/cloister-mcp/project.mjs \
-  services/cloister-mcp/auth.mjs services/cloister-mcp/auth-board.mjs \
+  services/cloister-mcp/auth.mjs services/cloister-mcp/auth-board.mjs services/cloister-mcp/consent-page.mjs \
   services/cloister-mcp/directory.mjs services/cloister-mcp/forge.mjs services/cloister-mcp/forge-connector.mjs \
   services/cloister-mcp/npm/package*.json services/gitea-mcp/oauth-store.mjs |
   ssh xjr 'sudo -n /srv/cloister/mcp/deploy.sh'
