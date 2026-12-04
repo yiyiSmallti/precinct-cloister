@@ -75,11 +75,16 @@ function loadRedirectPolicy(secretDir) {
       loopbackRedirect(requested) && loopbackRedirect(registered) && redirectUriMatches(requested,registered)
   };
 }
+// RFC 7591 section 3.2.2 distinguishes a rejected callback from other
+// registration metadata. Desktop clients use this code to retry on loopback.
+class InvalidRedirectUriError extends InvalidClientMetadataError {
+  static errorCode = 'invalid_redirect_uri';
+}
 function redirectMetadataError(uris,policy) {
   if (!Array.isArray(uris) || !uris.length || uris.length>8)
-    return 'redirect_uris must be an array containing 1 to 8 callback URIs';
+    return new InvalidClientMetadataError('redirect_uris must be an array containing 1 to 8 callback URIs');
   if (!uris.every(policy.valid))
-    return 'redirect_uris must use an HTTP or HTTPS loopback callback or an exact callback URI approved by the operator';
+    return new InvalidRedirectUriError('redirect_uris must use an HTTP or HTTPS loopback callback or an exact callback URI approved by the operator');
   return null;
 }
 function callbackSource(value) {
@@ -98,7 +103,7 @@ function clientRedirect(res, flow, fields) {
 }
 function clientMetadata(input, redirects) {
   const redirectError=redirectMetadataError(input.redirect_uris,redirects);
-  if (redirectError) throw new InvalidClientMetadataError(redirectError);
+  if (redirectError) throw redirectError;
   const name = input.client_name ?? 'Local MCP client';
   if (typeof name!=='string' || !name.trim() || name.length>100 || /[\p{Cc}\p{Cf}]/u.test(name))
     throw new InvalidClientMetadataError('client_name must contain 1 to 100 displayable characters');
@@ -241,9 +246,9 @@ export function installAuth(app, {
   });
   const form = express.urlencoded({extended:false,limit:'8kb',parameterLimit:16});
   routes.post('/register',express.json({limit:'8kb'}),(req,res,next)=>{
-    const description=req.is('application/json') ? redirectMetadataError(req.body?.redirect_uris,redirects) :
-      'Client registration requires an application/json request body';
-    if (description) return res.status(400).json({error:'invalid_client_metadata',error_description:description});
+    const error=req.is('application/json') ? redirectMetadataError(req.body?.redirect_uris,redirects) :
+      new InvalidClientMetadataError('Client registration requires an application/json request body');
+    if (error) return res.status(400).json(error.toResponseObject());
     req.body.token_endpoint_auth_method ??= 'none';
     next();
   });

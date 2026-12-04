@@ -33,7 +33,9 @@ MCP 授权与原生看板会话绑定。退出对应看板会话、组织成员�
 ["workbuddy://oauth/callback"]
 ```
 
-例如，客户端若实际上报 `vscode://workbuddy/oauth/callback`，应登记该完整地址。配置中的地址按完整 URI 匹配；客户端仍需在授权码交换时提供同一回调和 S256 PKCE verifier。DCR 返回 `invalid_client_metadata` 时，可以查看响应的 `error_description` 判断是否需要核对 `redirect_uris`。私有协议的选择参见 [RFC 8252 §7.1](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.1)。
+例如，客户端若实际上报 `vscode://workbuddy/oauth/callback`，应登记该完整地址。配置中的地址按完整 URI 匹配；客户端仍需在授权码交换时提供同一回调和 S256 PKCE verifier。未获准的回调返回 HTTP 400 和 `invalid_redirect_uri`；缺少回调或数组为空时返回 `invalid_client_metadata`。两者都在 `error_description` 中指出 `redirect_uris`。私有协议的选择参见 [RFC 8252 §7.1](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.1)。
+
+WorkBuddy Windows 5.9.3 和 5.11.3 的桌面自定义 MCP 实现会识别 `invalid_redirect_uri`：如果先尝试的应用深链被拒，客户端可再用 `http://127.0.0.1:<动态端口>/oauth/callback` 发起注册。因此，可直接使用其回环重试；如需直接唤起应用，运维应以该实例注册时实际使用的完整深链为准。[WorkBuddy 发行归档](https://www.codebuddy.cn/docs/workbuddy/Download-History) · [RFC 7591 §3.2.2](https://www.rfc-editor.org/rfc/rfc7591.html#section-3.2.2)
 
 支持手工填写公共客户端 ID 的 Agent 也可使用预注册：运维用应用实际的 `redirect_uris`、`client_name` 和 `token_endpoint_auth_method: "none"` 向授权服务器元数据中的 `registration_endpoint` 提交一次注册，把返回的 `client_id` 填入 Agent。后续连接复用该 ID 并照常完成 PKCE 和成员授权。该服务只签发公共客户端 ID。
 

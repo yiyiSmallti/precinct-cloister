@@ -163,8 +163,7 @@ async function grant(flow) {
 function registerClient(metadata) {
   return call(issuer+'/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(metadata)});
 }
-async function redirectFlow(label,registered,redirect,mismatch,formSource) {
-  const name='Cloister redirect acceptance';
+async function redirectFlow(label,registered,redirect,mismatch,formSource,name='Cloister redirect acceptance') {
   const registration=await registerClient({client_name:name,redirect_uris:[registered],token_endpoint_auth_method:'none'});
   check(registration.status===201,'DCR returned HTTP '+registration.status);
   const info=await registration.json();
@@ -214,14 +213,14 @@ async function redirectFlow(label,registered,redirect,mismatch,formSource) {
   check(identity?.member===me && flow.boardCookie==='cloister_board='+identity.session,'token uses the signed-in member session');
   console.log('PASS Issue #48 '+label+': DCR, authorize, consent, member login, 303 Location and PKCE token; callback navigation and OS launch untested.');
 }
-async function rejectedRedirectRegistration(metadata) {
+async function rejectedRedirectRegistration(metadata,expectedCode) {
   const marker='untrusted-dcr-acceptance-input';
   const response=await registerClient({client_name:marker,token_endpoint_auth_method:'none',...metadata});
   check(response.status===400 && !response.headers.has('location'),'DCR rejects callback metadata with HTTP 400');
   const body=await response.text();
   const error=JSON.parse(body);
   check(!body.includes(marker),'DCR error does not echo client input');
-  check(error.error==='invalid_client_metadata' && typeof error.error_description==='string' &&
+  check(error.error===expectedCode && typeof error.error_description==='string' &&
     /\bredirect_uris\b/.test(error.error_description),'DCR error_description identifies redirect_uris');
 }
 async function redirectAcceptance() {
@@ -250,17 +249,27 @@ async function redirectAcceptance() {
   await run('configured remote HTTPS',()=>redirectFlow('configured remote HTTPS',httpsCallback,httpsCallback,otherHttpsCallback));
 
   const invalidRegistrations=[
-    ['missing redirect_uris',{}],
-    ['empty redirect_uris',{redirect_uris:[]}],
-    ['unconfigured native redirect',{redirect_uris:['com.example.cloister-acceptance:/untrusted-dcr-acceptance-input']}],
-    ['unconfigured remote HTTPS',{redirect_uris:['https://callback.example.invalid/untrusted-dcr-acceptance-input']}]
+    ['missing redirect_uris',{},'invalid_client_metadata'],
+    ['empty redirect_uris',{redirect_uris:[]},'invalid_client_metadata'],
+    ['unconfigured native redirect',{redirect_uris:['com.example.cloister-acceptance:/untrusted-dcr-acceptance-input']},'invalid_redirect_uri'],
+    ['unconfigured remote HTTPS',{redirect_uris:['https://callback.example.invalid/untrusted-dcr-acceptance-input']},'invalid_redirect_uri']
   ];
-  for (const [label,metadata] of invalidRegistrations) {
+  for (const [label,metadata,expectedCode] of invalidRegistrations) {
     await run(label,async()=>{
-      await rejectedRedirectRegistration(metadata);
+      await rejectedRedirectRegistration(metadata,expectedCode);
       console.log('PASS Issue #48 '+label+': DCR returns an actionable redirect_uris error without echoing input.');
     });
   }
+  await run('WorkBuddy loopback fallback',async()=>{
+    const name='WorkBuddy Connector';
+    // The deep-link base is installation-specific. WorkBuddy 5.9/5.11 inspect
+    // the DCR response and retry with an ephemeral HTTP listener on this code.
+    const first=await registerClient({client_name:name,token_endpoint_auth_method:'none',
+      redirect_uris:['com.example.workbuddy:/custom-mcp%3Acloister/oauth/callback']});
+    check(first.status===400 && (await first.json()).error==='invalid_redirect_uri','fallback signal for private callback');
+    const local='http://127.0.0.1:33418/oauth/callback';
+    await redirectFlow('WorkBuddy registration retry',local,local,local+'/other',undefined,name);
+  });
   check(failures===0,failures+' redirect regression cases failed');
 }
 async function forgeLogin(location) {
