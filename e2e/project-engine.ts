@@ -22,7 +22,7 @@ const creator = 'zhangsan'
 const assignee = 'lisi'
 const reviewer = 'wangwu'
 const here = dirname(fileURLToPath(import.meta.url))
-const trackedMethods = new Set(['host.hello', 'source.deliver', 'task.launch', 'task.update', 'thread.closed', 'task.stop'])
+const trackedMethods = new Set(['plan.update', 'host.hello', 'source.deliver', 'task.launch', 'task.update', 'thread.closed', 'task.stop'])
 
 type Exchange = { direction: string; method: string; params?: any; response?: { result?: any; error?: any } }
 type EngineController = { stop(): Promise<void>; diagnostic(): string }
@@ -174,6 +174,13 @@ export async function runProjectEngine(startEngine: StartEngine) {
       if (snapshot.issues.some((item: any) => item.id === id && item.state === state)) return snapshot
     })
 
+    start('引擎把接受的 answer Issue 停在待确认，负责人开工后才派 Worker')
+    await projected(issue.id, 'awaiting')
+    http(await api('POST', `${projectPath}/issues/${issue.id}/start`, worker.token, {}), 200, '负责人开工')
+    await required('引擎应答 answer 的 plan.update start', () => wire.find(event => event.method === 'plan.update' &&
+      event.params.change?.kind === 'start' && event.response?.result?.applied === true))
+    pass()
+
     start('真实本机 dsh Worker 调用 orchestrator_report，Project 投影出待评审的答案和来源')
     const pendingReview = await projected(issue.id, 'review')
     const ticketId = pendingReview.issues.find((item: any) => item.id === issue.id).ticket_id
@@ -237,6 +244,9 @@ export async function runProjectEngine(startEngine: StartEngine) {
       event.method === 'source.deliver' && event.params.trigger?.meta?.issue_id === file.id && event.response))
     assert.equal(fileSource.response?.result?.accepted, true, JSON.stringify(fileSource.response))
     const fileTriggerId = fileSource.params.trigger.id
+    await projected(file.id, 'awaiting')
+    assert(!wire.some(event => event.method === 'task.launch' && event.params.triggerId === fileTriggerId))
+    http(await api('POST', `${projectPath}/issues/${file.id}/start`, worker.token, {}), 200, '负责人开工 file Issue')
     // task.launch may beat the Ticket's replica.push. Bothost then refuses the first RPC and the real engine retries.
     const launch = await required('file Issue 的 task.launch 成功应答', () => wire.find(event =>
       event.method === 'task.launch' && event.params.triggerId === fileTriggerId && event.response?.result?.accepted === true))

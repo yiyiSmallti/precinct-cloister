@@ -658,7 +658,9 @@ export class DailyHost {
         ...(caps.issues_propose !== false && this.d.projectAs ? ['issues.propose'] : [])]
       return { host: HOST, mode: 'org', capabilities, trustedSources: ORG_TRUSTED_SOURCES, observedSources: OBSERVED_SOURCES, acceptMode, primary: 'cloud', now: new Date().toISOString() }
     }
-    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : []), ...(this.d.projectAs ? ['issues.propose'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, now: new Date().toISOString(),
+    // A member's engine here is the bot's cloud instance: its primary form is the cloud, so the engine holds every project
+    // dispatch at the start gate and sends the start card to the Outbox (ADR 0008 决定 3).
+    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : []), ...(this.d.projectAs ? ['issues.propose'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, primary: 'cloud', now: new Date().toISOString(),
       replica: { origin: cloudId(c.user) } }
   }
 
