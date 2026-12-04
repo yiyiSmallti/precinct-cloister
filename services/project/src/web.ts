@@ -10,7 +10,7 @@ import type { Config } from './config.ts'
 import type { Flow } from './flow.ts'
 import { registerDispatchPage } from './dispatch-web.ts'
 import { mappedIdentity, requireMemberAdmissionActive } from './browser-enrollment.ts'
-import { browserLoginRefusal, registerBrowserEnrollment } from './web-enrollment.ts'
+import { browserLogin, browserLoginRefusal, registerBrowserEnrollment } from './web-enrollment.ts'
 import { registerReceiverDownload } from './receiver-download.ts'
 import { startForgeLogin, finishForgeLogin, forgeCallback } from './web-gitea.ts'
 import { readCookie, SESSION_COOKIE, sessionToken, webMember } from './access.ts'
@@ -43,7 +43,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
   const cookie = (reply: FastifyReply, value: string, maxAge: number) =>
     set(reply, `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`)
   // Sign-in starts here, on the board's origin, so the nonce cookie is the board's.
-  const login = '/v1/project/web/login'
+  const login = browserLogin
   const nonceCookie = (reply: FastifyReply, value: string, maxAge: number) =>
     set(reply, `${LOGIN_COOKIE}=${value}; Path=/v1/project/web; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`)
   const enrollment = cfg.forgeLogin && registerBrowserEnrollment(app, db, cfg.forgeLogin.members, board, set, cookie)
@@ -65,14 +65,23 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     return name in assets && name !== 'index.html' ? page(reply, name) : reply.redirect('/board/', 302)
   })
 
-  app.get('/v1/project/web/login', async (req, reply) => {
-    const nonce = secret('wbn')
+  app.get(login, async (req, reply) => {
+    let nonce = secret('wbn')
     if (cfg.forgeLogin) {
       await requireMemberAdmissionActive(db)
       const query = req.query as Record<string, unknown>
-      const back = boardPath(query.return)
-      const attempt = back === '/cloister-mcp/oauth/finish' && typeof query.mcp_attempt === 'string' &&
+      let back = boardPath(query.return)
+      let attempt = back === '/cloister-mcp/oauth/finish' && typeof query.mcp_attempt === 'string' &&
         /^[a-zA-Z0-9_-]{43}$/.test(query.mcp_attempt) ? query.mcp_attempt : null
+      if (query.reauth !== undefined) {
+        reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+        const prior = await enrollment!.reauth(req, query.reauth)
+        back = prior.returnTo
+        attempt = prior.mcpAttempt
+        // The verifier binds this callback to the same enrollment tab; it
+        // remains within PKCE's allowed length and character set.
+        nonce += '.' + query.reauth
+      }
       const to = await startForgeLogin(db, cfg.forgeLogin, board, nonce, back, attempt)
       return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.href, 302)
     }
@@ -125,6 +134,9 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     if (!result) return reply.redirect('/board/?login_error=expired', 302)
     // A stale tab's callback must not clear a newer login's browser nonce.
     nonceCookie(reply, '', 0)
+    const reauthTab = nonce.split('.')[1]
+    if (reauthTab && !enrollment!.matchesTab(req, reauthTab))
+      return reply.redirect(browserLoginRefusal(result.returnTo, result.mcpAttempt), 302)
     // Provisioning must identify this member by exactly one immutable Gitea UID.
     if (!result.member || !result.uid || !mappedIdentity(cfg.forgeLogin!.members, result.uid, result.member)) {
       await enrollment?.invalidate(req)
@@ -132,9 +144,9 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       cookie(reply, '', 0)
       return reply.redirect(browserLoginRefusal(result.returnTo, result.mcpAttempt), 302)
     }
-    const identity = { uid: result.uid!, member: result.member }
-    await enrollment!.invalidate(req, identity)
-    return enrollment!.start(req, reply, identity, result.returnTo, result.mcpAttempt)
+    const identity = { uid: result.uid, member: result.member }
+    if (!reauthTab) await enrollment!.invalidate(req, identity)
+    return enrollment!.start(req, reply, identity, result.returnTo, result.mcpAttempt, Boolean(reauthTab))
   })
 
   app.get('/v1/project/web/me', async (req, reply) => {

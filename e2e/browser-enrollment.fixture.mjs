@@ -44,6 +44,8 @@ export const accounts = {
   activationDecision: { id: 122, uid: 'activation-decision', name: 'Activation decision applicant' },
   wecomRejected: { id: 123, uid: 'wecom-rejected-member', name: 'Rejected WeCom member' },
   wecomRevoked: { id: 124, uid: 'wecom-revoked-member', name: 'Revoked WeCom member' },
+  lcdt: { id: 125, uid: 'lcdt', name: 'lcdt' },
+  reviewPending: { id: 126, uid: 'review-pending', name: 'Pending review member' },
   departed: { id: 106, uid: 'left-member', name: 'Former member' },
   unmapped: { id: 199, name: 'Applicant A' },
 };

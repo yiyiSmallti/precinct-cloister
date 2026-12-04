@@ -7,7 +7,7 @@ import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
-import { decideMemberRequest, listMemberRequests, webAdmissionDecisionAllows } from './member-admission.ts'
+import { decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
 import { registerDirectory } from './directory.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
@@ -312,7 +312,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     await c.query('UPDATE workspace_keys SET retired_at = now() WHERE org_user_id = $1 AND retired_at IS NULL', [user])
     await c.query('DELETE FROM gateway_tokens WHERE org_user_id = $1', [user])
     await c.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1 AND revoked_at IS NULL', [user])
-    await c.query(`UPDATE member_admissions SET state='revoked', decided_at=clock_timestamp(), decided_by=$2
+    await c.query(`UPDATE member_admissions SET state='revoked', decided_at=clock_timestamp(), decided_by=$2, gitea_policy_approved=NULL
       WHERE org_user_id=$1 AND state IN ('pending','approved')`, [user, by])
     await c.query('DELETE FROM web_tickets WHERE org_user_id = $1', [user])
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
@@ -616,6 +616,19 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     args.push(Math.min(Number(q.limit ?? 200) || 200, 1000))
     const r = await db.query(`SELECT record FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`, args)
     return r.rows.map(x => x.record)
+  })
+
+  app.get('/v1/admin/gitea-member-review', async req => {
+    adminAuth(req)
+    return { required: await getGiteaMemberReview(db) }
+  })
+  app.put('/v1/admin/gitea-member-review', async req => {
+    const actor = adminAuth(req)
+    const input = req.body as { required?: unknown } | null
+    if (!input || typeof input.required !== 'boolean' || Object.keys(input).length !== 1)
+      throw new HttpError(400, 'invalid_request', 'expected a single boolean required field')
+    const required = input.required
+    return { required: await tx(db, c => setGiteaMemberReview(c, required, actor)) }
   })
 
   app.get('/v1/admin/member-requests', async req => {

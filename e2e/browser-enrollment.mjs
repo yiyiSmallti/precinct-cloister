@@ -22,6 +22,7 @@ const boardMe = '/v1/project/web/me';
 const loginPath = '/v1/project/web/login';
 const logoutPath = '/v1/project/web/logout';
 const requestsPath = '/v1/admin/member-requests';
+const reviewPath = '/v1/admin/gitea-member-review';
 const directoryRequestsPath = '/v1/internal/directory/member-requests';
 const deniedPath = oauth + '/denied';
 const invalid = [400, 401, 403, 409, 410, 422];
@@ -151,7 +152,7 @@ function hidden(html, field) {
   return value;
 }
 
-async function startConsent(agent, browser) {
+async function openConsent(agent, browser) {
   check(await agent.auth() === 'REDIRECT', 'MCP SDK discovery and registration did not reach authorization');
   const url = agent.authorizationUrl;
   check(url.origin === origin && url.pathname === oauth + '/authorize', 'unexpected authorization endpoint');
@@ -163,7 +164,12 @@ async function startConsent(agent, browser) {
   expect(page, 200, 'OAuth consent page');
   const html = await page.text();
   check(html.includes(agent.name) && html.includes(agent.redirectUrl.href), 'consent page did not show this client and callback');
-  at(await browser.post(consent, form({ decision: 'allow', csrf: hidden(html, 'csrf') })), finish, 'initial consent');
+  return { consent, csrf: hidden(html, 'csrf') };
+}
+
+async function startConsent(agent, browser) {
+  const { consent, csrf } = await openConsent(agent, browser);
+  at(await browser.post(consent, form({ decision: 'allow', csrf })), finish, 'initial consent');
 }
 
 async function startOAuth(agent, browser) {
@@ -211,8 +217,8 @@ async function wecomLogin(browser) {
   return next.pathname === '/board/' ? result : expect(await browser.get(next), 302, 'WeCom Project redeems the browser ticket');
 }
 
-async function status(browser, member) {
-  const current = await json(await browser.get(statusPath), 200, 'enrollment status');
+async function status(browser, member, headers) {
+  const current = await json(await browser.get(statusPath, headers), 200, 'enrollment status');
   check(current.member === member, 'enrollment status exposes a different member');
   for (const key of ['member', 'state', 'approvalId', 'returnTo', 'mcpAttempt', 'csrf', 'pageId']) {
     check(Object.hasOwn(current, key), 'enrollment status is missing ' + key);
@@ -314,7 +320,7 @@ async function assertNoDevices(account) {
 }
 
 async function admissions(account) {
-  const { rows } = await env.db.query(`SELECT approval_id, org_user_id, state, invite_id FROM member_admissions
+  const { rows } = await env.db.query(`SELECT approval_id, org_user_id, state, invite_id, gitea_policy_approved FROM member_admissions
     WHERE org_user_id=$1 ORDER BY approval_id`, [account.uid]);
   return rows;
 }
@@ -417,12 +423,23 @@ async function callbackCode(response, agent) {
   return arrived.get('code');
 }
 
-async function confirmMember(browser, account, agent, page) {
+async function memberConfirmation(account, agent, page) {
   expect(page, 200, 'ordinary MCP member confirmation page');
   const html = await page.text();
   check(html.includes(account.uid) && html.includes(agent.redirectUrl.href),
     'member confirmation displayed the wrong identity or callback');
-  return browser.post(finish, form({ decision: 'allow', csrf: hidden(html, 'csrf') }));
+  return hidden(html, 'csrf');
+}
+
+async function confirmMember(browser, account, agent, page) {
+  const csrf = await memberConfirmation(account, agent, page);
+  return browser.post(finish, form({ decision: 'allow', csrf }));
+}
+
+async function assertClientDenied(response, agent) {
+  noCode(response, 'OAuth client denial');
+  const arrived = await deliverCallback(response, agent);
+  check(arrived.get('error') === 'access_denied' && !arrived.has('code'), 'denial callback did not report access_denied');
 }
 
 async function assertDenied(browser, agent, attempt) {
@@ -434,10 +451,7 @@ async function assertDenied(browser, agent, attempt) {
   expect(unbound, 400, 'denial without its browser session');
   noCode(unbound, 'denial without its browser session');
   const replayBrowser = await browser.clone();
-  const response = await browser.get(url);
-  noCode(response, 'bound enrollment denial');
-  const arrived = await deliverCallback(response, agent);
-  check(arrived.get('error') === 'access_denied' && !arrived.has('code'), 'denial callback did not report access_denied');
+  await assertClientDenied(await browser.get(url), agent);
   const replay = await replayBrowser.get(url);
   expect(replay, 400, 'denial replay');
   noCode(replay, 'denial replay');
@@ -648,6 +662,14 @@ async function approveDirectoryDevice(token, invite, account, device) {
     'directory approval did not change the original device');
 }
 
+function directMcpDestination(login, response) {
+  const attempt = login.searchParams.get('mcp_attempt');
+  const destination = at(response, finish, 'authorized member skipped enrollment');
+  check(destination.search === '?' + new URLSearchParams({ enrollment: attempt }),
+    'direct login lost the original Agent attempt');
+  return destination;
+}
+
 async function authorizeApproved(label, browser, { signedIn = false } = {}) {
   const agent = newAgent(label);
   let attempt = null;
@@ -657,9 +679,7 @@ async function authorizeApproved(label, browser, { signedIn = false } = {}) {
   } else {
     const login = await startOAuth(agent, browser);
     attempt = login.searchParams.get('mcp_attempt');
-    destination = at(await giteaLogin(browser, login), finish, 'approved member skipped enrollment');
-    check(destination.search === '?' + new URLSearchParams({ enrollment: attempt }),
-      'approved login lost the original Agent attempt');
+    destination = directMcpDestination(login, await giteaLogin(browser, login));
   }
   const code = await callbackCode(await confirmMember(browser, browser.account, agent, await browser.get(destination)), agent);
   return { agent, code, attempt };
@@ -674,6 +694,251 @@ async function legacyBrowser(entry) {
   const browser = new Browser(entry.account);
   await browser.cookies.setCookie(`${boardCookie}=${entry.cookie}; Path=/; Secure; HttpOnly`, origin);
   return browser;
+}
+
+async function expectReviewSetting(response, required, action) {
+  const body = await json(response, 200, action);
+  check(typeof body === 'object' && body !== null && body.required === required,
+    action + ': expected required to be ' + required);
+}
+
+function updateReview(required, headers = adminHeader()) {
+  return api(reviewPath, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ required }) });
+}
+
+async function setReviewWithRetries(required) {
+  const results = await Promise.all([updateReview(required), updateReview(required)]);
+  for (const response of results) await expectReviewSetting(response, required, 'concurrent site setting update');
+  await expectReviewSetting(await updateReview(required), required, 'retry site setting update');
+  await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), required, 'read persisted site setting');
+}
+
+async function assertReviewLockConflict(browser) {
+  const { cookie } = await sessionBinding(browser);
+  const hash = createHash('sha256').update(cookie.value).digest('hex');
+  const connection = await env.db.connect();
+  try {
+    await connection.query('BEGIN');
+    const locked = await connection.query('SELECT 1 FROM web_sessions WHERE session_hash=$1 FOR UPDATE', [hash]);
+    check(locked.rowCount === 1, 'could not lock the active policy session for the conflict check');
+    const result = await json(await updateReview(true), 409, 're-enable while a policy session is locked');
+    check(result.error === 'conflict', 're-enable did not return a retryable conflict');
+    await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), false, 'setting after rolled-back update');
+  } finally {
+    try { await connection.query('ROLLBACK'); } finally { connection.release(); }
+  }
+}
+
+async function enrollmentSideEffectCounts() {
+  const { rows: [counts] } = await env.db.query(`SELECT (SELECT count(*) FROM projects) AS projects,
+    (SELECT count(*) FROM project_members) AS memberships, (SELECT count(*) FROM devices) AS devices`);
+  return counts;
+}
+
+async function verifyMemberReview() {
+  const { lcdt, reviewPending, activationDecision: manualAccount } = accounts;
+  const manualBrowser = new Browser(manualAccount);
+  let manualGrant, manualApproval, pending, before, project;
+  let direct, pendingGrant, unredeemed;
+
+  await scenario('Gitea member review defaults to required and an ordinary board session cannot read or change it', async () => {
+    // The regression cases share a loopback IP and can exhaust a replica's per-IP registration limit.
+    await env.switchMcpReplica();
+    await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), true, 'default site setting');
+    await json(await apiJson('/v1/admin/invites', { org_user_id: lcdt.uid, display_name: lcdt.name }, adminHeader()),
+      201, 'provision the local lcdt fixture');
+    const fresh = await startEnrollment('review-lcdt-default', lcdt);
+    check(fresh.current.state === 'new' && fresh.current.approvalId === null, 'mapped lcdt skipped default review');
+    await assertNoPrivileges(fresh);
+
+    [manualApproval] = await admissions(manualAccount);
+    check(manualApproval?.state === 'approved' && manualApproval.gitea_policy_approved === null,
+      'manual approval should have no Gitea policy marker');
+    // A v0.1.5 directory approval can carry this actor name without a policy marker.
+    await env.db.query('UPDATE member_admissions SET decided_by=$1 WHERE approval_id=$2',
+      ['policy:gitea-provisioned', manualApproval.approval_id]);
+    manualGrant = await authorizeApproved('review-manual', manualBrowser);
+    await redeem(manualGrant.agent, manualGrant.code, manualAccount);
+    const headers = { Origin: origin, 'X-Cloister-Web': '1' };
+    expect(await manualBrowser.get(reviewPath, headers), [401, 403], 'ordinary board cookie reads site setting');
+    const response = await manualBrowser.request(reviewPath, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ required: false }),
+    });
+    expect(response, [401, 403], 'ordinary board cookie changes site setting');
+    expect(await updateReview(false, {}), 401, 'anonymous caller changes site setting');
+    await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), true, 'setting after rejected writes');
+
+    project = await json(await manualBrowser.post('/v1/projects', JSON.stringify({ name: 'Private review fixture project' }),
+      { 'Content-Type': 'application/json', 'X-Cloister-Web': '1' }), 201, 'create an unrelated private project');
+    const list = await json(await manualBrowser.get('/v1/projects'), 200, 'private project is visible to its owner');
+    check(list.projects.some(row => row.id === project.id && row.role === 'owner'), 'private project is missing its owner');
+    pending = await startEnrollment('review-pending-default', reviewPending);
+    await submit(pending);
+    await assertNoPrivileges(pending);
+    before = await enrollmentSideEffectCounts();
+  });
+
+  await scenario('Concurrent disable and retry admit mapped lcdt and an existing pending member by OAuth without project or device changes', async () => {
+    check(before && pending, 'requires the pending member and private project fixtures');
+    // A Gitea login initiated with review on must use the policy in effect when its callback is handled.
+    const attempts = [];
+    for (const label of ['review-lcdt-direct', 'review-lcdt-parallel']) {
+      const browser = new Browser(lcdt);
+      const agent = newAgent(label);
+      const login = await startOAuth(agent, browser);
+      attempts.push({ browser, agent, login, callback: await giteaCallback(browser, login) });
+    }
+    await setReviewWithRetries(false);
+    const exchanges = env.forge.exchanges();
+    const callbacks = await Promise.all(attempts.map(({ browser, callback }) => browser.get(callback)));
+    check(env.forge.exchanges() === exchanges + attempts.length, 'both Gitea callbacks must exchange their own code');
+    const grants = [];
+    for (const [i, { agent, browser, login }] of attempts.entries()) {
+      const destination = directMcpDestination(login, callbacks[i]);
+      const code = await callbackCode(await confirmMember(browser, lcdt, agent, await browser.get(destination)), agent);
+      grants.push({ agent, browser, code });
+    }
+    [direct, unredeemed] = grants;
+    await redeem(direct.agent, direct.code, lcdt);
+
+    // Resume the original pending browser and Agent after a fresh Gitea exchange.
+    const { browser, agent, current } = pending;
+    const stale = await browser.json(completePath, current.csrf, {});
+    expect(stale, [403, 409, 410], 'pending proof cannot replace fresh Gitea sign-in');
+    noCode(stale, 'pending proof without fresh Gitea sign-in');
+    await assertNoPrivileges(pending);
+    const view = await status(browser, reviewPending.uid, { 'X-Cloister-Enrollment-Reauth': '1' });
+    const reauth = new URL(view.reauth, origin);
+    check(view.state === 'pending' && view.approvalId === current.approvalId && view.reauthRequired === true &&
+      reauth.origin === origin && reauth.pathname === loginPath && reauth.searchParams.get('reauth') === current.pageId,
+    'pending browser did not receive a reauthentication link for its own tab');
+    const destination = at(await giteaLogin(browser, reauth), finish, 'pending member resumed original OAuth');
+    check(destination.search === '?' + new URLSearchParams({ enrollment: current.mcpAttempt }),
+      'pending reauthentication lost its original MCP attempt');
+    const code = await callbackCode(await confirmMember(browser, reviewPending, agent, await browser.get(destination)), agent);
+    await redeem(agent, code, reviewPending);
+    pendingGrant = { browser, agent };
+    for (const account of [lcdt, reviewPending]) {
+      await assertNoDevices(account);
+      const rows = await admissions(account);
+      check(rows.length === 1 && rows[0].state === 'approved' && rows[0].gitea_policy_approved === true,
+        'expected one explicitly marked policy approval for ' + account.uid);
+    }
+    for (const { browser } of [direct, unredeemed, pendingGrant]) {
+      const list = await json(await browser.get('/v1/projects'), 200, 'project list after policy admission');
+      check(Array.isArray(list.projects) && list.projects.length === 0, 'policy admission gave project visibility');
+      expect(await browser.get('/v1/projects/' + project.id + '/board'), [403, 404], 'policy member opens a private project');
+    }
+    const after = await enrollmentSideEffectCounts();
+    check(after.projects === before.projects && after.memberships === before.memberships && after.devices === before.devices,
+      'policy admission changed project, membership or device counts');
+  });
+
+  await scenario('Review off still requires initial OAuth client consent and final identity confirmation', async () => {
+    await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), false, 'review is off during consent checks');
+    const early = newAgent('review-deny-client');
+    const browser = new Browser(lcdt);
+    const exchanges = env.forge.exchanges();
+    const { consent, csrf } = await openConsent(early, browser);
+    await assertClientDenied(await browser.post(consent, form({ decision: 'deny', csrf })), early);
+    const noConsent = await browser.get(finish);
+    expect(noConsent, 400, 'no OAuth finish after refusing initial consent');
+    noCode(noConsent, 'OAuth finish after refusing initial consent');
+    check(env.forge.exchanges() === exchanges, 'refusing initial consent reached Gitea');
+    await assertRevokedBrowser(browser, 'initial OAuth consent refused');
+
+    const agent = newAgent('review-deny-final');
+    const login = await startOAuth(agent, browser);
+    const destination = directMcpDestination(login, await giteaLogin(browser, login));
+    const page = await browser.get(destination);
+    noCode(page, 'final member confirmation before an explicit decision');
+    const confirmation = await memberConfirmation(lcdt, agent, page);
+    await assertClientDenied(await browser.post(finish, form({ decision: 'deny', csrf: confirmation })), agent);
+    const replay = await browser.post(finish, form({ decision: 'allow', csrf: confirmation }));
+    expect(replay, [400, 403], 'cannot replay an explicit client refusal as approval');
+    noCode(replay, 'final confirmation replay after refusal');
+  });
+
+  await scenario('Review off keeps rejected, revoked, departed and unmapped Gitea identities blocked', async () => {
+    await expectReviewSetting(await api(reviewPath, { headers: adminHeader() }), false, 'review is off during denial checks');
+    for (const [account, decision] of [[accounts.rejected, 'rejected'], [accounts.shared, 'revoked'],
+      [accounts.departed, null], [accounts.unmapped, null]]) {
+      if (decision) check((await admissions(account))[0]?.state === decision, 'requires a ' + decision + ' fixture');
+      const browser = new Browser(account);
+      const agent = newAgent('review-denied-' + account.id);
+      const login = await startOAuth(agent, browser);
+      const response = await giteaLogin(browser, login);
+      noCode(response, 'ineligible identity after disabling review');
+      at(response, deniedPath, 'ineligible identity after disabling review');
+      await assertRevokedBrowser(browser, 'ineligible identity after disabling review');
+      await assertDenied(browser, agent, login.searchParams.get('mcp_attempt'));
+    }
+  });
+
+  await scenario('Concurrent re-enable preserves manual approval and invalidates policy cookies, tokens and unused codes', async () => {
+    check(direct && pendingGrant?.agent && unredeemed && manualGrant, 'requires both policy and manual grants');
+    await assertReviewLockConflict(direct.browser);
+    await assertWhoami(direct.agent.tokens.access_token, lcdt);
+    await assertWhoami(pendingGrant.agent.tokens.access_token, reviewPending);
+    const wecom = new Browser(reviewPending, { board: wecomOrigin });
+    const invite = await json(await apiJson('/v1/admin/invites',
+      { org_user_id: reviewPending.uid, display_name: reviewPending.name }, adminHeader()), 201, 'invite a native device for the same member');
+    const native = await json(await nativeJoin(invite.code, 'Independent WeCom device'), 200, 'register the native device');
+    await assertNativePending(native, reviewPending);
+    check(location(await wecomLogin(wecom)).searchParams.get('login_error') === 'not_member',
+      'policy approval allowed WeCom sign-in while the device was pending');
+    await assertRevokedBrowser(wecom, 'pending WeCom device during Gitea policy approval');
+    await decideDevice(native.device_id, 'approve');
+    await wecomLogin(wecom);
+    await assertWecomSession(wecom, 'independent device-approved session before re-enable');
+    await setReviewWithRetries(true);
+    await assertWecomSession(wecom, 'independent device-approved session after re-enable');
+    for (const { browser } of [direct, pendingGrant, unredeemed]) await assertRevokedBrowser(browser, 'policy session after re-enable');
+    expect(await initialize(direct.agent.tokens.access_token), 401, 'policy access token after re-enable');
+    await invalidGrant(await refreshAgent(pendingGrant.agent), 'policy refresh token after re-enable');
+    await assertMemberSession(manualBrowser, manualAccount, manualApproval.approval_id, manualGrant.attempt);
+    await assertAdmission(manualAccount, manualApproval.approval_id, 'approved');
+    await assertWhoami(manualGrant.agent.tokens.access_token, manualAccount);
+
+    for (const account of [lcdt, reviewPending]) {
+      const flow = await startEnrollment('review-required-again-' + account.id, account);
+      const row = await assertAdmission(account, flow.current.approvalId, 'pending');
+      check(flow.current.state === 'pending' && row.gitea_policy_approved === null,
+        're-enabling review did not clear the policy decision and retain the pending request');
+      await assertRevokedBrowser(flow.browser, 'policy member waiting for review again');
+      if (account === reviewPending) {
+        const browser = await boardSessionOnFlow(flow, wecom);
+        const response = await browser.get(attemptUrl(finish, flow.current.mcpAttempt));
+        const result = response.status === 200 ? await confirmMember(browser, account, flow.agent, response) : response;
+        expect(result, 403, 'independent WeCom session cannot finish a pending Gitea enrollment');
+        noCode(result, 'WeCom session on pending Gitea enrollment');
+      }
+    }
+
+    await decideDevice(native.device_id, 'revoke');
+    await assertRevokedBrowser(wecom, 'pending member after independent WeCom device revocation');
+
+    // Keep the unused code untouched until a new policy approval makes the same member eligible again.
+    await setReviewWithRetries(false);
+    const retry = await authorizeApproved('review-lcdt-after-second-disable', new Browser(lcdt));
+    await redeem(retry.agent, retry.code, lcdt);
+    for (const { browser } of [direct, pendingGrant, unredeemed]) await assertRevokedBrowser(browser, 'policy cookie during a second disable');
+    expect(await initialize(direct.agent.tokens.access_token), 401, 'old access token after a new policy approval');
+    await invalidGrant(await exchange(unredeemed.agent, unredeemed.code), 'old unused code after a new policy approval');
+    await setReviewWithRetries(true);
+    expect(await initialize(retry.agent.tokens.access_token), 401, 'second policy access token after re-enabling review');
+
+    const fresh = await startEnrollment('review-lcdt-manual', lcdt);
+    await preApproveAndSubmit(fresh);
+    await decideMember(fresh, 'approve');
+    check((await assertAdmission(lcdt, fresh.current.approvalId, 'approved')).gitea_policy_approved === null,
+      'manual reapproval inherited the prior policy marker');
+    const next = await complete(fresh);
+    await redeem(fresh.agent, await callbackCode(await fresh.browser.get(next), fresh.agent), lcdt);
+    await assertRevokedBrowser(direct.browser, 'old policy cookie after manual approval');
+    expect(await initialize(direct.agent.tokens.access_token), 401, 'old policy token after manual approval');
+  });
 }
 
 async function sourceFingerprint() {
@@ -1483,6 +1748,8 @@ if (ready) {
     await decideDevice('fixture-unmapped', 'revoke');
     await assertRevokedBrowser(unmapped, 'unmapped legacy cookie after the last device is revoked');
   });
+
+  await verifyMemberReview();
 }
 
 for (const dispose of cleanup.reverse()) {

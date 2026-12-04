@@ -56,3 +56,11 @@ python3 -IB deploy/xjr-cloister/update/acceptance/release-flow.py
 首次切换前，从目标 Release 单独安装其宿主更新器（见上方安装步骤），并通过正式 Release 部署整套服务。更新器构建 Project 时将延迟启用写入镜像，即使使用宿主保留的启动脚本也会生效。xjrckj 在写入健康部署收据后，再在该版本的 Project 容器内启用成员准入。切换前失败可恢复旧版本，此时不会接受新的成员准入决定。切换后，自动更新器的回退目标已经支持按成员校验；不要将数据库与不支持该规则的历史程序手工组合恢复。数据库快照及回退材料由更新器继续保管。
 
 启用时只承接原本符合条件的组织成员，后续新增成员需要一次审批。基线只写一次，容器重启和重复扫描都不会重新批准已被撤销的成员。
+
+### 从 v0.1.5 升级到含三层协作与 Gitea 审核开关的版本
+
+先用本地 PostgreSQL 的 `initdb`、`pg_ctl` 和 `psql` 运行 `python3 -IB deploy/xjr-cloister/update/acceptance/main-transition.py`。它在私有 Unix socket 上建临时库，输出对比 v0.1.5 的四服务迁移清单、原始 SHA-256 和旧写入查询结果。对最终 Release 的确切合并提交复核输出。
+
+由宿主 operator 在 root 控制的 `/srv/cloister/update/migration-approvals/<完整 release commit>.json`（0600）为 access/011、project/517、project/518、sync/106、sync/107 各填一条记录。键为输出的完整 owner/文件名，值包含 `sha256` 和有实际验收依据的 `old_writers_compatible`。517 和 107 还须匹配更新器内固定的路径及文件摘要。access/012、bothost/312、project/519 按普通规则检查。站点接管列表须包含 cloister.conf 才会更新公网路径；这次 selector 扩展要求现场片段其余字节完全相同。
+
+切换及可回退验收期间隔离业务写入和后台派单，保持 Gitea 人工审核开启。旧 Project 无法处理新版 awaiting 工单的正常开工流程。确认旧镜像、配置及恢复材料可用后，在隔离状态完成新版检查，再开放写入。恢复程序会保留已提交迁移和业务数据；开放新版业务写入后，回切旧程序须先处理其无法消费的在途状态。宿主安装、现场写入隔离和审批均由 operator 执行。

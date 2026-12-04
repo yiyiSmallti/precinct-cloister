@@ -344,10 +344,17 @@ def check_site_files(stage):
         raise ValueError(key + " changes the trusted Compose configuration; site review required")
     installed = locations(ROUTE)
     candidate = locations(stage / "cloister.conf")
-    # Exact locations can override a stricter prefix/regex in a sibling include.
-    # Keep the approved route order, authentication headers and upstreams literal.
-    # The existing prefix locations already cover new Cloister application paths.
     if list(candidate) != list(installed):
+        old = "location ~ ^/v1/projects?(?:/|$) {"
+        new = "location ~ ^/v1/(?:projects?|org/knowledge)(?:/|$) {"
+        project_body = installed.get(old, [])
+        # During this expansion every directive and the order of all blocks
+        # must match the live fragment. Only extend the known Project upstream.
+        original = ROUTE.read_bytes()
+        if (project_body.count("proxy_pass http://127.0.0.1:18085;") == 1
+                and original.count(old.encode()) == 1
+                and (stage / "cloister.conf").read_bytes() == original.replace(old.encode(), new.encode(), 1)):
+            return
         raise ValueError("changing Nginx route selectors or priority requires site review")
     for selector, body in candidate.items():
         if not route_body(installed[selector], body):
