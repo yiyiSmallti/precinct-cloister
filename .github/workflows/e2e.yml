@@ -233,6 +233,12 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           CONTAINERD_ADDRESS: /run/containerd/containerd.sock
+      - name: Cloud daily runner gateway token (ADR 0008)
+        if: always()
+        run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/cloud-bot-gateway.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          CONTAINERD_ADDRESS: /run/containerd/containerd.sock
       - name: C7 watchdog against real sandboxes
         if: always()
         run: sudo env "PATH=$PATH" "HOME=$HOME" "DATABASE_URL=$DATABASE_URL" "CONTAINERD_ADDRESS=$CONTAINERD_ADDRESS" ${GOTOOLCHAIN:+"GOTOOLCHAIN=$GOTOOLCHAIN"} node e2e/c7.ts

@@ -127,7 +127,7 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403 |
+| POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403。也接受编排器为成员云端 daily 回合进程签发的 `gateway.token`（scope gateway）：`instance_id` 为成员活跃的云端 BotInstance，分级 internal，`executors.local.enabled=false` 不拦它（只拦设备上的令牌） |
 | POST | `/v1/gateway/audit` | gw | `api#/$defs/audit_ingest` | `api#/$defs/accepted` |
 
 ## 控制台（管理员）

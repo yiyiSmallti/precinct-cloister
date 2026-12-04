@@ -35,6 +35,8 @@ export interface Config {
   gatewaySecret?: string
   /** Org gateway base URL handed to devices with a gateway_token. */
   gatewayUrl?: string
+  /** Orchestrator business-token public key: resolves the gateway.token of a member's cloud daily runner. */
+  bizPublicKeyPem?: string
 }
 
 function need(name: string): string {
@@ -72,6 +74,7 @@ export function loadConfig(env = process.env): Config {
     clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
     editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE,
     gatewaySecret: env.CLOISTER_GATEWAY_SECRET || undefined,
-    gatewayUrl: env.CLOISTER_GATEWAY_URL || undefined
+    gatewayUrl: env.CLOISTER_GATEWAY_URL || undefined,
+    bizPublicKeyPem: env.CLOISTER_BIZ_PUBLIC_KEY_FILE ? readFileSync(env.CLOISTER_BIZ_PUBLIC_KEY_FILE, 'utf8') : env.CLOISTER_BIZ_PUBLIC_KEY || undefined
   }
 }

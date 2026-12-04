@@ -258,6 +258,7 @@ export async function startCloud(name: string, opts: {
         WECOM_API_BASE: wecom.url, WECOM_OPEN_BASE: wecom.url, WECOM_LOGIN_BASE: wecom.url
       }),
       CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl,
+      CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
       ...(opts.project ? { CLOISTER_WEB_BOARD_URL: project } : {})
     })
     await ready(access, acc)

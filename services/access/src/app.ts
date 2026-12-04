@@ -1,11 +1,11 @@
 import { boardPath, loginRefusalPath } from './web-return.ts'
 // Access layer HTTP API (contracts/v1/api.md: 接入, 控制台).
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from './audit.ts'
 import type { Config } from './config.ts'
-import { id, secret, seal, sha256, TokenSigner, unseal } from './crypto.ts'
+import { id, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
 import { decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
 import { registerDirectory } from './directory.ts'
@@ -393,29 +393,48 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const x = Buffer.from(t), y = Buffer.from(cfg.gatewaySecret)
     if (!t || x.length !== y.length || !timingSafeEqual(x, y)) throw new HttpError(401, 'unauthorized', 'gateway service secret required')
   }
+  const bizKey = cfg.bizPublicKeyPem ? createPublicKey(cfg.bizPublicKeyPem) : undefined
+  // A member's cloud daily runner holds a gateway.token the orchestrator signed for it (scope gateway, task_id dr_*):
+  // it runs as the member's active cloud BotInstance, not on a device, so device state and the local switch do not apply.
+  async function cloudRunnerToken(token: string) {
+    const c = bizKey ? verifyRunnerToken(bizKey, token) : null
+    if (!c || c.scope !== 'gateway' || c.org_id !== cfg.orgId || !c.task_id?.startsWith('dr_')) return null
+    const r = await db.query(`SELECT u.org_user_id, u.department, b.instance_id FROM users u
+      JOIN bot_instances b ON b.org_user_id = u.org_user_id AND b.kind = 'cloud' AND b.state = 'active'
+      WHERE u.org_user_id = $1 AND u.left_at IS NULL`, [c.sub])
+    if (!r.rows[0]) throw new HttpError(401, 'unauthorized', 'no active cloud bot instance for this gateway_token')
+    return { ...r.rows[0], data_class: BOT_DATA_CLASS, expires_at: new Date((c as any).exp * 1000), cloud: true }
+  }
+
   app.post('/v1/gateway/resolve', async req => {
     gatewayAuth(req)
     const b = body<{ token: string }>(req, 'gateway-context#/$defs/resolve_request')
-    // The workspace's current class (it may have been raised since the token was issued), not the one at issue.
-    const r = await db.query(`SELECT g.*, COALESCE(w.data_class, g.data_class) AS data_class, d.state AS device_state, u.department FROM gateway_tokens g
-      JOIN devices d USING (device_id) JOIN users u ON u.org_user_id = g.org_user_id
-      LEFT JOIN org_workspaces w ON w.org_user_id = g.org_user_id AND w.workspace_id = g.workspace_id WHERE g.token_hash = $1`, [sha256(b.token)])
-    const t = r.rows[0]
-    if (!t || new Date(t.expires_at).getTime() <= Date.now()) throw new HttpError(401, 'unauthorized', 'unknown or expired gateway_token')
-    if (t.device_state !== 'approved') throw new HttpError(401, 'unauthorized', `device ${t.device_state}`)
+    let t: any = await cloudRunnerToken(b.token)
+    if (!t) {
+      // The workspace's current class (it may have been raised since the token was issued), not the one at issue.
+      const r = await db.query(`SELECT g.*, COALESCE(w.data_class, g.data_class) AS data_class, d.state AS device_state, u.department FROM gateway_tokens g
+        JOIN devices d USING (device_id) JOIN users u ON u.org_user_id = g.org_user_id
+        LEFT JOIN org_workspaces w ON w.org_user_id = g.org_user_id AND w.workspace_id = g.workspace_id WHERE g.token_hash = $1`, [sha256(b.token)])
+      t = r.rows[0]
+      if (!t || new Date(t.expires_at).getTime() <= Date.now()) throw new HttpError(401, 'unauthorized', 'unknown or expired gateway_token')
+      if (t.device_state !== 'approved') throw new HttpError(401, 'unauthorized', `device ${t.device_state}`)
+      t.instance_id = t.device_id
+    }
     const snap = await snapshot(db, cfg.orgId, { org_user_id: t.org_user_id, department: t.department })
     const rules = snap.rules ?? {}
-    // Policy changes apply to tokens already issued, not only to new ones. A bot token has no workspace.
-    if (t.workspace_id ? localDisabled(rules) : botLocalDisabled(rules)) throw new HttpError(403, 'forbidden', 'policy does not allow running on devices')
+    // Policy changes apply to tokens already issued, not only to new ones. A bot token has no workspace; the local
+    // switch only stops what runs on a device.
+    if (!t.cloud && (t.workspace_id ? localDisabled(rules) : botLocalDisabled(rules))) throw new HttpError(403, 'forbidden', 'policy does not allow running on devices')
     return {
       tenant: cfg.orgId, user: t.org_user_id, ...(t.department ? { department: t.department } : {}), on_behalf_of: t.org_user_id,
-      instance_id: t.device_id, ...(t.workspace_id ? { workspace_id: t.workspace_id } : {}), data_class: t.data_class,
+      instance_id: t.instance_id, ...(t.workspace_id ? { workspace_id: t.workspace_id } : {}), data_class: t.data_class,
       allowed_groups: allowedGroups(rules, t.data_class),
       byo_api: { enabled: !!rules.byo_api?.enabled, ...(rules.byo_api?.max_data_class ? { max_class: rules.byo_api.max_data_class } : {}) },
       ...(rules.redaction ? { redaction: rules.redaction } : {}),
       policy_version: snap.policy_version, expires_at: new Date(t.expires_at).toISOString()
     }
   })
+
   /** models.allowed_groups narrowed by models.data_class_routing for the workspace's class (glob patterns, e.g. local-*). */
   function allowedGroups(rules: any, dataClass: string): string[] {
     const groups: string[] = rules.models?.allowed_groups ?? []
