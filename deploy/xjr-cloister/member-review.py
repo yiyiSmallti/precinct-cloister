@@ -38,6 +38,8 @@ if __name__ == '__main__':
     try:
         main()
     except HTTPError as error:
+        if error.code == 409:
+            sys.exit('另一项成员操作正在进行，设置未更改。请稍后重试。')
         sys.exit(f'读取或更新成员审核设置失败（HTTP {error.code}）。')
     except (OSError, URLError, ValueError):
         sys.exit('未能确认审核设置，请在 xjrckj 上以管理员身份重新查询 status。')
