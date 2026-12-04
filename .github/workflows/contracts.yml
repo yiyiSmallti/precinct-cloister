@@ -1,7 +1,7 @@
 name: contracts
 on:
   pull_request:
-    paths: ['contracts/**', 'fake/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml', '!**/*.md']
+    paths: ['contracts/**', 'fake/**', 'services/bothost/src/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml', '!**/*.md']
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

@@ -52,7 +52,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 - 程序化过滤：按 Source 规则与策略 admission 表；到点提醒、确认落账、投递摘要在此直接 `send`，不唤醒引擎。
 - 唤醒与交付：对需要 Eval 的 Trigger，查 BotInstance：cloud 激活 → `orchestrator.ensureDailyRunner(user)` → JSON-RPC `source.deliver`；device 激活 → 经 access 的长连接转发 Alcove；离线 → 入队 + 企微提示切回。
 - 每用户串行：Redis 队列 `bot:<user>`，一个消费者持锁处理。
-- Outbox 补发：daily 回合进程退出后，bothost 读该用户 bot 工作区 SQLite 的 outbox 表未发记录并 `send`。（已按 daily-tools 宿主接口 v1 改为：引擎每次握手后重发 pending 消息，宿主按 id 幂等，不读 SQLite。）
+- Outbox 补发：按 daily-tools 宿主接口 v1，引擎每次握手后重发 pending 消息，bothost 按 id 幂等处理。SQLite 由引擎独占。
 - 总 bot：`org` 伪用户的 BotInstance（只有 cloud），Sources 为 wecom-group；Policy accept mode 固定 observe。
 
 实现说明（PR 5、6）：`services/bothost` 已有云端任务部分（对外 `/v1/tasks`、租约交接、`task.event` 推送）和日常 bot 宿主部分：BotInstance 与切换、client 与 delivery 两个 Source、按激活实例串行交付（设备激活发 `bot.turn`，离线时提示并可强制切回）、Outbox 分发、按钮落账。每用户串行用 Postgres 按用户加的事务锁，不用 Redis 队列（与租约同理，状态和锁在同一个库里）。wecom 与 wecom-group 还没做。

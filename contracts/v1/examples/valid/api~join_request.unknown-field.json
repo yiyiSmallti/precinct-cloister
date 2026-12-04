@@ -1,0 +1,8 @@
+{
+  "code": "example-code",
+  "device": {
+    "name": "Example Laptop",
+    "platform": "macos"
+  },
+  "client_label": "Example Client"
+}
