@@ -49,6 +49,7 @@ services:
       CLOISTER_MCP_DIRECTORY_ADMINS: rc001
       CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
       CLOISTER_SIGNING_KEY_FILE: /run/cloister/org-private.pem
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
     ports: ["127.0.0.1:18086:8080"]
     volumes:
       - /srv/cloister/launch.sh:/run/cloister/launch:ro
@@ -56,6 +57,7 @@ services:
       - /srv/cloister/secrets/org-private.pem:/run/cloister/org-private.pem:ro
       - /srv/cloister/secrets/access-kek:/run/cloister/access-kek:ro
       - /srv/cloister/secrets/access-admin-token:/run/cloister/access-admin-token:ro
+      - /srv/cloister/secrets/business-public.pem:/run/cloister/business-public.pem:ro
 
   project:
     <<: *app

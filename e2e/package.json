@@ -13,6 +13,7 @@
     "c3": "node c3.ts",
     "bot": "node bot.ts",
     "daily": "node daily.ts",
+    "cloud-bot-gateway": "node cloud-bot-gateway.ts",
     "local-tasks": "node local-tasks.ts",
     "wecom": "node wecom.ts",
     "c7": "node c7.ts",

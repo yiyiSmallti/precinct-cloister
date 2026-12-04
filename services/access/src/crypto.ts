@@ -53,6 +53,20 @@ export function verifyOrgToken(publicKey: KeyObject, token: string, now = Date.n
   } catch { return null }
 }
 
+/** Claims of a gateway_token the orchestrator signs for a cloud runner (EdDSA JWT), or null if invalid or expired. */
+export function verifyRunnerToken(publicKey: KeyObject, token: string, now = Date.now()): { sub: string; org_id: string; scope: string; task_id: string } | null {
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const head = JSON.parse(Buffer.from(parts[0], 'base64url').toString())
+    if (head.alg !== 'EdDSA') return null
+    if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), publicKey, Buffer.from(parts[2], 'base64url'))) return null
+    const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString())
+    if (c.iss !== 'cloister-orchestrator' || typeof c.exp !== 'number' || c.exp * 1000 <= now) return null
+    return c
+  } catch { return null }
+}
+
 export const secret = (prefix: string) => `${prefix}_${randomBytes(32).toString('base64url')}`
 export const id = (prefix: string) => `${prefix}_${randomBytes(10).toString('hex')}`
 export const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
