@@ -25,7 +25,19 @@ codex mcp login cloister
 | 发布记录 | `cloister_release_sources` 与 `cloister_versions` 使用看板相同的数据源和项目成员权限。 |
 | 关联 Git 仓库 | `cloister_git_*` 校验项目负责人、明确的成员和项目委派、仓库绑定或预留组织以及 Git 后端真实权限。合并仍需满足仓库的分支保护规则。 |
 
-MCP 授权与原生看板会话绑定。退出对应看板会话、组织成员退出、成员访问被撤销或项目权限变化，都会影响后续工具调用。机构需要远端 HTTPS 回调时，运维把允许的完整回调 URI 配置在本服务的 `/secret/oauth-https-redirects.json`，再重启服务。
+MCP 授权与原生看板会话绑定。退出对应看板会话、组织成员退出、成员访问被撤销或项目权限变化，都会影响后续工具调用。桌面客户端可以使用 HTTP 或 HTTPS 回环回调，主机为 `localhost`、`127.0.0.1` 或 `[::1]`，例如 `https://localhost:43821/oauth/callback`。授权时，回环监听端口可以变化，协议、主机和路径仍须与注册记录一致。HTTPS 监听器的证书由客户端负责。
+
+机构使用远端 HTTPS 回调时，把完整 URI 登记在 `/secret/oauth-https-redirects.json`。桌面应用使用操作系统注册的私有协议时，把该应用提供的完整回调登记在 `/secret/oauth-native-redirects.json`。两个文件均为 JSON 字符串数组，重启成员 MCP 后生效。例如，下面是私有协议文件的格式，请以客户端实际使用的地址替换示例：
+
+```json
+["workbuddy://oauth/callback"]
+```
+
+例如，客户端若实际上报 `vscode://workbuddy/oauth/callback`，应登记该完整地址。配置中的地址按完整 URI 匹配；客户端仍需在授权码交换时提供同一回调和 S256 PKCE verifier。未获准的回调返回 HTTP 400 和 `invalid_redirect_uri`；缺少回调或数组为空时返回 `invalid_client_metadata`。两者都在 `error_description` 中指出 `redirect_uris`。私有协议的选择参见 [RFC 8252 §7.1](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.1)。
+
+WorkBuddy Windows 5.9.3 和 5.11.3 的桌面自定义 MCP 实现会识别 `invalid_redirect_uri`：如果先尝试的应用深链被拒，客户端可再用 `http://127.0.0.1:<动态端口>/oauth/callback` 发起注册。因此，可直接使用其回环重试；如需直接唤起应用，运维应以该实例注册时实际使用的完整深链为准。[WorkBuddy 发行归档](https://www.codebuddy.cn/docs/workbuddy/Download-History) · [RFC 7591 §3.2.2](https://www.rfc-editor.org/rfc/rfc7591.html#section-3.2.2)
+
+支持手工填写公共客户端 ID 的 Agent 也可使用预注册：运维用应用实际的 `redirect_uris`、`client_name` 和 `token_endpoint_auth_method: "none"` 向授权服务器元数据中的 `registration_endpoint` 提交一次注册，把返回的 `client_id` 填入 Agent。后续连接复用该 ID 并照常完成 PKCE 和成员授权。该服务只签发公共客户端 ID。
 
 ## xjrckj 部署
 
