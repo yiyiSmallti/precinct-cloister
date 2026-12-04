@@ -17,6 +17,19 @@ function post(action, body = {}) {
     body: JSON.stringify(body)
   })
 }
+async function agentConsent(attempt) {
+  try {
+    return await json(finish, { headers: {'X-Cloister-Enrollment':attempt} })
+  } catch (err) {
+    if ([400,401,403,404,409,410].includes(err.status)) err.changed = true
+    throw err
+  }
+}
+function go(next) {
+  if (new URL(next, location.origin).origin !== location.origin) throw new Error()
+  leaving = true
+  location.replace(next)
+}
 function showError(err) {
   clearTimeout(timer)
   const restart = [401,403,404,410].includes(err.status) || err.changed
@@ -34,14 +47,14 @@ function showError(err) {
 }
 function schedule() {
   clearTimeout(timer)
-  if (!leaving && record?.state === 'pending') timer = setTimeout(refresh, 4500)
+  if (!leaving && (record?.reauth || ['new', 'pending'].includes(record?.state))) timer = setTimeout(refresh, 4500)
 }
 async function refresh() {
   if (busy || leaving) return
   busy = true
   clearTimeout(timer)
   try {
-    const current = await json(endpoint + '/status')
+    const current = await json(endpoint + '/status', { headers: {'X-Cloister-Enrollment-Reauth':'1'} })
     // The fragment identifies this tab even if another Agent replaced the cookie
     // between navigation and the first status request. It grants no access.
     if (location.hash && location.hash.slice(1) !== current.pageId) throw Object.assign(new Error(), {changed:true})
@@ -54,12 +67,7 @@ async function refresh() {
     $('approval').textContent = record.approvalId || ''
     setVisible('.receipt', Boolean(record.approvalId))
     if (record.mcpAttempt && !client) {
-      try {
-        client = await json(finish, { headers: {'X-Cloister-Enrollment':record.mcpAttempt} })
-      } catch (e) {
-        if ([400,401,403,404,409,410].includes(e.status)) e.changed = true
-        throw e
-      }
+      client = await agentConsent(record.mcpAttempt)
       $('client').textContent = client.clientName + (client.clientId ? ' (' + client.clientId + ')' : '')
       $('redirect').textContent = client.redirectUri
       setVisible('.agent', true)
@@ -67,11 +75,16 @@ async function refresh() {
     const fresh = record.state === 'new'
     const pending = record.state === 'pending'
     const needsConsent = Boolean(client && client.preapprovedMember !== record.member)
-    $('enroll').hidden = !(fresh || (pending && needsConsent))
+    $('enroll').hidden = Boolean(record.reauth) || !(fresh || (pending && needsConsent))
     $('scope').hidden = !client
     $('submit').textContent = fresh ? (client ? '申请成员访问，批准后授权此客户端' : '申请成员访问') : '批准后授权此客户端'
-    $('refresh').hidden = !pending
-    if (fresh) {
+    $('refresh').hidden = !(record.reauth || pending)
+    $('refresh').textContent = record.reauth ? '使用 Gitea 重新登录' : '刷新状态'
+    if (record.reauth) {
+      $('title').textContent = '请重新登录 Gitea'
+      $('message').textContent = '成员审批已关闭。请用同一 Gitea 账号重新登录' +
+        (record.mcpAttempt ? '，然后继续当前 Agent 的授权。' : '，然后返回看板。')
+    } else if (fresh) {
       $('title').textContent = '申请加入连廊'
       $('message').textContent = '首次使用需要管理员批准你的组织账号。批准后，换电脑或 Agent 可直接登录。'
     } else if (pending) {
@@ -81,9 +94,7 @@ async function refresh() {
       $('title').textContent = '成员访问已获批准'
       $('message').textContent = '正在继续本次登录…'
       const {next} = await post('complete')
-      if (new URL(next, location.origin).origin !== location.origin) throw new Error()
-      leaving = true
-      location.replace(next)
+      go(next)
     } else {
       $('title').textContent = record.state === 'rejected' ? '成员申请已被拒绝' : '成员访问已撤销'
       $('message').textContent = '请联系组织管理员核对这次申请。'
@@ -101,7 +112,7 @@ async function refresh() {
 
 $('enroll').addEventListener('submit', async event => {
   event.preventDefault()
-  if (!record || busy || leaving) return
+  if (!record || record.reauth || busy || leaving) return
   busy = true
   $('submit').disabled = true
   clearTimeout(timer)
@@ -120,5 +131,17 @@ $('enroll').addEventListener('submit', async event => {
   } finally { busy = false; $('submit').disabled = false }
   await refresh()
 })
-$('refresh').addEventListener('click', refresh)
+$('refresh').addEventListener('click', async () => {
+  if (!record?.reauth) return refresh()
+  if (busy || leaving) return
+  busy = true
+  clearTimeout(timer)
+  try {
+    if (record.mcpAttempt) await agentConsent(record.mcpAttempt)
+    go(record.reauth)
+  } catch (err) {
+    showError(err)
+    if (!err.changed && (!err.status || err.status >= 500)) schedule()
+  } finally { busy = false }
+})
 refresh()

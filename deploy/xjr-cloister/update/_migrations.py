@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from _compat import compatible
+from _compat import REVIEWED_TRANSITION, compatible
 
 APPS = ("access", "sync", "project", "bothost")
 SQL_NAME = re.compile(r"[0-9]+_[A-Za-z0-9_]+\.sql")
@@ -76,7 +76,8 @@ def check_release(source, baseline, approvals):
                 reviewed = (record.get("sha256") == files[key]
                             and isinstance(record.get("old_writers_compatible"), str)
                             and bool(record["old_writers_compatible"].strip()))
-                if not compatible(content, reviewed):
+                pinned = reviewed and REVIEWED_TRANSITION.get(key) == files[key]
+                if not pinned and not compatible(content, reviewed):
                     raise ValueError("migration needs a separate compatibility decision: " + key
                                      + " sha256=" + files[key])
     check_names(files)

@@ -22,6 +22,12 @@ Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件�
 
 两个 OAuth 应用都使用 `https://xjrckj.com:18081/gitea`。从 Project 容器实测验证 TLS，Gitea 未认证 API 返回预期的 `403`。Project 和 Access 的登录路径停用 Nginx access log。
 
+## Gitea 成员审核开关
+
+站点管理员在宿主执行 `sudo /srv/cloister/member-review status` 查看当前模式，`on` 开启首次人工审核，`off` 允许已映射账号在 Gitea 登录后免审进入。首次安装默认开启。命令调用本机 Access 的管理员接口，修改即时生效。安装命令文件时，将本目录的 `member-review.py` 以 root 所有、0755 权限安装到 `/srv/cloister/member-review`。
+
+开关只管理网页和 MCP 的成员准入。关闭时，在用户用 Gitea 登录后核对账号与邀请，并记录系统准入决定。重新开启时，系统免审的成员转回待审，原会话失效；人工批准与明确拒绝或撤销的决定继续生效。
+
 ## 发布和回退
 
 日常更新通过 PR 合入 GitHub 的 `main` 后发布正式 Release。服务器自动构建、备份、升级并验证五个应用服务及收件端下载包。发布条件和部署记录见[自动更新说明](update/README.md)。以下为首次安装及手动运维命令。

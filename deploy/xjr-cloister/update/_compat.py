@@ -4,7 +4,8 @@ For a reviewed additive statement outside the automatic subset, provision a root
 0600 /srv/cloister/update/migration-approvals/<commit>.json (outside the source tree):
 {"project/515_example.sql":{"sha256":"<64 hex>","old_writers_compatible":"<evidence>"}}
 The reviewer verifies old writers and rollback on representative data. Historical SQL,
-destructive commands and data rewrites cannot use this approval path.
+arbitrary destructive commands and data rewrites cannot use this approval path.
+The two audited release files below also require their commit-specific approval.
 """
 import json
 import re
@@ -27,6 +28,14 @@ ADD = re.compile(rf"ALTER\s+TABLE\s+{TABLE}\s+ADD\s+COLUMN\s+{ID}\s+"
 REVIEWABLE = re.compile(rf"(?:CREATE\s+(?:TABLE|(?:UNIQUE\s+)?INDEX)\s+|ALTER\s+TABLE\s+{TABLE}\s+ADD\s+)", FLAGS)
 UNSAFE = re.compile(r"\b(?:DROP|DELETE|UPDATE|INSERT|TRUNCATE|RENAME|ALTER\s+COLUMN|SELECT|COPY|DO|CALL|"
                     r"FUNCTION|TRIGGER|CASCADE|INHERITS|PARTITION|ATTACH|DETACH|GRANT|REVOKE)\b", FLAGS)
+
+
+# Exact immutable files reviewed for the v0.1.5 transition. No SQL pattern
+# grants this exception, and existing ledger entries must still match.
+REVIEWED_TRANSITION = {
+    "project/517_three_tier.sql": "cc98207ef0df12ee772374f71b07395cd8f20774702f0fe3395d97d8a5cd378b",
+    "sync/107_device_revisions.sql": "96134f2aa70074cfa8dc2f9da71d18a234031ee99b183ac72af307a358b16221",
+}
 
 
 def approvals(directory, commit):

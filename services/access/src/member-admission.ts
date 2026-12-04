@@ -4,6 +4,7 @@ import { type Db, tx, type Queryable } from './db.ts'
 import { HttpError } from './http-error.ts'
 import { lockInviteIdentity } from './invites.ts'
 
+const provisionedPolicy = 'policy:gitea-provisioned'
 const denied = () => new HttpError(403, 'forbidden', 'member admission is not available for this identity')
 type State = 'pending' | 'approved' | 'rejected' | 'revoked'
 type Admission = {
@@ -40,6 +41,55 @@ export async function isMemberAdmissionActive(q: Queryable): Promise<boolean> {
 
 async function requireMemberAdmissionActive(c: PoolClient) {
   if (!await isMemberAdmissionActive(c)) throw new HttpError(503, 'unavailable', 'member admission has not been activated')
+}
+
+async function reviewSetting(c: Queryable, lock: '' | ' FOR SHARE' | ' FOR UPDATE'): Promise<boolean> {
+  const { rows } = await c.query<{ required: boolean }>(
+    'SELECT coalesce(gitea_review_required, true) AS required FROM member_admission_baseline WHERE singleton' + lock)
+  if (!rows.length) throw new HttpError(503, 'unavailable', 'member admission has not been activated')
+  return rows[0]!.required
+}
+
+/** In an admission transaction take the policy lock before any identity or enrollment lock. */
+export function getGiteaMemberReview(c: Queryable, lock = false): Promise<boolean> {
+  return reviewSetting(c, lock ? ' FOR SHARE' : '')
+}
+
+export async function setGiteaMemberReview(c: PoolClient, required: boolean, actor: string): Promise<boolean> {
+  if (typeof required !== 'boolean') throw new HttpError(400, 'invalid_request', 'required must be a boolean')
+  if (await reviewSetting(c, ' FOR UPDATE') === required) return required
+  let pending = 0
+  let revoked = 0
+  if (required) {
+    const reset = await c.query<{ approval_id: string }>(`UPDATE member_admissions a
+      SET state='pending', decided_at=NULL, decided_by=NULL, gitea_policy_approved=NULL
+      WHERE a.state='approved' AND a.gitea_policy_approved IS TRUE AND ${currentGeneration}
+        AND EXISTS (SELECT FROM users u WHERE u.org_user_id=a.org_user_id AND u.left_at IS NULL)
+      RETURNING a.approval_id`)
+    pending = reset.rows.length
+    if (pending) {
+      // A v0.1.5 session issuer may have held the approval FOR SHARE when the
+      // reset started. A new statement sees sessions committed while we waited.
+      // Departure and directory decisions can take session locks first. Refuse
+      // an overlapping write atomically instead of waiting in reverse order.
+      try {
+        const sessions = await c.query(`WITH locked AS (SELECT session_hash FROM web_sessions
+          WHERE member_approval_id=ANY($1::text[]) AND revoked_at IS NULL AND expires_at>clock_timestamp()
+          FOR UPDATE NOWAIT)
+          UPDATE web_sessions s SET revoked_at=clock_timestamp() FROM locked WHERE s.session_hash=locked.session_hash`,
+        [reset.rows.map(row => row.approval_id)])
+        revoked = sessions.rowCount ?? 0
+      } catch (err) {
+        if ((err as {code?: string}).code === '55P03')
+          throw new HttpError(409, 'conflict', 'a member session is being updated; retry the policy change')
+        throw err
+      }
+    }
+  }
+  await c.query('UPDATE member_admission_baseline SET gitea_review_required=$1 WHERE singleton', [required])
+  await audit(c, { origin: 'console', actor, action: 'policy.gitea_member_review', resource: 'member_admission_baseline',
+    reason: `required=${required}, members_pending=${pending}, sessions_revoked=${revoked}` })
+  return required
 }
 
 /** Called only by Gitea-enabled Project replicas with their verified UID-to-member configuration. */
@@ -129,7 +179,7 @@ async function lockedIdentity(c: Queryable, member: string) {
 
 // A previously consumed invitation can only carry over from the same immutable
 // Gitea UID's original browser enrollment and the very device it registered.
-async function claimInvite(c: Queryable, request: Request, known: boolean, generation: string) {
+async function claimInvite(c: Queryable, request: Request, known: boolean, generation: string, alreadyClaimed = false) {
   const { member, inviteId, forgeUid } = request
   const i = (await c.query('SELECT * FROM org_invites WHERE invite_id=$1 AND org_user_id=$2 FOR UPDATE', [inviteId, member])).rows[0]
   if (!i || i.revoked_at) throw denied()
@@ -137,7 +187,9 @@ async function claimInvite(c: Queryable, request: Request, known: boolean, gener
     const admins = request.directoryAdmins ?? process.env.CLOISTER_MCP_DIRECTORY_ADMINS?.split(',').map(s => s.trim()).filter(Boolean)
     if (!admins?.includes(i.created_by) || admins.some(a => a.toLowerCase() === member.toLowerCase())) throw denied()
   }
+  if (alreadyClaimed && !i.used_at) throw denied()
   if (i.used_at) {
+    if (alreadyClaimed && !i.used_by_device) return
     if (!forgeUid || !i.used_by_device || !(await c.query("SELECT to_regclass('project_browser_enrollments') AS legacy")).rows[0].legacy)
       throw denied()
     const old = await c.query(`SELECT 1 FROM project_browser_enrollments e JOIN devices d USING(device_id,org_user_id)
@@ -181,6 +233,23 @@ export async function requestMemberAdmission(c: PoolClient, request: Request): P
   return row
 }
 
+/** Project supplies the unique mapping from a freshly verified Gitea login. */
+export async function admitProvisionedGiteaMember(c: PoolClient, request: Request & { forgeUid: string }): Promise<Admission> {
+  if (await getGiteaMemberReview(c, true)) throw denied()
+  const { forgeUid, member, inviteId } = request
+  if (typeof forgeUid !== 'string' || !/^[1-9]\d*$/.test(forgeUid) || !Number.isSafeInteger(Number(forgeUid))) throw denied()
+  const row = await requestMemberAdmission(c, request)
+  if (row.invite_id !== (inviteId ?? null)) throw denied()
+  if (row.state === 'approved') {
+    const approval = await approvedMember(c, member)
+    if (!approval || approval.approval_id !== row.approval_id) throw denied()
+    return approval
+  }
+  if (row.state !== 'pending') throw denied()
+  if (inviteId) await claimInvite(c, request, false, row.departure_count, true)
+  return applyMemberDecision(c, row.approval_id, 'approve', provisionedPolicy, 'policy')
+}
+
 type DirectoryScope = { actor: string; reserved: string[] }
 const owned = `EXISTS (SELECT FROM org_invites i WHERE i.invite_id=a.invite_id AND i.directory_managed
   AND i.created_by=$1 AND i.org_user_id=a.org_user_id AND i.revoked_at IS NULL)
@@ -202,6 +271,11 @@ export async function listMemberRequests(c: Queryable, query: {state?: unknown; 
 // Scope is rechecked under the identity lock. Both site and delegated
 // decisions use the same transitions, user creation, revocation and audit.
 export async function decideMemberRequest(c: PoolClient, id: string, action: string, actor: string, scope?: DirectoryScope) {
+  return applyMemberDecision(c, id, action, actor, scope ? 'access' : 'console', scope)
+}
+
+async function applyMemberDecision(c: PoolClient, id: string, action: string, actor: string,
+  origin: 'access' | 'console' | 'policy', scope?: DirectoryScope) {
   await requireMemberAdmissionActive(c)
   if (!['approve','reject','revoke'].includes(action)) throw new HttpError(400, 'invalid_request', 'unknown member decision')
   const lookup = `SELECT a.* FROM member_admissions a WHERE ($1::text IS NULL OR (${owned})) AND a.approval_id=$3`
@@ -221,12 +295,13 @@ export async function decideMemberRequest(c: PoolClient, id: string, action: str
       WHERE a.approval_id=$1`, [id])
   }
   const state = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'revoked'
-  const decision = (await c.query<Admission>(`UPDATE member_admissions a SET state=$2,decided_at=clock_timestamp(),decided_by=$3
-    WHERE a.approval_id=$1 AND a.state=$4 AND ${currentGeneration} RETURNING *`, [id, state, actor, row.state])).rows[0]
+  const decision = (await c.query<Admission>(`UPDATE member_admissions a SET state=$2,decided_at=clock_timestamp(),decided_by=$3,
+      gitea_policy_approved=$5
+    WHERE a.approval_id=$1 AND a.state=$4 AND ${currentGeneration} RETURNING *`, [id, state, actor, row.state, origin === 'policy' ? true : null])).rows[0]
   if (!decision) throw new HttpError(409, 'invalid_state', 'membership generation changed')
   if (state === 'rejected' || state === 'revoked') await c.query(`UPDATE web_sessions SET revoked_at=clock_timestamp()
     WHERE org_user_id=$1 AND revoked_at IS NULL AND expires_at>clock_timestamp()`, [row.org_user_id])
-  await audit(c, { origin: scope ? 'access' : 'console', actor, action: 'member.' + action,
+  await audit(c, { origin, actor, action: 'member.' + action,
     resource: 'member_admission:' + id, on_behalf_of: row.org_user_id })
   return decision
 }

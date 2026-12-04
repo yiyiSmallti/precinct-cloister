@@ -2,7 +2,7 @@ import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { lockInviteIdentity } from '@precinct/cloister-access/invites'
-import { approvedMember, isMemberAdmissionActive, readMemberAdmission, requestMemberAdmission } from '@precinct/cloister-access/member-admission'
+import { admitProvisionedGiteaMember, approvedMember, getGiteaMemberReview, isMemberAdmissionActive, readMemberAdmission, requestMemberAdmission } from '@precinct/cloister-access/member-admission'
 import { boardPath } from '@precinct/cloister-access/web-return'
 import { Problem } from './access.ts'
 
@@ -62,7 +62,7 @@ const selectEnrollment = `SELECT e.forge_uid AS uid, e.org_user_id AS member,
 
 export function mappedIdentity(members: Members, uid: string, member: string) {
   return Object.hasOwn(members, uid) && members[uid] === member &&
-    Object.values(members).filter(value => value === member).length === 1
+    Object.values(members).filter(value => value.toLowerCase() === member.toLowerCase()).length === 1
 }
 
 function enrollmentProblem(row: Enrollment, members: Members) {
@@ -133,14 +133,28 @@ async function issueSession(c: Queryable, member: string, approvalId: string, at
   return session
 }
 
+function admissionProblem(error: unknown): never {
+  if (error instanceof Error && 'status' in error && typeof error.status === 'number')
+    throw new Problem(error.status, error.message)
+  throw error
+}
+
 export async function beginEnrollment(db: Db, identity: Identity, returnTo: string, mcpAttempt: string | null,
-  previousToken?: string) {
+  previousToken?: string, reauth = false) {
   await requireMemberAdmissionActive(db)
   const { uid, member } = identity
   if (!/^[1-9]\d*$/.test(uid) || !member?.trim()) throw forbidden()
   await db.query("DELETE FROM project_member_enrollments WHERE expires_at < clock_timestamp() - interval '1 day'")
   return tx(db, async c => {
+    const review = await getGiteaMemberReview(c, true).catch(admissionProblem)
     await lockMember(c, member)
+    if (reauth) {
+      const row = previousToken && await enrollment(c, previousToken, true)
+      if (!row || row.expired) throw expired()
+      if (row.uid !== uid || row.member !== member || row.returnTo !== returnTo || row.mcpAttempt !== mcpAttempt ||
+          row.denied || row.departed || row.withdrawn || row.inviteExpired ||
+          (row.state === 'new' && row.approvalId !== null)) throw forbidden()
+    }
     if (previousToken && tokenPattern.test(previousToken))
       await c.query('DELETE FROM project_member_enrollments WHERE token_hash=$1', [sha256(previousToken)])
     const admission = await readMemberAdmission(c, member)
@@ -148,6 +162,10 @@ export async function beginEnrollment(db: Db, identity: Identity, returnTo: stri
       return { session: await issueSession(c, member, admission.approval_id, mcpAttempt) }
     if (admission && admission.state !== 'pending') throw forbidden()
     const invite = admission ? admission.invite_id : await loginInvite(c, identity)
+    if (!review) {
+      const approval = await admitProvisionedGiteaMember(c, { member, forgeUid: uid, inviteId: invite }).catch(admissionProblem)
+      return { session: await issueSession(c, member, approval.approval_id, mcpAttempt) }
+    }
     const token = secret('wma')
     await c.query(`INSERT INTO project_member_enrollments(token_hash, proof_hash, forge_uid, org_user_id,
       return_to, mcp_attempt, invite_id, approval_id, departure_count)
@@ -163,12 +181,15 @@ export async function enrollmentView(db: Db, token: string, members: Members) {
   const problem = enrollmentProblem(row, members)
   if (problem) throw problem
   const { member, state, approvalId, returnTo, mcpAttempt } = row
-  return { member, state, approvalId, returnTo, mcpAttempt }
+  const reauthRequired = !row.denied && state !== 'rejected' && state !== 'revoked' &&
+    !await getGiteaMemberReview(db).catch(admissionProblem)
+  return { member, state, approvalId, returnTo, mcpAttempt, reauthRequired }
 }
 
 async function lockedEnrollment(c: Queryable, token: string, members: Members) {
   await requireMemberAdmissionActive(c)
   if (!tokenPattern.test(token)) throw expired()
+  const review = await getGiteaMemberReview(c, true).catch(admissionProblem)
   const found = (await c.query('SELECT org_user_id FROM project_member_enrollments WHERE token_hash=$1', [sha256(token)])).rows[0]
   if (!found) throw expired()
   await lockMember(c, found.org_user_id)
@@ -177,35 +198,33 @@ async function lockedEnrollment(c: Queryable, token: string, members: Members) {
   const problem = enrollmentProblem(row, members)
   if (problem) throw problem
   if (row.denied) throw forbidden()
-  return row
+  return { row, review }
 }
 
 export async function submitEnrollment(db: Db, token: string, members: Members) {
-  await tx(db, async c => {
-    const row = await lockedEnrollment(c, token, members)
-    if (row.approvalId) return
+  return tx(db, async c => {
+    const { row, review } = await lockedEnrollment(c, token, members)
+    if (!review) return false
+    if (row.approvalId) return true
     // An invitation may have been issued after login. Pin it under the same
     // identity lock as redemption, without replacing a previously pinned invite.
     const existing = await readMemberAdmission(c, row.member)
     const inviteId = row.inviteId ?? (existing ? existing.invite_id : await loginInvite(c, row))
-    const approval = await requestMemberAdmission(c, { member: row.member, inviteId, forgeUid: row.uid })
-      .catch(error => {
-        // Access domain errors carry status; Fastify's Project handler reads statusCode.
-        if (error.status === 503) throw new Problem(503, 'member admission has not been activated')
-        if (error.status === 403) throw forbidden()
-        throw error
-      })
+    const approval = await requestMemberAdmission(c, { member: row.member, inviteId, forgeUid: row.uid }).catch(admissionProblem)
     if (approval.invite_id !== inviteId || (approval.state !== 'pending' && approval.state !== 'approved')) throw forbidden()
     const bound = await c.query(`UPDATE project_member_enrollments SET approval_id=$2
       WHERE token_hash=$1 AND expires_at > clock_timestamp()`, [sha256(token), approval.approval_id])
     if (!bound.rowCount) throw expired()
+    return true
   })
 }
 
 export async function consumeEnrollment(db: Db, token: string, members: Members) {
   return tx(db, async c => {
-    const row = await lockedEnrollment(c, token, members)
-    if (!row.approvalId || row.state !== 'approved') return null
+    const { row, review } = await lockedEnrollment(c, token, members)
+    // Enrollment proofs were issued before the current login. Only a fresh
+    // IdP callback can admit a member through the disabled-review policy.
+    if (!review || !row.approvalId || row.state !== 'approved') return null
     const spent = await c.query('DELETE FROM project_member_enrollments WHERE token_hash=$1 AND expires_at > clock_timestamp()',
       [sha256(token)])
     if (!spent.rowCount) throw expired()

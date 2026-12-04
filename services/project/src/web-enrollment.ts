@@ -11,6 +11,7 @@ import { attestEnrollment, beginEnrollment, consumeEnrollment, enrollmentProof, 
 const path = '/v1/project/web/enroll'
 const cookieName = 'cloister_enrollment'
 const finish = '/cloister-mcp/oauth/finish'
+export const browserLogin = '/v1/project/web/login'
 const assets = join(import.meta.dirname, '../web')
 const expired = () => new Problem(410, '成员申请会话已结束，请从原 Agent 或看板重新登录。')
 const pageId = (token: string) => sha256('cloister:browser-enrollment:tab:' + token)
@@ -18,12 +19,14 @@ const csrf = enrollmentProof
 
 function continuation(back: string, attempt: string | null) {
   const next = boardPath(back)
-  return next === finish && attempt ? finish + '?enrollment=' + encodeURIComponent(attempt) : next
+  if (next !== finish) return next
+  return attempt ? finish + '?enrollment=' + encodeURIComponent(attempt) : '/board/'
 }
 
 export function browserLoginRefusal(back: string, attempt: string | null) {
-  const denied = loginRefusalPath(back, 'not_member')
-  return back === finish && attempt ? denied + '?enrollment=' + encodeURIComponent(attempt) : denied
+  // An unbound MCP denial could consume another Agent's current browser flow.
+  if (back !== finish || !attempt) return loginRefusalPath('/board/', 'not_member')
+  return loginRefusalPath(finish, 'not_member') + '?enrollment=' + encodeURIComponent(attempt)
 }
 
 export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members: Record<string,string>, origin: string,
@@ -32,6 +35,10 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
   const enrollmentCookie = (reply: FastifyReply, token: string, age: number) =>
     setCookie(reply, `${cookieName}=${token}; Path=/v1/project/web; HttpOnly; SameSite=Lax; Max-Age=${age}${origin.startsWith('https:') ? '; Secure' : ''}`)
   const tokenOf = (req: FastifyRequest) => readCookie(req, cookieName)
+  const matchesTab = (req: FastifyRequest, tab: unknown) => {
+    const token = tokenOf(req)
+    return Boolean(token && token.length <= 100 && pageId(token) === tab)
+  }
   function requestToken(req: FastifyRequest) {
     const token = tokenOf(req)
     if (!token || token.length > 100) throw expired()
@@ -71,15 +78,18 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
       const token = requestToken(req)
       const view = await enrollmentView(db, token, members)
       if (!view) throw expired()
-      return { ...view, csrf: csrf(token), pageId: pageId(token) }
+      // A v0.1.5 script already open in a browser knows how to show the
+      // restart instructions for 410. Updated pages can resume the same attempt.
+      if (view.reauthRequired && req.headers['x-cloister-enrollment-reauth'] !== '1') throw expired()
+      const tab = pageId(token)
+      return { ...view, csrf: csrf(token), pageId: tab, ...(view.reauthRequired ? { reauth: browserLogin + '?reauth=' + tab } : {}) }
     })
     area.post(path + '/submit', async req => {
       const token = requestToken(req)
       const body = req.body
       if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 0)
         throw new Problem(400, '成员申请只接受空 JSON 对象。')
-      await submitEnrollment(db, token, members)
-      return { submitted: true }
+      return { submitted: await submitEnrollment(db, token, members) }
     })
     area.post(path + '/complete', async (req, reply) => {
       const result = await consumeEnrollment(db, requestToken(req), members)
@@ -92,17 +102,25 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
 
   return {
     clear: (reply: FastifyReply) => enrollmentCookie(reply, '', 0),
+    matchesTab,
+    async reauth(req: FastifyRequest, tab: unknown) {
+      if (!matchesTab(req, tab)) throw expired()
+      const view = await enrollmentView(db, requestToken(req), members)
+      if (!view || view.state === 'rejected' || view.state === 'revoked') throw expired()
+      return view
+    },
     async invalidate(req: FastifyRequest, identity?: {uid:string, member:string}) {
       const token = tokenOf(req)
       if (token && token.length <= 100) await db.query(
         'DELETE FROM project_member_enrollments WHERE token_hash=$1 AND ($2::text IS NULL OR forge_uid<>$2 OR org_user_id<>$3)',
         [sha256(token), identity?.uid ?? null, identity?.member ?? null])
     },
-    async start(req: FastifyRequest, reply: FastifyReply, identity: {uid:string, member:string}, back: string, attempt: string | null) {
+    async start(req: FastifyRequest, reply: FastifyReply, identity: {uid:string, member:string}, back: string, attempt: string | null,
+      reauth = false) {
       boardCookie(reply, '', 0)
       let outcome
       try {
-        outcome = await beginEnrollment(db, identity, back, attempt, tokenOf(req))
+        outcome = await beginEnrollment(db, identity, back, attempt, tokenOf(req), reauth)
       } catch (error) {
         if (!(error instanceof Problem) || ![403,410].includes(error.statusCode)) throw error
         enrollmentCookie(reply, '', 0)

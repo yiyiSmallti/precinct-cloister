@@ -327,9 +327,15 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
   const manualSession=await enrolledSession(manual,approvalId);
   const confirmation=await resume(manual,manualSession);
   check(confirmation.status===200 && (await confirmation.text()).includes('确认连廊成员身份'),'matching return without preapproval');
+  // Without an MCP attempt, a successful Gitea login returns to the board.
   const signed=await forgeLogin('/v1/project/web/login?return='+encodeURIComponent(finish));
-  check(signed.status===302 && signed.headers.get('location')===finish,'approved Gitea member can sign in again');
+  check(signed.status===302 && signed.headers.get('location')==='/board/','approved Gitea member can sign in again');
   const ordinary=takeCookie(signed,'cloister_board');
+  const {rows:[session]}=await sql.query(
+    'SELECT org_user_id,enrollment_attempt,member_approval_id FROM web_sessions WHERE session_hash=$1',
+    [digest(ordinary.slice('cloister_board='.length))]);
+  check(session?.org_user_id===applicant.uid && session.member_approval_id===approvalId && session.enrollment_attempt===null,
+    'ordinary session belongs to the approved member and has no enrollment attempt');
   check((await resume(plainFlow,ordinary)).status===403,'ordinary session of attested member rejected');
   check((await call(finish,{headers:{Cookie:plainFlow.binding+'; '+ordinary}})).status===403,
     'omitting the query must not authorize with a different board session');
