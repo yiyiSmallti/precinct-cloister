@@ -8,7 +8,7 @@
 - 鉴权：`Authorization: Bearer <token>`。下表 "令牌" 一列：`org` = org_token（Alcove `cloister` 插件）；`biz:<scope>` = business_token（`org-tools`、云沙盒包装器）；`gw` = 服务间令牌（`gatehouse-cloister` 插件，部署时配置）；`none` = 无需令牌。
 - 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`)、`invalid_request`(400)。
 - 幂等：带 id 的写入（审计记录 id、`client_msg_id`、OutboxMessage id）重复提交只生效一次。
-- 兼容：同一主版本内只增字段、只增枚举值；消费方必须忽略未知字段。破坏性变更进 `/v2`。
+- 兼容规则见[契约约定](../README.md#约定)。邀请码创建请求及部分项目控制消息会拒绝未知字段。
 
 ## 接入（services/access）
 

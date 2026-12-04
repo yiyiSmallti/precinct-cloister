@@ -25,8 +25,8 @@
 
 ## 约定
 
-- JSON Schema draft 2020-12。`$id` 前缀 `https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/`，跨文件用相对 `$ref`。
-- 每个 schema 带 `x-version`（semver）。同一主版本内只增可选字段、只增枚举值；对象不设 `additionalProperties: false`，消费方必须忽略未知字段。破坏性变更进 `v2/` 并先写 Charter ADR。
+- JSON Schema draft 2020-12。`$id` 为 `https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/<文件名>`，跨文件用相对 `$ref`。
+- 每个 schema 带 `x-version`（SemVer）。v1 只增可选字段和枚举值。新对象须允许未知字段，开放对象的消费方须忽略未知字段。现有封闭对象见 [`contracts:check` 的例外清单](scripts/check.ts)，包括邀请码创建请求及部分项目控制消息。破坏性变更进 `v2/` 并先写 Charter ADR。
 - 字段 snake_case。例外是 Trigger 与 OutboxMessage，它们跨进 `daily-tools` 引擎不改名，沿用 superagent 原型的字段（`ticketId`）。
 - 时间一律 RFC 3339 UTC（`Date#toISOString` 形式）。
 
@@ -45,7 +45,7 @@
 
 ```sh
 npm install                 # 仓库根目录
-npm run contracts:check     # 严格模式编译全部 schema，校验正反例
+npm run contracts:check     # 检查契约约定和 bothost SQLite 引用，编译 schema 并校验正反例
 npm run contracts:types     # 改 schema 后重新生成 generated/ts
 ```
 
