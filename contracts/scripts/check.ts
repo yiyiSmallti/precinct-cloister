@@ -9,26 +9,29 @@ import { loadContracts, schemaFiles, V1_BASE, V1_DIR } from '../index.ts'
 // SemVer 2.0.0, including prerelease and build metadata.
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
-const closedObjects = new Set([
-  'api#/$defs/project_command_result',
-  'api#/$defs/project_control_event',
-  'api#/$defs/project_control_event/properties/params',
-  'api#/$defs/project_control_event/properties/params/properties/thread',
-  'api#/$defs/project_control_ack',
-  'api#/$defs/project_task_launch',
-  'api#/$defs/project_task_launch/properties/worktree',
-  'api#/$defs/project_task_launch/properties/project',
-  'api#/$defs/project_task_input',
-  'api#/$defs/project_task_stop',
-  'api#/$defs/project_task_update_ack',
-  'api#/$defs/invite_request',
-  'event#/properties/report',
-  'event#/$defs/deliverable/oneOf/0',
-  'event#/$defs/deliverable/oneOf/1',
-  'event#/$defs/deliverable/oneOf/2',
-  'policy#/$defs/rules/properties/daily_bot/properties/org_caps',
-  'task-spec#/properties/project',
-])
+const closedObjects = {
+  additionalProperties: new Set([
+    'api#/$defs/project_command_result',
+    'api#/$defs/project_control_event',
+    'api#/$defs/project_control_event/properties/params',
+    'api#/$defs/project_control_event/properties/params/properties/thread',
+    'api#/$defs/project_control_ack',
+    'api#/$defs/project_task_launch',
+    'api#/$defs/project_task_launch/properties/worktree',
+    'api#/$defs/project_task_launch/properties/project',
+    'api#/$defs/project_task_input',
+    'api#/$defs/project_task_stop',
+    'api#/$defs/project_task_update_ack',
+    'api#/$defs/invite_request',
+    'event#/properties/report',
+    'event#/$defs/deliverable/oneOf/0',
+    'event#/$defs/deliverable/oneOf/1',
+    'event#/$defs/deliverable/oneOf/2',
+    'policy#/$defs/rules/properties/daily_bot/properties/org_caps',
+    'task-spec#/properties/project',
+  ]),
+  unevaluatedProperties: new Set(['api#/$defs/project_command']),
+}
 
 let failures = 0
 function fail(message: string): void {
@@ -39,8 +42,10 @@ function fail(message: string): void {
 function checkClosedObjects(node: unknown, path: string): void {
   if (!node || typeof node !== 'object') return
   const schema = node as Record<string, unknown>
-  if (schema.additionalProperties === false && !closedObjects.delete(path)) {
-    fail(`lint ${path}: new contract objects must allow unknown fields`)
+  for (const [keyword, exceptions] of Object.entries(closedObjects)) {
+    if (schema[keyword] === false && !exceptions.delete(path)) {
+      fail(`lint ${path}: ${keyword}: false rejects unknown fields in a new contract object`)
+    }
   }
   for (const keyword of ['$defs', 'properties', 'patternProperties', 'dependentSchemas', 'allOf', 'anyOf', 'oneOf', 'prefixItems']) {
     const children = schema[keyword]
@@ -66,7 +71,9 @@ for (const [name, file] of files) {
   }
   checkClosedObjects(schema, `${name}#`)
 }
-for (const path of closedObjects) fail(`lint ${path}: remove the unused closed-object exception`)
+for (const [keyword, exceptions] of Object.entries(closedObjects)) {
+  for (const path of exceptions) fail(`lint ${path}: remove the unused ${keyword} exception`)
+}
 
 // The engine owns its SQLite state; bothost receives changes and pending outbox messages through the host interface.
 const repo = join(V1_DIR, '..', '..')
