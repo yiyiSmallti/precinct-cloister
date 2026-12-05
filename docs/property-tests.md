@@ -12,19 +12,18 @@
 - 回退验证（“已回退验证”一列）：把该修复撤回（`git apply -R` 或手工撤回该处），确认属性失败并记下收缩后的反例；再恢复代码，确认属性通过。
   - 撤回只在工作区临时做，没有提交。
   - 并发类性质的收缩反例每次可能不同，表里记的是验证时那一次。
-- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。
+- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。第 1 个（access 关停挂起）已修，另 2 个等决定。
 
-## 新发现的缺陷（未修，测试已跳过）
+## 新发现的缺陷
 
-每个都用 `skip` 跳过，跳过原因以 `NEW BUG:` 开头；去掉 skip 在未改动的 main 上跑，确认失败。
+每条属性都在未改动的 main 上跑过，确认失败。已修的去掉了 skip；还没修的用 `skip` 跳过，跳过原因以 `NEW BUG:` 开头。
 
 - **access 进程收到 SIGTERM 时，正在建立中的设备事件流会让进程永远不退出。**
-  - 位置：`services/access/src/main.ts` 的关闭顺序，以及 `services/access/src/events.ts` 的 `attach`。
+  - 位置：`services/access/src/events.ts` 的 `attach`（关闭顺序在 `services/access/src/main.ts`）。
   - 现象：SIGTERM 到达时，已经过了路由（正在鉴权或回放）的流请求，会在 `events.stop()` 结束已打开的流之后才 attach。`app.close()` 一直等它，进程不退出。
-  - 原因（推测）：`EventHub.stop()` 只 `end()` 当时已登记的流并置 `stopped`；`attach()` 不检查 `stopped`，之后到达的流照常登记并开始 ping 定时器，没有人再结束它。`main.ts` 先 `events.stop()` 再 `app.close()`，后者等所有打开的连接，于是一直等这条流。修法方向：`attach` 在 `stopped` 时直接结束响应，或 `stop()` 之后拒绝新流。
   - 反例：`[1,1]`：一条流，请求刚发出就发 SIGTERM。
-  - 测试：`services/access/test/stream.pg.prop.test.ts` :: SIGTERM while a device stream is still connecting ends the process too。用 `skip` 跳过，跳过原因以 `NEW BUG:` 开头。
-  - 去掉 skip 在 main 上跑，确认失败（进程超时不退出）；B12 的已连上流的情形单独测试并通过。
+  - 修复：`stop()` 之后再来的流，`attach` 直接回 503（`retry-after: 1`、`connection: close`），客户端换副本重连。必须带 `connection: close`：`app.close()` 只关它开始时空闲的连接，之后才回完的 keep-alive 连接会一直挂着。
+  - 测试：`services/access/test/stream.pg.prop.test.ts` :: SIGTERM while a device stream is still connecting ends the process too，已去掉 skip。修复前的 main 上失败（进程超时不退出）；只修 503 不带 `connection: close` 时 2 条以上的流仍会挂住；修好后连跑 5 次都通过。
 - **bothost：为已开始的项目 Issue 派云端任务（`POST /v1/tasks` 带 `issue_id`）总是 400。**
   - 位置：`services/bothost/src/app.ts` 的任务派发，以及契约 `task-spec` 的 schema。
   - 现象：Issue 检查通过后，租约先 transfer 给新任务，组装的 spec 带上了转来的 `lease_token`；但 task-spec 规定带 `project` 的任务 `lease_token` 必须是空串（且要求 `ticket_id`）。校验失败，租约被还回设备，请求答 400。

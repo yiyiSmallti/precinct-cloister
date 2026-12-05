@@ -64,14 +64,16 @@ async function device() {
   return { u, d, token }
 }
 
-/** A real SSE client: frames as they arrive, and whether the server ended the stream. */
-function open(base: string, token: string, lastEventId = 0) {
+/** A real SSE client: frames as they arrive, and whether the server ended the stream. With shuttingDown, a 503 (the
+ * server refusing a stream because it is stopping) counts as the stream ended. */
+function open(base: string, token: string, lastEventId = 0, shuttingDown = false) {
   const ac = new AbortController()
   const frames: { id: number; type: string }[] = []
   let ended = false
   const connected = fetch(`${base}/v1/access/stream`, { headers: { authorization: `Bearer ${token}`, ...(lastEventId ? { 'last-event-id': String(lastEventId) } : {}) }, signal: ac.signal })
   const done = (async () => {
     const r = await connected
+    if (shuttingDown && r.status === 503) { ended = true; return }
     assert.equal(r.status, 200)
     const reader = r.body!.getReader(); const dec = new TextDecoder(); let buf = ''
     for (;;) {
@@ -233,8 +235,8 @@ async function sigterm(streams: number, connectingMs: number) {
     try {
       await new Promise<void>((res, rej) => { child.stdout.on('data', b => { if (String(b).includes('listening')) res() }); exited.then(() => rej(new Error('access exited early'))) })
       const ss = [], devs: string[] = []
-      for (let i = 0; i < streams; i++) { const { d, token } = await device(); devs.push(d); ss.push(open(`http://127.0.0.1:${port}`, token)) }
-      // Wait until each stream is live (past its replay: the hub records presence then); see the NEW BUG test below for
+      for (let i = 0; i < streams; i++) { const { d, token } = await device(); devs.push(d); ss.push(open(`http://127.0.0.1:${port}`, token, 0, true)) }
+      // Wait until each stream is live (past its replay: the hub records presence then); see the test below for
       // a SIGTERM that comes while a stream is still connecting.
       if (!connectingMs) await until(async () => (await t.db.query('SELECT count(*)::int AS n FROM device_presence WHERE device_id = ANY($1)', [devs])).rows[0].n === streams, 4000, 'streams to open')
       else await new Promise(res => setTimeout(res, connectingMs - 1))
@@ -249,8 +251,8 @@ test('SIGTERM ends a running access process promptly, open device streams and al
   await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 3 }), streams => sigterm(streams, 0)), { numRuns: 3 })
 })
 
-test('SIGTERM while a device stream is still connecting ends the process too', {
-  skip: skipWithoutPg || 'NEW BUG: a stream request that is past routing (auth or replay) when SIGTERM arrives attaches after events.stop() ended the open streams, so app.close() waits on it forever and the process never exits (main.ts / events.ts attach); counterexample: [1,1] (one stream, SIGTERM right after the request was sent)'
-}, async () => {
+// Found by this test: a stream request still being authenticated when SIGTERM arrived attached after events.stop()
+// had ended the open streams, so app.close() waited on it forever (counterexample [1,1]).
+test('SIGTERM while a device stream is still connecting ends the process too', { skip: skipWithoutPg }, async () => {
   await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.integer({ min: 1, max: 30 }), (streams, ms) => sigterm(streams, ms)), { numRuns: 5 })
 })
