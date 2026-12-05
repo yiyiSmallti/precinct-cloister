@@ -1,5 +1,7 @@
-// sync 租约的反例（期望失败 = 复现）。运行：
-//   node --test services/sync/test/invariants/leases.invariant-cex.test.ts
+// sync 租约的已修复反例（原 leases.invariant-cex.test.ts，修复后转正）。运行（应通过）：
+//   node --test services/sync/test/invariants/leases.invariant-fixed.test.ts
+// 修复：CEX-S2 续约用取锁后的 clock_timestamp() 且 GREATEST(原到期时间, …)；CEX-S1 DELETE /v1/sync/bot 把租约置 released
+// 而不删行（generation 延续）；CEX-S7 强制 reclaim 签发的那一代带 reclaimed_by（发起者的 org_user_id）。
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { SERVICE_TOKEN, accessApp, call, ed25519, enroll, freshDatabase, migrateAll, pgAvailable, sleep, syncApp, type TestDb } from '../../../../invariants/harness/cloister.ts'

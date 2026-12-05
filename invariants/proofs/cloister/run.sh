@@ -21,9 +21,12 @@ tlc() { # spec cfg expect
 tlc SyncLease.tla SyncLease_safe.cfg pass          # 栅栏/单写者/代数单调（无清除、单个续约槽）
 tlc SyncLease.tla SyncLease_purge.cfg violate      # GenStrictlyIncreasing：DELETE /v1/sync/bot 后代数重置（CEX-S1）
 tlc SyncLease.tla SyncLease_renew.cfg violate      # RenewMonotone：并发续约回拨到期时间（CEX-S2）
+tlc SyncLease.tla SyncLease_fixed.cfg pass         # 修复后（清除置 released、续约取锁后时钟且不缩短）：全部成立
 tlc OrchLifecycle.tla OrchLifecycle_orig.cfg violate    # QuietWhenStopped：停下后仍有进度（CEX-O1）
 tlc OrchLifecycle.tla OrchLifecycle_wd.cfg violate      # WatchdogJudgesOwnRun：恢复窗口误判（CEX-W1）
 tlc OrchLifecycle.tla OrchLifecycle_wdonly.cfg violate  # 只修 watchdog 不够：旧运行的迟到进度仍会被算到新运行
 tlc OrchLifecycle.tla OrchLifecycle_fixed.cfg pass      # 两处都修（pump 检查运行、watchdog 只看本段运行）后全部成立
+tlc OrchLifecycle.tla OrchLifecycle_impl.cfg pass       # 代码里的修复（pump 栅栏 + watchdog 遇结束事件不判）：全部成立
+tlc OrchLifecycle.tla OrchLifecycle_implwd.cfg violate  # 只有代码里的 watchdog 修复、pump 不修：仍违反（两处必须一起上线）
 python3 -I z3_proofs.py || fail=1
 exit $fail

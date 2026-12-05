@@ -37,14 +37,14 @@ CI 只显式运行 `services/bothost/test/rrule.test.ts` 和 contracts 检查，
 
 | 编号 | 陈述 | 出处 | 方法 | 状态 | 证据 | 反例摘要 |
 |---|---|---|---|---|---|---|
-| INV-S1 | lease generation 只增（lease.schema：每次 acquire/transfer/reclaim 递增） | services/sync/src/app.ts:155-160 issueLease、:474 purge 删行 | TLA+（SyncLease_purge.cfg）+ 真实代码 | **反例** CEX-S1 | leases.invariant-cex.test.ts「CEX-S1」；TLC 轨迹 acquire→purge→acquire，issued=<<1,1>> | DELETE /v1/sync/bot 后 generation 2→1 |
-| INV-S2 | 同一代内续约不把 expires_at 往回拨 | app.ts:508（`now() + ttl`，now() 为事务开始时刻） | TLA+（SyncLease_renew.cfg）+ 真实代码（只延迟取锁的调度） | **反例** CEX-S2 | 「CEX-S2」 | 后拿到锁的续约把到期时间回拨约 0.5 s |
+| INV-S1 | lease generation 只增（lease.schema：每次 acquire/transfer/reclaim 递增） | services/sync/src/app.ts:155-160 issueLease、:474 purge 删行 | TLA+（SyncLease_purge.cfg）+ 真实代码 | 已修复（反例测试转正） | leases.invariant-fixed.test.ts「CEX-S1」；TLC SyncLease_fixed.cfg（修复后 pass），SyncLease_purge.cfg 仍复现修复前 | DELETE /v1/sync/bot 后 generation 2→1 |
+| INV-S2 | 同一代内续约不把 expires_at 往回拨 | app.ts:508（`now() + ttl`，now() 为事务开始时刻） | TLA+（SyncLease_renew.cfg）+ 真实代码（只延迟取锁的调度） | 已修复（反例测试转正） | leases.invariant-fixed.test.ts「CEX-S2」；TLC SyncLease_fixed.cfg | 后拿到锁的续约把到期时间回拨约 0.5 s |
 | INV-S2b | 到期边界：TTL 到点即 expired（`<=`）；原持有者写入 409 lease_conflict、续约 409；他人取得下一代 | app.ts:133 effectiveState | 真实代码 | 仅测试未证伪 | 「INV-S2b」 | — |
 | INV-S3 | 栅栏与单写者：任一时刻至多一个令牌能通过 requireHolder；旧令牌永远写不进；修订链连续；提交的 lease_generation = 令牌代数且沿修订单调；签发代数唯一 | app.ts leases 路由、revisions 提交 | TLA+ SyncLease_safe.cfg（Devices=2、TTL=2、MaxTime=4、6 步，219713 个状态穷举）+ 真实代码随机并发 25 轮 | 已证明（有界模型）；真实代码仅测试未证伪 | run.sh；「INV-S3」 | — |
 | INV-S4 | bot 变更流：并发推送（持有者 + 非持有者并集插入）与并发分页读下 seq 恰为 1..N、页连续不丢不重；非持有者的 effect 记为冲突 | app.ts:375-376 bot_change_heads FOR UPDATE | 真实代码并发 | 仅测试未证伪 | 「INV-S4」 | — |
 | INV-S5 | 会话流并发按 offset 追加：每轮恰一条成功，段首尾相接 | app.ts streams | 真实代码并发 | 仅测试未证伪 | 「INV-S5」 | — |
 | INV-S6 | 服务令牌只能代用户写，不能 acquire | app.ts | 真实代码 | 仅测试未证伪 | 「INV-S6」 | — |
-| INV-S7 | reclaim 之后租约可见 state=reclaimed / reclaimed_by（契约字段可达） | contracts/v1/api.md「state reclaimed 后新租约」；app.ts:160 `reclaimed_by = NULL`、:538 | 真实代码 | **反例** CEX-S7 | 「CEX-S7」 | 契约字段从不出现（死字段） |
+| INV-S7 | reclaim 之后租约可见 state=reclaimed / reclaimed_by（契约字段可达） | contracts/v1/api.md「state reclaimed 后新租约」；app.ts:160 `reclaimed_by = NULL`、:538 | 真实代码 | 已修复（反例测试转正） | leases.invariant-fixed.test.ts「CEX-S7」 | 契约字段从不出现（死字段） |
 
 ### orchestrator（沙箱任务生命周期，Go）
 
@@ -102,7 +102,7 @@ CI 只显式运行 `services/bothost/test/rrule.test.ts` 和 contracts 检查，
 
 `invariants/proofs/cloister/`：
 
-- `SyncLease.tla`：sync 租约（Begin/Commit 两步建模续约的事务开始时刻），配置 `SyncLease_safe.cfg`（pass）、`SyncLease_purge.cfg`（违反 GenStrictlyIncreasing → CEX-S1）、`SyncLease_renew.cfg`（违反 RenewMonotone → CEX-S2）。
-- `OrchLifecycle.tla`：编排器 start/pump/Pause/Cancel 与 watchdog 判定，带 ghost 字段 `from`；`_orig`（违反 QuietWhenStopped → CEX-O1）、`_wd`（违反 WatchdogJudgesOwnRun → CEX-W1）、`_wdonly`（只修 watchdog 仍违反：旧运行的迟到进度）、`_fixed`（两处都修后三条全部成立）。
+- `SyncLease.tla`：sync 租约（Begin/Commit 两步建模续约的事务开始时刻），配置 `SyncLease_safe.cfg`（pass）、`SyncLease_purge.cfg`（违反 GenStrictlyIncreasing → CEX-S1，修复前的代码）、`SyncLease_renew.cfg`（违反 RenewMonotone → CEX-S2，修复前）、`SyncLease_fixed.cfg`（FixPurge/FixRenew 为修复后的代码：打开清除与并发续约，全部 pass）。
+- `OrchLifecycle.tla`：编排器 start/pump/Pause/Cancel 与 watchdog 判定，带 ghost 字段 `from`；`_orig`（违反 QuietWhenStopped → CEX-O1）、`_wd`（违反 WatchdogJudgesOwnRun → CEX-W1）、`_wdonly`（只修 watchdog 仍违反：旧运行的迟到进度）、`_fixed`（两处都修后三条全部成立）；`_impl`（代码里实际的修复：pump 栅栏 + watchdog 在最新事件是结束事件时不判，WdSkipEnded，全部成立）、`_implwd`（只有这个 watchdog 修复、pump 不修，仍违反：两处须一起上线）。
 - `z3_proofs.py`：INV-Z1、Z1b、Z2、Z3。
 - `run.sh`：一键运行，逐项核对期望。
