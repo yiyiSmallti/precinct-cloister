@@ -81,9 +81,34 @@ export class EventHub {
   private async insert(c: pg.PoolClient, deviceId: string, ev: Record<string, unknown>) {
     // One publisher per device at a time: ids for a device are allocated and committed in the same order.
     await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, deviceId])
-    await c.query('INSERT INTO device_events(device_id, event) VALUES ($1, $2)', [deviceId, ev])
     // Sent on commit; the payload names the device so replicas know which streams to catch up.
-    await c.query("SELECT pg_notify('cloister_events', $1)", [deviceId])
+    await c.query(`WITH e AS (INSERT INTO device_events(device_id, event) VALUES ($1, $2) RETURNING device_id)
+      SELECT pg_notify('cloister_events', device_id) FROM e`, [deviceId, ev])
+  }
+  /**
+   * publish() for several events at once, in one transaction (the caller's, or its own): the devices' publish locks in
+   * the order they first appear (callers list devices in device order, as every publisher locks them), then one insert
+   * of all the events in list order, and their notifications. `locked`: the caller already holds those locks.
+   */
+  async publishMany(items: { deviceId: string; ev: Record<string, unknown> }[], inTx?: pg.PoolClient, opts: { locked?: boolean } = {}) {
+    if (!items.length) return
+    const run = async (c: pg.PoolClient) => {
+      if (!opts.locked) await c.query('SELECT pg_advisory_xact_lock($1, hashtext(d)) FROM unnest($2::text[]) WITH ORDINALITY AS t(d, i) ORDER BY i',
+        [PUBLISH_LOCK, [...new Set(items.map(x => x.deviceId))]])
+      await c.query(`WITH e AS (INSERT INTO device_events(device_id, event)
+          SELECT d, ev::jsonb FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(d, ev, i) ORDER BY i RETURNING device_id)
+        SELECT pg_notify('cloister_events', device_id) FROM e`, [items.map(x => x.deviceId), items.map(x => JSON.stringify(x.ev))])
+    }
+    if (inTx) return run(inTx)
+    const c = await this.db.connect()
+    try {
+      await c.query('BEGIN')
+      await run(c)
+      await c.query('COMMIT')
+    } catch (e) {
+      await c.query('ROLLBACK').catch(() => {})
+      throw e
+    } finally { c.release() }
   }
   async publishUser(orgUserId: string, ev: Record<string, unknown>) {
     const devs = await this.db.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved'", [orgUserId])
@@ -91,7 +116,8 @@ export class EventHub {
   }
   async publishAll(ev: Record<string, unknown>, inTx?: pg.PoolClient) {
     const devs = await (inTx ?? this.db).query("SELECT device_id FROM devices WHERE state = 'approved' ORDER BY device_id")
-    for (const d of devs.rows) await this.publish(d.device_id, ev, inTx)
+    if (inTx) return this.publishMany(devs.rows.map(d => ({ deviceId: d.device_id as string, ev })), inTx)
+    for (const d of devs.rows) await this.publish(d.device_id, ev)
   }
 
   private frame(row: Row) {

@@ -167,10 +167,10 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   /** lease.changed to each approved device of the user; the holding device's copy carries the token. */
   async function notifyLease(c: pg.PoolClient, user: string, l: LeaseRow, token?: string) {
     const devs = await c.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [user])
-    for (const d of devs.rows) {
+    await events.publishMany(devs.rows.map(d => {
       const mine = token && l.holder.kind === 'device' && l.holder.id === d.device_id
-      await events.publish(d.device_id, { type: 'lease.changed', lease: leaseView(l, mine ? token : undefined) }, c)
-    }
+      return { deviceId: d.device_id as string, ev: { type: 'lease.changed', lease: leaseView(l, mine ? token : undefined) } }
+    }), c)
   }
   /** A device holder must be one of the caller's approved devices. */
   async function checkHolder(q: Queryable, a: Caller, h: Holder) {
@@ -276,6 +276,13 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     kind: 'revision', workspace_id: r.workspace_id, revision: r.revision, parent: r.parent, created_at: iso(r.created_at),
     author: r.author, ...(r.lease_generation > 0 ? { lease_generation: r.lease_generation } : {}), entries: r.entries
   })
+  // A revision's manifest can be large: it goes out as the database's own JSON text of it, never parsed and written again.
+  const REV_COLS = 'workspace_id, revision, parent, created_at, author, lease_generation, entries::text AS entries'
+  const revisionJson = (r: any) => {
+    const head = JSON.stringify(revisionView({ ...r, entries: null }))
+    return `${head.slice(0, -'null}'.length)}${r.entries}}`
+  }
+  const JSON_TYPE = 'application/json; charset=utf-8'
 
   app.post('/v1/sync/workspaces/:ws/revisions', async (req, reply) => {
     const a = await orgAuth(req)
@@ -283,29 +290,33 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const b = body(req, 'api#/$defs/revision_commit')
     const rev = await tx(db, async c => {
       const l = await requireHolder(c, a.user, `workspace:${ws}`, b.lease_token)
-      const latest = (await c.query('SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1', [a.user, ws])).rows[0]
-      if ((latest?.revision ?? 0) !== b.parent) throw new HttpError(409, 'revision_conflict', `parent ${b.parent} is not the latest revision (${latest?.revision ?? 0})`, latest ? { current: revisionView(latest) } : {})
+      const head = (await c.query('SELECT revision FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1', [a.user, ws])).rows[0]
+      if ((head?.revision ?? 0) !== b.parent) {
+        // Only now the latest revision itself, with its manifest: the conflict hands it back.
+        const latest = head && (await c.query('SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 AND revision = $3', [a.user, ws, head.revision])).rows[0]
+        throw new HttpError(409, 'revision_conflict', `parent ${b.parent} is not the latest revision (${head?.revision ?? 0})`, latest ? { current: revisionView(latest) } : {})
+      }
       const shas = [...new Set(b.entries.map((e: any) => e.sha256))]
       const have = new Set((await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2)', [a.user, shas])).rows.map(r => r.sha256))
       const missing = b.entries.filter((e: any) => !have.has(e.sha256)).map((e: any) => e.path)
       if (missing.length) throw new HttpError(400, 'invalid_request', `blobs not uploaded for: ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? ' …' : ''}`)
       const row = (await c.query(`INSERT INTO revisions(org_user_id, workspace_id, revision, parent, author, lease_generation, entries)
-        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`, [a.user, ws, b.parent + 1, b.parent, l.holder, l.generation, JSON.stringify(b.entries)])).rows[0]
+        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${REV_COLS}`, [a.user, ws, b.parent + 1, b.parent, l.holder, l.generation, JSON.stringify(b.entries)])).rows[0]
       await audit(c, { origin: 'sync', actor: a.user, action: 'sync.commit', resource: `workspace:${ws}@${row.revision}`, workspace_id: ws })
       return row
     })
-    return reply.code(201).send(revisionView(rev))
+    return reply.code(201).type(JSON_TYPE).send(revisionJson(rev))
   })
 
-  app.get('/v1/sync/workspaces/:ws/revisions/:n', async req => {
+  app.get('/v1/sync/workspaces/:ws/revisions/:n', async (req, reply) => {
     const a = await orgAuth(req)
     const ws = workspaceParam(req)
     const n = params(req).n
     const r = n === 'latest'
-      ? await db.query('SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1', [a.user, ws])
-      : await db.query('SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 AND revision = $3', [a.user, ws, int(n, 'revision')])
+      ? await db.query(`SELECT ${REV_COLS} FROM (SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1) r`, [a.user, ws])
+      : await db.query(`SELECT ${REV_COLS} FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 AND revision = $3`, [a.user, ws, int(n, 'revision')])
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'revision not found')
-    return revisionView(r.rows[0])
+    return reply.type(JSON_TYPE).send(revisionJson(r.rows[0]))
   })
 
   // ---------- streams (session JSONL) ----------
@@ -360,7 +371,6 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   })
 
   // ---------- bot workspace change stream ----------
-  const changeView = (r: any) => r.change
 
   app.post('/v1/sync/bot/changes', async req => {
     const a = await orgAuth(req)
@@ -375,34 +385,48 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       const holder = !!l && effectiveState(l) === 'held' && l.token_hash === sha256hex(b.lease_token)
       await c.query('INSERT INTO bot_change_heads(org_user_id) VALUES ($1) ON CONFLICT DO NOTHING', [a.user])
       let seq = Number((await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id = $1 FOR UPDATE', [a.user])).rows[0].last_seq)
-      const accepted: unknown[] = []; const conflicts: any[] = []
+      const accepted: any[] = []
+      // Refused changes, each with the stream's seq at the point the push reached it: the record it is handed back with is
+      // the stream's latest at or below that seq, so a change accepted earlier in this same push counts and a later one not.
+      const refused: { ch: any; upTo: number }[] = []
       for (const ch of b.changes) {
         // A non-holder may only add rows to the history (union merge). Anything else it changed, made while the bot ran
         // elsewhere, is refused and handed back with the record as the stream has it (`current`, null when the stream
         // has no such record), so the writer can put its copy back and show the member what was not taken.
-        if (!holder && !(UNION_TABLES.has(ch.table) && ch.op === 'insert')) {
-          const cur = (await c.query(`SELECT change FROM bot_changes WHERE org_user_id = $1 AND change->>'table' = $2 AND change->'pk' = $3::jsonb
-            ORDER BY seq DESC LIMIT 1`, [a.user, ch.table, JSON.stringify(ch.pk)])).rows[0]?.change
-          conflicts.push({ ...ch, current: cur ? { seq: cur.seq, op: cur.op, ...(cur.op !== 'delete' && cur.row ? { row: cur.row } : {}) } : null })
-          continue
-        }
+        if (!holder && !(UNION_TABLES.has(ch.table) && ch.op === 'insert')) { refused.push({ ch, upTo: seq }); continue }
         // Server fields last, so a client cannot choose its own seq or namespace.
-        const full = { ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: ++seq }
-        await c.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, $2, $3)', [a.user, seq, full])
-        accepted.push(full)
+        accepted.push({ ...ch, kind: 'sqlite_change', bot_user_id: a.user, seq: ++seq })
+      }
+      // One statement for all of them, in seq order.
+      if (accepted.length) await c.query(`INSERT INTO bot_changes(org_user_id, seq, change)
+        SELECT $1, s, ch::jsonb FROM unnest($2::bigint[], $3::text[]) AS t(s, ch)`, [a.user, accepted.map(f => f.seq), accepted.map(f => JSON.stringify(f))])
+      const conflicts: any[] = []
+      if (refused.length) {
+        const cur = (await c.query(`SELECT r.i, x.change FROM unnest($2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY AS r(tbl, pk, up_to, i)
+          LEFT JOIN LATERAL (SELECT change FROM bot_changes WHERE org_user_id = $1 AND change->>'table' = r.tbl AND change->'pk' = r.pk::jsonb AND seq <= r.up_to
+            ORDER BY seq DESC LIMIT 1) x ON true ORDER BY r.i`,
+        [a.user, refused.map(r => r.ch.table), refused.map(r => JSON.stringify(r.ch.pk)), refused.map(r => r.upTo)])).rows
+        refused.forEach(({ ch }, k) => {
+          const cur1 = cur[k]?.change
+          conflicts.push({ ...ch, current: cur1 ? { seq: cur1.seq, op: cur1.op, ...(cur1.op !== 'delete' && cur1.row ? { row: cur1.row } : {}) } : null })
+        })
       }
       await c.query('UPDATE bot_change_heads SET last_seq = $2 WHERE org_user_id = $1', [a.user, seq])
       return { changes: accepted, last_seq: seq, ...(conflicts.length ? { conflicts } : {}) }
     })
   })
 
-  app.get('/v1/sync/bot/changes', async req => {
+  app.get('/v1/sync/bot/changes', async (req, reply) => {
     const a = await orgAuth(req)
     const after = int(query(req).after, 'after', 0)
     const limit = Math.min(Math.max(int(query(req).limit, 'limit', 500), 1), PAGE_MAX)
-    const r = await db.query('SELECT change FROM bot_changes WHERE org_user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [a.user, after, limit])
-    const changes = r.rows.map(changeView)
-    return { changes, last_seq: changes.length ? (changes.at(-1) as any).seq : after }
+    // The changes go out as the database's JSON text of them (a page is up to a thousand records), not parsed and written
+    // again. The seq in a change is the server's, the row's (bigint, as text here).
+    // The limit first, then the text: a sort before the limit would otherwise turn every matching row into text.
+    const r = await db.query(`SELECT change::text AS change, seq FROM (SELECT change, seq FROM bot_changes WHERE org_user_id = $1 AND seq > $2
+      ORDER BY seq LIMIT $3) c ORDER BY seq`, [a.user, after, limit])
+    const last = r.rows.length ? r.rows.at(-1).seq : String(after)
+    return reply.type(JSON_TYPE).send(`{"changes":[${r.rows.map(x => x.change).join(',')}],"last_seq":${last}}`)
   })
 
   // ---------- bot conversation log ----------
