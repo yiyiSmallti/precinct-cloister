@@ -7,6 +7,7 @@ package orch
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
@@ -16,7 +17,31 @@ import (
 	"time"
 
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
+	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/store"
 )
+
+// dumpForContracts writes what the API would serve (events, snapshots, task state) to $INV_DUMP_DIR, so the TS test
+// services/orchestrator/test/invariants/conformance.invariant.test.ts can check it against contracts/v1.
+func dumpForContracts(t *testing.T, r *rig, id string, evs []spec.Event, tk *store.Task) {
+	dir := os.Getenv("INV_DUMP_DIR")
+	if dir == "" {
+		return
+	}
+	snaps := []json.RawMessage{}
+	rows, err := r.st.DB.Query(context.Background(), "SELECT snapshot FROM task_snapshots WHERE task_id = $1", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var b []byte
+		_ = rows.Scan(&b)
+		snaps = append(snaps, b)
+	}
+	b, _ := json.Marshal(map[string]any{"events": evs, "snapshots": snaps, "task_state": tk.TaskState()})
+	if err := os.WriteFile(dir+"/"+id+".json", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 var lifecycle = map[string]bool{"started": true, "resumed": true, "paused": true, "finished": true, "failed": true, "dropped": true}
 
@@ -187,6 +212,7 @@ func TestInvariantLifecycleConcurrent(t *testing.T) {
 			}
 		}
 		t.Logf("%s: %d 段运行，最终 %s，事件 %v", id, runs, state, types(evs))
+		dumpForContracts(t, r, id, evs, tk)
 	}
 }
 
