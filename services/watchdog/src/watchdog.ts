@@ -101,9 +101,12 @@ export class Watchdog {
   // ---------- tasks ----------
   async tasks() {
     const { db, cfg } = this
-    const running = (await db.query("SELECT task_id, org_user_id, run, updated_at FROM tasks WHERE state = 'running'")).rows
+    // Each running task with its latest events (newest first), in one query.
+    const running = (await db.query(`SELECT t.task_id, t.org_user_id, t.run, t.updated_at,
+        (SELECT COALESCE(json_agg(e.event ORDER BY e.seq DESC), '[]') FROM (SELECT seq, event FROM task_events WHERE task_id = t.task_id ORDER BY seq DESC LIMIT $1) e) AS events
+      FROM tasks t WHERE t.state = 'running'`, [Math.max(cfg.repeatN, 1) + 1])).rows
     for (const t of running) {
-      const rows = (await db.query('SELECT event FROM task_events WHERE task_id = $1 ORDER BY seq DESC LIMIT $2', [t.task_id, Math.max(cfg.repeatN, 1) + 1])).rows.map(r => r.event)
+      const rows = t.events as any[]
       const cut = rows.findIndex(e => RUN_START.has(e.type))
       const startedAt = cut >= 0 ? new Date(rows[cut].ts).getTime() : new Date(t.updated_at).getTime()
       const f = judge(cut >= 0 ? rows.slice(0, cut) : rows, cfg.repeatN, cfg.stallS, startedAt)
