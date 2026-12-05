@@ -27,7 +27,9 @@ export async function layers(db: Queryable): Promise<Layer[]> {
 export async function snapshot(db: Queryable, orgId: string, user: { org_user_id: string; department: string }) {
   // Rules and version come from the same row, so a concurrent update can't pair old rules with a new version.
   // While only the edition layer is served, its version is the org policy version.
-  const edition = (await layers(db)).find(l => l.level === 'edition')!
+  // Only that row is read (the first edition layer, as layers() orders them), not every department and user layer.
+  const r = await db.query("SELECT level, target, version, rules FROM policy_layers WHERE level = 'edition' ORDER BY target LIMIT 1")
+  const edition = { ...r.rows[0], version: Number(r.rows[0].version) } as Layer
   return {
     policy_version: edition.version, org_id: orgId, org_user_id: user.org_user_id, ...(user.department ? { department: user.department } : {}),
     issued_at: new Date().toISOString(),
