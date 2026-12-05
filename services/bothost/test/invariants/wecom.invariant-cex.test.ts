@@ -49,3 +49,22 @@ describe('CEX-B1 迟到的失败覆盖新的成功', { skip: !(await pgAvailable
     assert.equal(wx.delivered.length, 1, `送达了 ${wx.delivered.length} 次：${JSON.stringify(report)}`)
   })
 })
+
+// 反例 CEX-B4：policy.schema 的 daily_bot.proactive_push_hours 模式 ^\d{2}:\d{2}-\d{2}:\d{2}$ 接受起止相同（09:00-09:00）
+// 或越界（24:00-24:00、30:00-08:00）的窗口；inHours 对这类窗口一天 1440 分钟里没有一分钟为真，claim() 把这类主动推送
+// 永远标成 held、每 heldRecheckS 重查一次，既不发也不丢。（意图不明：起止相同也可能想表示“全天”或“从不”；
+// 至少应在策略校验时拒绝，或明确语义。）这里穷举一天的每一分钟。
+test('CEX-B4 契约允许的推送时段都应有能推送的时刻', async () => {
+  const { loadContracts } = await import('@precinct/cloister-contracts')
+  const { inHours } = await import('../../src/wecom.ts')
+  const pattern = new RegExp(((loadContracts().ajv.getSchema('https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/policy.schema.json')!.schema as any)
+    .$defs.rules.properties.daily_bot.properties.proactive_push_hours.pattern))
+  const never: string[] = []
+  for (const w of ['08:00-21:00', '22:00-07:00', '09:00-09:00', '24:00-24:00', '30:00-08:00']) {
+    assert.ok(pattern.test(w), w)
+    let open = 0
+    for (let m = 0; m < 1440; m++) if (inHours(w, 'Asia/Shanghai', Date.UTC(2026, 11, 1, 0, 0) + ((m - 480 + 1440) % 1440) * 60_000)) open++
+    if (!open) never.push(w)
+  }
+  assert.deepEqual(never, [], `这些窗口符合契约，却一分钟也不开：${never.join(', ')}`)
+})
