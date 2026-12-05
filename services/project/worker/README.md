@@ -48,4 +48,4 @@ CLOISTER_DSH_NODE_MODULES=/opt/dsh/node_modules \
   node e2e/project-worker.mjs
 ```
 
-默认写出 `e2e/project-worker-report.json`。可传一个文件路径作为第一个参数。报告记录实际 dsh 版本、经 Unix socket 的模型请求、三种结构化交付、文件捕获握手，以及沙盒 Bash 通过现有 `cloister-cli` 发出的 PR 请求。测试中的模型、PR 服务和 Orchestrator 捕获回执由本地验收程序提供。
+默认写出 `e2e/report/project-worker-report.json`。可传一个文件路径作为第一个参数。报告记录实际 dsh 版本、经 Unix socket 的模型请求、三种结构化交付、文件捕获握手，以及沙盒 Bash 通过现有 `cloister-cli` 发出的 PR 请求。测试中的模型、PR 服务和 Orchestrator 捕获回执由本地验收程序提供。

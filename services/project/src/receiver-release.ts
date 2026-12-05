@@ -1,15 +1,17 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { Db } from '@precinct/cloister-access/db'
-import { Problem, requireProjectsEnabled, sessionToken, webMember } from './access.ts'
+import { seal, sha256 as hashSession, unseal } from '@precinct/cloister-access/crypto'
+import { Problem, requireProjectsEnabled, sessionToken, webMember, webMemberBySessionHash } from './access.ts'
 
 const maxPackage = 2 * 1024 * 1024
 const maxManifest = 4096
 const path = '/v1/project/receivers'
 const archiveName = 'cloister-agent-clients.tar.gz'
+const downloadLifetimeMs = 5 * 60 * 1000
 const repo = 'yiyiSmallti/precinct-cloister'
 
 function isSha256(value: unknown): value is string {
@@ -66,9 +68,11 @@ function parseManifest(bytes: Buffer) {
   }
 }
 
-export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: string) {
+export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: string, origin: string, serviceToken: Buffer) {
   if (basename(archive) !== archiveName) return
   const manifest = join(dirname(archive), 'release.json')
+  const downloadUrl = new URL(path + '/download', origin)
+  const localHttp = downloadUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(downloadUrl.hostname)
 
   async function readRelease(requested?: string) {
     const before = await readBounded(manifest, maxManifest)
@@ -78,21 +82,74 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
     const data = await readBounded(archive, size)
     if (data.length !== size || createHash('sha256').update(data).digest('hex') !== sha256 ||
         !before.equals(await readBounded(manifest, maxManifest))) throw unavailable()
-    return { envelope, data }
+    return { envelope, data, sha256 }
   }
 
   app.register(async area => {
-    area.addHook('onRequest', async (req, reply) => {
+    area.addHook('onRequest', async (_req, reply) => {
       reply.header('cache-control', 'private, no-store').header('x-content-type-options', 'nosniff')
-      const token = sessionToken(req)
-      if (!token || !await webMember(db, token)) throw new Problem(401, 'web session expired or revoked')
-      await requireProjectsEnabled(db)
+        .header('referrer-policy', 'no-referrer')
     })
-    area.get(path + '/release', async () => (await readRelease()).envelope)
-    area.get<{ Params: { sha256: string } }>(path + '/package/:sha256', async req => {
-      const { sha256 } = req.params
-      if (!isSha256(sha256)) throw new Problem(400, 'invalid receiver archive digest')
-      return { data: (await readRelease(sha256)).data.toString('base64') }
+    // A dedicated key keeps these download tickets separate from the Project service's other credentials.
+    const linkKey = serviceToken.length && (downloadUrl.protocol === 'https:' || localHttp)
+      ? createHmac('sha256', serviceToken).update('cloister/receiver-download/v1').digest()
+      : undefined
+    area.register(async memberArea => {
+      memberArea.addHook('onRequest', async req => {
+        const token = sessionToken(req)
+        if (!token || !await webMember(db, token)) throw new Problem(401, 'web session expired or revoked')
+        await requireProjectsEnabled(db)
+      })
+      memberArea.get(path + '/release', async () => (await readRelease()).envelope)
+      memberArea.get(path + '/installation', async () => {
+        if (!linkKey) return null
+        try {
+          const { sha256, data } = await readRelease()
+          return { sha256, size: data.length, filename: archiveName }
+        } catch (error) {
+          if (error instanceof Problem && error.statusCode === 503) return null
+          throw error
+        }
+      })
+      memberArea.get<{ Params: { sha256: string } }>(path + '/package/:sha256', async req => {
+        const { sha256 } = req.params
+        if (!isSha256(sha256)) throw new Problem(400, 'invalid receiver archive digest')
+        return { data: (await readRelease(sha256)).data.toString('base64') }
+      })
+      memberArea.get<{ Params: { sha256: string } }>(path + '/download-link/:sha256', async req => {
+        const { sha256 } = req.params
+        if (!isSha256(sha256)) throw new Problem(400, 'invalid receiver archive digest')
+        if (!linkKey) throw unavailable()
+        const { data } = await readRelease(sha256)
+        const expiresAt = Date.now() + downloadLifetimeMs
+        const ticket = seal(linkKey, Buffer.from(JSON.stringify({
+          sessionHash: hashSession(sessionToken(req)!), sha256, expiresAt
+        })))
+        // The ticket travels in Authorization so a proxy logging the request URL cannot capture it.
+        const download_token = Buffer.from(ticket, 'ascii').toString('base64url')
+        return { url: downloadUrl.href, download_token, filename: archiveName, sha256, size: data.length,
+          expires_at: new Date(expiresAt).toISOString() }
+      })
+    })
+    area.get(path + '/download', async (req, reply) => {
+      const invalid = () => new Problem(404, 'receiver download link is invalid or expired')
+      const ticket = /^Bearer ([A-Za-z0-9_-]{1,512})$/i.exec(req.headers.authorization ?? '')?.[1]
+      if (!linkKey || !ticket || req.url.includes('?')) throw invalid()
+      let claims
+      try {
+        const bytes = Buffer.from(ticket, 'base64url')
+        if (bytes.toString('base64url') !== ticket) throw invalid()
+        claims = JSON.parse(unseal(linkKey, bytes.toString('ascii')).toString('utf8'))
+      } catch {
+        throw invalid()
+      }
+      if (!isSha256(claims.sessionHash) || !isSha256(claims.sha256) ||
+          !Number.isSafeInteger(claims.expiresAt) || claims.expiresAt <= Date.now() ||
+          !await webMemberBySessionHash(db, claims.sessionHash)) throw invalid()
+      await requireProjectsEnabled(db)
+      const { data } = await readRelease(claims.sha256)
+      return reply.header('content-disposition', `attachment; filename="${archiveName}"`)
+        .type('application/gzip').send(data)
     })
   })
 }
