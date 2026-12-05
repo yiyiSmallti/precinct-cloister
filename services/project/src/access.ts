@@ -24,12 +24,16 @@ export const sessionToken = (req: FastifyRequest) => readCookie(req, SESSION_COO
 
 /** Gitea sessions pin an approval in this membership generation. Native sessions retain device authorization. */
 export async function webMember(q: Queryable, token: string) {
+  return webMemberBySessionHash(q, sha256(token))
+}
+
+export async function webMemberBySessionHash(q: Queryable, sessionHash: string) {
   const row = (
     await q.query(
       `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt FROM web_sessions s JOIN users u USING(org_user_id)
     WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
     AND ${authorizedWebSession}`,
-      [sha256(token)]
+      [sessionHash]
     )
   ).rows[0]
   return row as { org_user_id: string; display_name: string; expires_at: Date; enrollment_attempt: string | null } | undefined

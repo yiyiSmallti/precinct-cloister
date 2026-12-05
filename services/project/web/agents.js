@@ -50,7 +50,7 @@ function connectPrompt(host, url, me) {
   ].join('\n')
 }
 
-function receiverPrompt(host, receiver) {
+function receiverPrompt(host, receiver, url, me) {
   const bind = {
     codex: '按 `agent-inbox/README.md` 的「安装和登录」「接到 Codex 专用对话」两节操作：运行 `./install.sh`，用 `node inbox.mjs login --profile my-inbox` 登录，再用 `bind-codex` 新建一个专用对话来接收派单。',
     claude: '先运行 `./agent-inbox/install.sh` 和 `./agent-channels/install.sh`，用 `node ./agent-inbox/inbox.mjs login --profile my-claude` 登录，然后按 `agent-channels/README.md` 用 `bind-stdio` 绑定 `agent-channels/claude.mjs`，最后用 `agent-channels/run-claude.sh` 启动。',
@@ -59,12 +59,13 @@ function receiverPrompt(host, receiver) {
   return [
     '请帮我在这台电脑上安装「连廊」收件端。装好后，派给我的任务会自动送进一个专用对话，问我要不要开始。',
     '',
-    `1. 我会从连廊看板下载安装包，默认保存在 \`~/Downloads/${receiver.filename}\`。先核对 SHA-256，必须等于：`,
+    `1. 使用已登录的连廊 MCP（${url}），调用 \`whoami\` 确认成员 ID 是 \`${me.user_id}\`。如果工具还不可用，请先按上方「连接连廊 MCP」的提示词完成连接。`,
+    '2. 调用 `cloister_receiver_download_link`，参数 `sha256` 使用下面的完整摘要。',
     `   ${receiver.sha256}`,
-    '   不一致或找不到文件，就停下告诉我。',
-    '2. 先确认是否已有收件端和绑定。把新包解压到一个空目录，保持 `agent-inbox/` 与 `agent-channels/` 并排，保留原安装目录。',
-    '3. 已绑定的收件端如果已经支持自动更新，沿用原启动命令即可。v0.1.0 或 v0.1.1 的收件端需要接入一次：等旧收件进程可以停止时，从新解压目录执行 `node ./agent-inbox/adopt.mjs "/原安装根目录" --profile 原名称`。曾用 --state-dir 的，传入同一绝对路径。之后沿用原启动命令。',
-    `4. 仅首次接入时：${bind}`,
+    `   在本机创建临时目录，用返回的同源 HTTPS 短时链接直接下载到该目录的 \`${receiver.filename}\`，禁止自动跳转。下载后计算 SHA-256，完全匹配上述摘要后才能解压。不要把链接贴进对话。若提示安装包已更新，请让我刷新接入页再复制提示词。`,
+    '3. 先确认是否已有收件端和绑定。将已校验的新包解压到一个新的安装目录，保持 `agent-inbox/` 与 `agent-channels/` 并排，保留原安装目录。',
+    '4. 已绑定的收件端如果已经支持自动更新，沿用原启动命令即可。v0.1.0 或 v0.1.1 的收件端需要接入一次：等旧收件进程可以停止时，从新解压目录执行 `node ./agent-inbox/adopt.mjs "/原安装根目录" --profile 原名称`。曾用 --state-dir 的，传入同一绝对路径。之后沿用原启动命令。',
+    `5. 仅首次接入时：${bind}`,
     '',
     '规则：',
     '- 需要 Node.js 24 或更高版本和 npm。macOS 需要 Xcode Command Line Tools，Windows 暂不支持。缺什么先告诉我，不要自己去装系统级依赖。',
@@ -155,14 +156,11 @@ export async function showAgents(main, { h, api, icon, me, toast, unauthorized }
             ['flag', '发布记录', '按项目查看已绑定仓库的正式版和预发布版。'],
             ['code', '关联 Git 仓库', '在仓库权限和分支保护允许的范围内操作代码。']]
             .map(([mark, t, s]) => h('li', {}, h('span', { class: 'ab-icon' }, icon(mark)), h('div', {}, h('b', { text: t }), h('span', { text: s })))))),
-      me.receiver_download && h('section', { class: 'panel' },
+      url && me.receiver_download && h('section', { class: 'panel' },
         h('div', { class: 'panel-head' }, h('h2', {}, '自动接收派单', h('span', { class: 'chip', text: '可选' }))),
         h('p', { class: 'help', text: '只连 MCP 时，Agent 要你开口才会去看任务。想让派给你的 Issue 自动送进一个对话，再装一个桌面收件端。派单到了以后，仍然由你在确认页上决定是否开始。' }),
         receiver?.sha256
-          ? [h('div', { class: 'row' },
-              h('a', { class: 'btn', href: receiver.url, download: receiver.filename, text: '下载收件端（' + Math.max(1, Math.round(receiver.size / 1024)) + ' KB）' }),
-              h('span', { class: 'help', text: '先下载，再把下面的提示词发给 ' + HOSTS[host].label + '。' })),
-            promptBlock('安装收件端的提示词', receiverPrompt(host, receiver), '包含安装包的 SHA-256')]
+          ? promptBlock('安装收件端的提示词', receiverPrompt(host, receiver, url, me), '复制给已接入的 Agent，由它下载和校验')
           : h('div', { class: 'alert', text: receiver?.error ? '收件端信息读取失败：' + receiver.error : '收件端安装包暂未发布。' })))
   }
   draw()
