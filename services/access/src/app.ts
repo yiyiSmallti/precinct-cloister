@@ -399,9 +399,15 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   async function cloudRunnerToken(token: string) {
     const c = bizKey ? verifyRunnerToken(bizKey, token) : null
     if (!c || c.scope !== 'gateway' || c.org_id !== cfg.orgId || !c.task_id?.startsWith('dr_')) return null
+    // A token belongs to the membership it was issued in: one issued before the member's latest departure (in the
+    // same second counts as before: iat has whole seconds) stays dead when they join again, as device gateway tokens
+    // do, which the departure deletes.
+    const iat = (c as any).iat
+    if (typeof iat !== 'number' || !Number.isFinite(iat)) throw new HttpError(401, 'unauthorized', 'gateway_token without an issue time')
     const r = await db.query(`SELECT u.org_user_id, u.department, b.instance_id FROM users u
       JOIN bot_instances b ON b.org_user_id = u.org_user_id AND b.kind = 'cloud' AND b.state = 'active'
-      WHERE u.org_user_id = $1 AND u.left_at IS NULL`, [c.sub])
+      WHERE u.org_user_id = $1 AND u.left_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM leave_jobs l WHERE l.org_user_id = u.org_user_id AND l.created_at >= to_timestamp($2))`, [c.sub, iat])
     if (!r.rows[0]) throw new HttpError(401, 'unauthorized', 'no active cloud bot instance for this gateway_token')
     return { ...r.rows[0], data_class: BOT_DATA_CLASS, expires_at: new Date((c as any).exp * 1000), cloud: true }
   }
