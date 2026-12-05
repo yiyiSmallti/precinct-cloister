@@ -152,13 +152,14 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return l
   }
   /** Writes a new lease generation for `holder` and tells the user's devices. Returns the holder's view, with token. */
-  async function issueLease(c: pg.PoolClient, user: string, resource: string, holder: Holder, ttl: number, prev?: LeaseRow) {
+  /** `reclaimedBy`: the generation comes from a forced reclaim, by this member; it stays on the lease until the next generation. */
+  async function issueLease(c: pg.PoolClient, user: string, resource: string, holder: Holder, ttl: number, prev?: LeaseRow, reclaimedBy?: string) {
     const token = secret('lt')
     const r = await c.query(`INSERT INTO leases(org_user_id, resource, generation, holder, state, token_hash, acquired_at, expires_at, ttl_s, reclaimed_by)
-      VALUES ($1, $2, $3, $4, 'held', $5, now(), now() + make_interval(secs => $6), $6, NULL)
+      VALUES ($1, $2, $3, $4, 'held', $5, now(), now() + make_interval(secs => $6), $6, $7)
       ON CONFLICT (org_user_id, resource) DO UPDATE SET generation = EXCLUDED.generation, holder = EXCLUDED.holder, state = 'held',
-        token_hash = EXCLUDED.token_hash, acquired_at = EXCLUDED.acquired_at, expires_at = EXCLUDED.expires_at, ttl_s = EXCLUDED.ttl_s, reclaimed_by = NULL
-      RETURNING *`, [user, resource, (prev?.generation ?? 0) + 1, holder, sha256hex(token), ttl])
+        token_hash = EXCLUDED.token_hash, acquired_at = EXCLUDED.acquired_at, expires_at = EXCLUDED.expires_at, ttl_s = EXCLUDED.ttl_s, reclaimed_by = EXCLUDED.reclaimed_by
+      RETURNING *`, [user, resource, (prev?.generation ?? 0) + 1, holder, sha256hex(token), ttl, reclaimedBy ?? null])
     const lease = r.rows[0] as LeaseRow
     await notifyLease(c, user, lease, token)
     return leaseView(lease, token)
@@ -495,7 +496,11 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
         await c.query('SELECT pg_advisory_xact_lock(727400, hashtext($1))', [a.user])
         for (const t of ['watchdog_bot_cursor', 'watchdog_bot_tickets', 'watchdog_ticket_actions']) await c.query(`DELETE FROM ${t} WHERE org_user_id = $1`, [a.user])
       }
-      await c.query('DELETE FROM leases WHERE org_user_id = $1 AND resource = $2', [a.user, `bot:${a.user}`])
+      // The lease is ended, not deleted: its generation must keep increasing when the member joins again and the bot
+      // workspace is taken anew (lease.schema), or a holder that remembers the old generation would take the new lease
+      // for an older one.
+      await c.query(`UPDATE leases SET state = 'released', token_hash = NULL, expires_at = now(), reclaimed_by = NULL
+        WHERE org_user_id = $1 AND resource = $2`, [a.user, `bot:${a.user}`])
       await audit(c, { origin: 'sync', actor: 'bothost', action: 'memory.destroy', resource: `bot:${a.user}`, on_behalf_of: a.user, reason: `member left; ${r.rowCount ?? 0} bot workspace change(s) and ${log.rowCount ?? 0} conversation event(s) removed` })
       return r.rowCount ?? 0
     })
@@ -529,7 +534,10 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const b = body(req, 'api#/$defs/lease_token_body')
     return tx(db, async c => {
       await requireHolder(c, a.user, r, b.lease_token)
-      const l = (await c.query('UPDATE leases SET expires_at = now() + make_interval(secs => ttl_s) WHERE org_user_id = $1 AND resource = $2 RETURNING *', [a.user, r])).rows[0]
+      // Counted from when the lease row is locked, not from when this transaction began (now()): a renewal that waited
+      // for the lock behind a later one must not move the expiry back. GREATEST: a renewal never shortens the lease.
+      const l = (await c.query(`UPDATE leases SET expires_at = GREATEST(expires_at, clock_timestamp() + make_interval(secs => ttl_s))
+        WHERE org_user_id = $1 AND resource = $2 RETURNING *`, [a.user, r])).rows[0]
       return leaseView(l, b.lease_token)
     })
   })
@@ -570,7 +578,8 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       await checkHolder(c, a, b.to)
       // The new generation replaces the old holder's token at once; the audit record keeps who was displaced.
       const l = await loadLease(c, a.user, r, true)
-      const lease = await issueLease(c, a.user, r, b.to, l?.ttl_s ?? cfg.leaseTtlS, l)
+      // reclaimed_by tells the displaced holder (lease.changed) and later readers that this generation was forced, and by whom.
+      const lease = await issueLease(c, a.user, r, b.to, l?.ttl_s ?? cfg.leaseTtlS, l, a.user)
       await audit(c, { origin: 'sync', actor: a.user, action: 'lease.reclaim', resource: r, reason: b.reason, ...(l ? { on_behalf_of: `${l.holder.kind}:${l.holder.id}` } : {}) })
       return lease
     })

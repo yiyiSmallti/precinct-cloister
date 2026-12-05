@@ -27,6 +27,8 @@ import type { Config } from './config.ts'
 
 const WAITING = new Set(['waiting', 'approval_request', 'question', 'blocked'])
 const RUN_START = new Set(['started', 'resumed'])
+/** Events the orchestrator writes when a run ends; nothing of that run follows them. */
+const RUN_END = new Set(['paused', 'finished', 'failed', 'dropped'])
 
 export interface Finding { rule: 'repeat' | 'stall'; detail: string }
 
@@ -106,7 +108,15 @@ export class Watchdog {
         (SELECT COALESCE(json_agg(e.event ORDER BY e.seq DESC), '[]') FROM (SELECT seq, event FROM task_events WHERE task_id = t.task_id ORDER BY seq DESC LIMIT $1) e) AS events
       FROM tasks t WHERE t.state = 'running'`, [Math.max(cfg.repeatN, 1) + 1])).rows
     for (const t of running) {
-      const rows = t.events as any[]
+      let rows = t.events as any[]
+      // A run that is starting: the orchestrator writes the task row (running, the new run) before the run's started /
+      // resumed event, so for a while the newest event is still the one that ended the run before. Nothing in the
+      // events is this run's yet, and what is there must not be judged as if it were.
+      if (rows[0] && RUN_END.has(rows[0].type)) continue
+      // Events that name their run (project tasks): only the current run's count, and none yet is the same window.
+      const other = rows.findIndex(e => e.run !== undefined && e.run !== null && Number(e.run) !== Number(t.run))
+      if (other === 0) continue
+      if (other > 0) rows = rows.slice(0, other)
       const cut = rows.findIndex(e => RUN_START.has(e.type))
       const startedAt = cut >= 0 ? new Date(rows[cut].ts).getTime() : new Date(t.updated_at).getTime()
       const f = judge(cut >= 0 ? rows.slice(0, cut) : rows, cfg.repeatN, cfg.stallS, startedAt)
