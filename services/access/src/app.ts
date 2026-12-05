@@ -237,6 +237,14 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
         if (directoryInvite && cfg.directoryAdmins?.some(id => id.toLowerCase() === member.userid.toLowerCase()))
           throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
       }
+      if (!directoryInvite) {
+        // One account, one member: the identity is not case-sensitive (the lock above, invites and admissions all
+        // compare lower()), so a join that spells an existing member differently joins that member. An exact match
+        // wins, so members two spellings made before this rule keep joining as they did.
+        const same = (await c.query(`SELECT org_user_id FROM users WHERE lower(org_user_id) = lower($1)
+          ORDER BY org_user_id = $1 DESC, created_at, org_user_id LIMIT 1`, [member.userid])).rows[0]
+        if (same) member = { ...member, userid: same.org_user_id }
+      }
       const identity = [member.userid, member.name, member.department]
       if (directoryInvite) {
         // A delegated invite can only register a new account, even if a native join races with redemption.
