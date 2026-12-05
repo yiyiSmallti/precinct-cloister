@@ -6,6 +6,7 @@
 //   B27 workspace ids and stream paths longer than the router's 100-character parameter limit got 404
 //   B90 purging a bot workspace left the watchdog's cursor on the old stream, so it skipped the new stream of a member
 //       who joined again (and kept the departed bot's tickets)
+//   B50 two concurrent registrations of one workspace could both see no row, and the later could lower its class
 //   B69 a bot-change push authenticated before the member left could put records back after the purge
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -156,4 +157,19 @@ test('a purge starts the bot workspace over: the stream at seq 1 and the watchdo
       payload: { lease_token: 'x', changes: [{ table: 'memory', pk: 'k', op: 'insert', row: { id: 'k' }, origin_instance: 'bi_1', at: new Date().toISOString() }] } })
     assert.equal(json(push).changes[0].seq, 1, 'the new stream starts at seq 1')
   }), { numRuns: 25 })
+})
+
+test('concurrent registrations of one workspace: one creates it, and its class ends at the strictest asked for (B50)', { skip: skipWithoutPg }, async () => {
+  const RANK: Record<string, number> = { public: 0, internal: 1, confidential: 2 }
+  await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('public', 'internal', 'confidential'), { minLength: 2, maxLength: 6 }), async classes => {
+    const m = await member()
+    const ws = `w${userNo}`
+    const rs = await Promise.all(classes.map((c, i) => app.inject({ method: 'PUT', url: `/v1/sync/workspaces/${ws}`, headers: m.auth(DEVICES[i % DEVICES.length]),
+      payload: { name: `n${i}`, data_class: c } })))
+    for (const r of rs) assert.ok([200, 201, 403].includes(r.statusCode), r.body)
+    assert.equal(rs.filter((r: any) => r.statusCode === 201).length, 1, `exactly one creates it: ${rs.map((r: any) => r.statusCode)}`)
+    const top = classes.reduce((a, b) => RANK[b] > RANK[a] ? b : a)
+    const now = (await t.db.query('SELECT data_class FROM org_workspaces WHERE org_user_id = $1 AND workspace_id = $2', [m.u, ws])).rows[0].data_class
+    assert.equal(now, top, `classes asked ${classes}`)
+  }), { numRuns: 40 })
 })
