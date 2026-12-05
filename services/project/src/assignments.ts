@@ -72,6 +72,15 @@ function info({ i, o }: Awaited<ReturnType<typeof current>>, receiver: string) {
   }
 }
 
+export class OfferTaken extends Problem {
+  readonly offer: ReturnType<typeof info>
+
+  constructor(offer: ReturnType<typeof info>) {
+    super(409, 'assignment was selected on another receiver')
+    this.offer = offer
+  }
+}
+
 export async function getOffer(db: Db, id: string, actor: string, receiver: string) {
   receiver = receiver === 'cloud' ? receiver : uuid(receiver)
   return tx(db, async (c) => {
@@ -95,12 +104,10 @@ export async function decideOffer(
     const data = await current(c, id, actor, receiver),
       { i, o } = data
     const previous = info(data, receiver)
-    if (
-      decision === 'start' &&
-      previous.selected_here &&
-      ['accepted', 'running', 'completed', 'failed'].includes(previous.status)
-    )
+    if (decision === 'start' && ['accepted', 'running', 'completed', 'failed'].includes(previous.status)) {
+      if (!previous.selected_here) throw new OfferTaken(previous)
       return previous
+    }
     if (
       !['pending', 'later'].includes(previous.status) ||
       i.state !== 'pending' ||

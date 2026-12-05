@@ -108,6 +108,7 @@ async function openFixture(
   await migrate(db)
   await ensureEdition(db)
   await migrate(db, join(root, 'services/sync/migrations'))
+  await migrate(db, join(root, 'services/bothost/migrations'))
   await migrate(db, join(root, 'services/project/migrations'))
 
   const pair = generateKeyPairSync('ed25519')

@@ -6,11 +6,26 @@ import { sha256 } from '@precinct/cloister-access/crypto'
 import { Problem, requireProjectsEnabled, sessionToken, webMember } from './access.ts'
 import type { Config } from './config.ts'
 import type { Flow } from './flow.ts'
-import { getOffer, decideOffer } from './assignments.ts'
+import { getOffer, decideOffer, OfferTaken } from './assignments.ts'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const escape = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!)
 const pathFor = (id: string, receiver: string) => '/board/dispatch/' + id + '/' + receiver
+
+function boardTaskLink(offer: { project_id: string; issue_id: string }) {
+  const href = '/board/#/p/' + encodeURIComponent(offer.project_id) + '/i/' + encodeURIComponent(offer.issue_id)
+  return `<p><a href="${escape(href)}">查看看板任务</a></p>`
+}
+
+function otherAgentMessage(offer: { selected_here: boolean; status: string }) {
+  if (offer.selected_here) return
+  switch (offer.status) {
+    case 'accepted': return '任务已在其他 Agent 确认开始，正在等待领取。'
+    case 'running': return '任务已被其他 Agent 领取，正在进行中。'
+    case 'completed': return '任务已由其他 Agent 完成。'
+    case 'failed': return '其他 Agent 已领取过这项任务，执行未成功。'
+  }
+}
 
 function csrf(key: string, session: string, id: string, receiver: string, expires: string) {
   return createHmac('sha256',key).update(['cloister-dispatch-decision-v1',sha256(session),id,receiver,expires].join('\n')).digest('hex')
@@ -47,13 +62,13 @@ export function registerDispatchPage(app: FastifyInstance, db: Db, cfg: Config, 
       const path = pathFor(id,receiver)
       if (!member || !session) return reply.redirect('/v1/project/web/login?return='+encodeURIComponent(path),302)
       const offer = await getOffer(db,id,member.org_user_id,receiver)
-      const issueLink = '/board/#/p/'+encodeURIComponent(offer.project_id)+'/i/'+encodeURIComponent(offer.issue_id)
       const details = `<dl><dt>项目</dt><dd>${escape(offer.project_name)}</dd><dt>任务</dt><dd>${escape(offer.title)}</dd>
 <dt>说明</dt><dd class="dispatch-body">${escape(offer.body || '（未填写）')}</dd>
 <dt>受理人</dt><dd>${escape(member.display_name || member.org_user_id)}</dd><dt>接收端</dt><dd>${receiver === 'cloud' ? '连廊云端' : escape(receiver)}</dd></dl>`
-      const link = `<p><a href="${escape(issueLink)}">查看看板任务</a></p>`
+      const link = boardTaskLink(offer)
       if (!['pending','later'].includes(offer.status)) {
-        return page(reply,'任务确认状态',details+'<p>这笔派单已处理或已失效，请在看板查看最新状态。</p>'+link)
+        const message = otherAgentMessage(offer) ?? '这笔派单已处理或已失效，请在看板查看最新状态。'
+        return page(reply,'任务确认状态',details+`<p>${escape(message)}</p>`+link)
       }
       const expires = String(Math.min(Math.floor(member.expires_at.getTime()/1000),Math.floor(Date.now()/1000)+600))
       return page(reply,'收到这个任务，是否开始？',details+`<form method="post" action="${escape(path)}">
@@ -80,6 +95,11 @@ export function registerDispatchPage(app: FastifyInstance, db: Db, cfg: Config, 
           `<p>任务保持待确认。准备好后可重新打开<a href="${pathFor(id,receiver)}">这条确认链接</a>。</p>`)
     })
     area.setErrorHandler((err, _req, reply) => {
+      if (err instanceof OfferTaken) {
+        const message = otherAgentMessage(err.offer)
+        if (message) return page(reply,'任务已在其他 Agent 开始',
+          `<p>${escape(message)}</p>`+boardTaskLink(err.offer),409)
+      }
       const status = (err as {statusCode?:number}).statusCode || 500
       const message = status===401?'请先登录连廊。':status===403?'请由受理人从原始链接重新打开确认页。':
         status===404 || status===409 || status===410?'这笔派单已失效、已被处理，或不属于当前成员。':'暂时无法读取任务，请稍后重试。'

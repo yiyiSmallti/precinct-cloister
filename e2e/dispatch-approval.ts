@@ -396,6 +396,9 @@ try {
     ])
     check(outcomes.some(r => [200, 204, 303].includes(r.status)) && outcomes.every(r => !r.text.includes(body)),
       'confirmation succeeds without returning execution content')
+    const conflict = outcomes.find(r => r.status === 409)
+    check(conflict?.text.includes('任务已在其他 Agent 确认开始，正在等待领取。'),
+      'a simultaneous confirmation reports the other receiver selection while waiting for claim')
     await boardOffer(race, 'accepted')
     const start = await until(async () => {
       const entries = await Promise.all([mailbox(member, receivers.a), mailbox(other, receivers.b)])
@@ -407,6 +410,9 @@ try {
     const loser = winnerIsA ? other : member
     const selected = winnerIsA ? receivers.a : receivers.b
     const unselected = winnerIsA ? receivers.b : receivers.a
+    const losingPath = winnerIsA ? racePathB : racePathA
+    const losingSession = winnerIsA ? otherSession : memberSession
+    const losingForm = winnerIsA ? raceFormB : raceFormA
     const id = raceA.id
     await rejects(loser, 'cloister_task_claim', { id, receiver: unselected })
     await rejects(loser, 'cloister_task_claim', { id, receiver: selected })
@@ -432,6 +438,14 @@ try {
       authorized.title === title && authorized.body === body && authorized.kind === 'answer' &&
       Object.hasOwn(authorized, 'repo') && authorized.project_id === projectId, 'authorized claim matches the selected issue')
     await boardOffer(race, 'running')
+    const runningNotice = '任务已被其他 Agent 领取，正在进行中。'
+    const runningPage = await getPage(losingPath, losingSession)
+    check(runningPage.text.includes(runningNotice) && !runningPage.text.includes('name="decision"'),
+      'opening the other receiver link shows the running state without another start button')
+    const runningConflict = await expect(submit(losingPath, losingSession, losingForm), 409,
+      'a previously opened form cannot start a claimed task')
+    check(runningConflict.text.includes(runningNotice) && !runningConflict.text.includes(escapedBody),
+      'a late confirmation reports the running state without returning execution content')
     pass('two simultaneous confirmations yield one receiver and selected claim succeeds')
 
     stage = 'receiver proof isolates MCP grants and survives native re-login'
