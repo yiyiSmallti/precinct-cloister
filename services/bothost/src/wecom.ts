@@ -186,11 +186,15 @@ export function renderCard(user: string, m: any, opts: Option[]) {
   }
 }
 
+/** One formatter per time zone: making an Intl.DateTimeFormat costs far more than using one. */
+const hourFormats = new Map<string, Intl.DateTimeFormat>()
 /** Whether the local time in `tz` is inside a "HH:MM-HH:MM" window (which may wrap past midnight). */
 export function inHours(window: string | undefined, tz: string, now = Date.now()): boolean {
   const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(window ?? '')
   if (!m) return true
-  const p = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now)
+  let f = hourFormats.get(tz)
+  if (!f) hourFormats.set(tz, f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
+  const p = f.formatToParts(now)
   const cur = Number(p.find(x => x.type === 'hour')!.value) * 60 + Number(p.find(x => x.type === 'minute')!.value)
   const from = Number(m[1]) * 60 + Number(m[2]), to = Number(m[3]) * 60 + Number(m[4])
   return from <= to ? cur >= from && cur < to : cur >= from || cur < to
