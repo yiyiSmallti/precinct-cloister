@@ -138,6 +138,32 @@ try {
     wsLease[w] = back.json.lease_token
   })
 
+  // ---------- orchestrator: a task's workspace pulled from sync and written back (Go benchmarks, real sync) ----------
+  const goBench = ['orchestrator.materialize(500 files)', 'orchestrator.archive(200 files)']
+  if (!only || goBench.some(n => only.has(n))) {
+    const u = users[0], FILES = 500
+    ok(await call('PUT', `${env.sync}/v1/sync/workspaces/ws_files`, { token: u.devs[0].token, body: { name: 'files', data_class: 'internal' } }), 'ws')
+    const lease = ok(await call('POST', `${env.sync}/v1/leases/${encodeURIComponent('workspace:ws_files')}/acquire`, { token: u.devs[0].token, body: { holder: { kind: 'device', id: u.devs[0].device }, ttl_s: 3600 } }), 'ws lease')
+    const files = []
+    for (let k = 0; k < FILES; k++) {
+      const data = randomBytes(4096), h = sha(data)
+      ok(await call('PUT', `${env.sync}/v1/sync/blobs/${h}`, { token: u.devs[0].token, raw: data }), 'blob')
+      files.push({ path: `src/dir${k % 20}/file${k}.bin`, sha256: h, size: data.length })
+    }
+    const rev = ok(await call('POST', `${env.sync}/v1/sync/workspaces/ws_files/revisions`, { token: u.devs[0].token, body: { lease_token: lease.json.lease_token, parent: 0, entries: files } }), 'commit').json.revision
+    const { execFileSync } = await import('node:child_process')
+    const out = execFileSync('go', ['test', './internal/workspace/', '-run', '^$', '-bench', 'Sync$', '-benchtime', quick ? '5x' : '20x'], {
+      cwd: new URL('../services/orchestrator', import.meta.url).pathname, encoding: 'utf8',
+      env: { ...process.env, CLOISTER_BENCH_SYNC_URL: env.sync, CLOISTER_BENCH_SERVICE_TOKEN: env.serviceToken, CLOISTER_BENCH_USER: u.id, CLOISTER_BENCH_WS: 'ws_files', CLOISTER_BENCH_REV: String(rev), CLOISTER_BENCH_FILES: '200' } })
+    for (const [re, name] of [[/BenchmarkMaterializeSync\S*\s+(\d+)\s+(\d+) ns\/op/, goBench[0]], [/BenchmarkArchiveSync\S*\s+(\d+)\s+(\d+) ns\/op/, goBench[1]]] as const) {
+      const m = out.match(re)
+      if (!m) throw new Error(`go benchmark output: ${out}`)
+      const ms = Number(m[2]) / 1e6
+      results[name] = { n: Number(m[1]), conc: 1, mean: ms, p50: ms, p95: ms, rps: 1000 / ms }
+      console.log(`${name.padEnd(34)} n=${m[1].padStart(5)} c= 1  mean ${ms.toFixed(2).padStart(8)} ms`)
+    }
+  }
+
   // ---------- bot host: a message wakes the bot on the member's device, which answers through the outbox ----------
   for (const u of users) {
     const reg = ok(await call('POST', `${env.bothost}/v1/bot/instances`, { token: u.devs[0].token, body: { device_id: u.devs[0].device } }), 'register')
