@@ -4,8 +4,10 @@ on:
   workflow_call:
   pull_request:
     paths: ['services/**', 'e2e/**', 'invariants/**', 'deploy/xjr-cloister/**', '.github/workflows/cloister-release-reconcile.yml', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
+# Called from release-gate.yml, github.workflow is the caller's name: the
+# suffix keeps contracts and e2e from cancelling each other there.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-e2e-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
