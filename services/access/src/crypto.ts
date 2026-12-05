@@ -53,8 +53,10 @@ export function verifyOrgToken(publicKey: KeyObject, token: string, now = Date.n
   } catch { return null }
 }
 
-/** Claims of a gateway_token the orchestrator signs for a cloud runner (EdDSA JWT), or null if invalid or expired. */
-export function verifyRunnerToken(publicKey: KeyObject, token: string, now = Date.now()): { sub: string; org_id: string; scope: string; task_id: string } | null {
+const MAX_RUNNER_TOKEN_TTL_MS = 3600_000 + 60_000
+
+/** Claims of a gateway_token the orchestrator signs for a cloud runner or cloud sandbox task (EdDSA JWT), or null if invalid, expired, or TTL > 1h. */
+export function verifyRunnerToken(publicKey: KeyObject, token: string, now = Date.now()): { sub: string; org_id: string; scope: string; task_id: string; exp: number; iat?: number } | null {
   const parts = token.split('.')
   if (parts.length !== 3) return null
   try {
@@ -63,6 +65,8 @@ export function verifyRunnerToken(publicKey: KeyObject, token: string, now = Dat
     if (!verify(null, Buffer.from(`${parts[0]}.${parts[1]}`), publicKey, Buffer.from(parts[2], 'base64url'))) return null
     const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString())
     if (c.iss !== 'cloister-orchestrator' || typeof c.exp !== 'number' || c.exp * 1000 <= now) return null
+    if (c.exp * 1000 - now > MAX_RUNNER_TOKEN_TTL_MS) return null
+    if (typeof c.iat === 'number' && c.exp - c.iat > 3600) return null
     return c
   } catch { return null }
 }
