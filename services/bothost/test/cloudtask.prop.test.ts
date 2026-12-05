@@ -3,6 +3,8 @@
 //   B97 a cloud task that ended and was then resumed from its snapshot left its local task ended, so task.stop could no
 //       longer reach the sandbox; within one batch the last end or resume must decide, and an end the engine asked for
 //       (task.stop) must never be undone.
+// Also: a project task (dispatched with issue_id) that stands for a local task card relays its structured reports, a
+// ready one with its deliverable, as the project worker relay does; a run that finishes without a ready report fails.
 // The database is a small in-memory stand-in that understands the three statements relayCloud runs.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -11,12 +13,19 @@ import { ends, relayCloud, toTaskUpdate, type CloudEvent } from '../src/cloudtas
 
 type Task = { state: 'accepted' | 'ended'; reason: string | null }
 
-function fakeDb(task: Task) {
+/** `project` makes the linked cloud task a project task of that kind; `events` are its earlier events. */
+function fakeDb(task: Task, project?: { kind: string; events: any[] }) {
   const updates = new Map<string, unknown>()
   let notified = 0
   const q = {
     async query(sql: string, params: any[] = []) {
       const s = sql.replace(/\s+/g, ' ').trim()
+      if (s.startsWith("SELECT spec->'project'->>'kind' AS kind FROM tasks"))
+        return project ? { rowCount: 1, rows: [{ kind: project.kind }] } : { rowCount: 0, rows: [] }
+      if (s.startsWith('SELECT 1 FROM task_events')) {
+        const ready = project?.events.some(e => e.seq < params[1] && String(e.run) === String(params[2]) && e.report?.state === 'ready')
+        return { rowCount: ready ? 1 : 0, rows: ready ? [{}] : [] }
+      }
       if (s.startsWith('INSERT INTO bot_local_task_updates')) {
         if (updates.has(params[2])) return { rowCount: 0, rows: [] }
         updates.set(params[2], params[3]); return { rowCount: 1, rows: [] }
@@ -67,5 +76,35 @@ test('the local task follows the cloud task\'s last end or resume; an engine sto
       assert.equal(task.state, expected, `after ${JSON.stringify(o.types)}`)
       if (stoppedByEngine) assert.equal(task.reason, 'stopped by the engine')
     }
+  }), { numRuns: 300 })
+})
+
+test('a linked project task relays its structured reports with the deliverable, and a run without a ready report fails', async () => {
+  const kinds = ['file', 'code']
+  const ev = fc.oneof(
+    fc.record({ type: fc.constant('report' as const), state: fc.constantFrom('progress', 'ready', 'ready', 'blocked'), kind: fc.constantFrom(...kinds) }),
+    fc.record({ type: fc.constantFrom('started' as const, 'progress' as const, 'finished' as const, 'paused' as const) }))
+  await fc.assert(fc.asyncProperty(fc.constantFrom(...kinds), fc.array(ev, { minLength: 1, maxLength: 8 }), async (kind, drawn) => {
+    let seq = 0
+    const events: any[] = drawn.map(d => d.type === 'report'
+      ? { task_id: 'task_p', seq: ++seq, run: 1, type: 'report', report: { state: d.state, summary: `r${seq}`,
+        ...(d.state === 'ready' ? { deliverable: { kind: d.kind, paths: [`out${seq}.md`] } } : {}) } }
+      : { task_id: 'task_p', seq: ++seq, run: 1, type: d.type, summary: d.type })
+    const db = fakeDb({ state: 'accepted', reason: null }, { kind, events })
+    await relayCloud(db.q, 'u1', 'lt_1', events)
+    const relayed = [...db.updates.values()] as any[]
+    const expected: any[] = []
+    for (const e of events) {
+      if (e.type === 'report') {
+        if (e.report.state === 'ready' && e.report.deliverable.kind !== kind) continue
+        expected.push({ id: `task_p:${e.seq}`, kind: 'report', text: e.report.summary, state: e.report.state, final: e.report.state === 'ready',
+          ...(e.report.deliverable ? { deliverable: e.report.deliverable } : {}) })
+      } else if (e.type === 'finished') {
+        const ready = events.some(p => p.seq < e.seq && p.report?.state === 'ready')
+        if (!ready) expected.push({ id: `task_p:${e.seq}`, kind: 'failed', reason: 'the project worker exited without reporting a deliverable' })
+      } else if (e.type === 'paused') expected.push({ id: `task_p:${e.seq}`, kind: 'report', state: 'waiting', final: false, text: e.summary })
+      else expected.push({ id: `task_p:${e.seq}`, ...toTaskUpdate(e)! })
+    }
+    assert.deepEqual(relayed, expected, JSON.stringify(drawn))
   }), { numRuns: 300 })
 })

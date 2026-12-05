@@ -8,7 +8,7 @@ import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTas
 import { ORG_BOT, type BotApi } from './bot.ts'
 import type { Config } from './config.ts'
 import { HttpError } from './app.ts'
-import { toTaskUpdate, type CloudEvent } from './cloudtask.ts'
+import { toProjectUpdate } from './cloudtask.ts'
 import type { Event } from '../../../contracts/generated/ts/event.js'
 import type { TaskSpec } from '../../../contracts/generated/ts/task-spec.js'
 
@@ -421,19 +421,7 @@ export async function queueProjectUpdates(q: Queryable, taskId: string, events: 
   let added = false
   for (const e of events) {
     if (task.cancel_requested && (task.terminal_kind !== 'thread.closed' || e.type !== 'dropped')) continue
-    let update
-    if (e.type === 'report') {
-      const r = e.report
-      if (!r || (r.state === 'ready' && r.deliverable?.kind !== task.spec.project.kind)) continue
-      update = { kind: 'report', text: r.summary, state: r.state, final: ['ready', 'failed', 'dropped'].includes(r.state),
-        ...(r.question !== undefined ? { question: r.question } : {}), ...(r.deliverable ? { deliverable: r.deliverable } : {}) }
-    } else if (e.type === 'finished') {
-      const ready = (await q.query(`SELECT 1 FROM task_events WHERE task_id = $1 AND seq < $2
-         AND event->>'run' = $3 AND event->'report'->>'state' = 'ready' LIMIT 1`, [taskId, e.seq, e.run])).rowCount
-      if (!ready) update = { kind: 'failed', reason: 'the project worker exited without reporting a deliverable' }
-    } else if (e.type === 'paused') {
-      update = { kind: 'report', state: 'waiting', final: false, text: e.summary }
-    } else update = toTaskUpdate(e as CloudEvent)
+    const update = await toProjectUpdate(q, taskId, task.spec.project.kind, e)
     if (!update) continue
     const event = { id: e.task_id + ':' + e.seq, ...update }
     const inserted = await q.query(`INSERT INTO bot_project_task_updates(org_user_id,task_id,event_id,event)
