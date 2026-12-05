@@ -30,7 +30,7 @@ CI：`.github/workflows/e2e.yml` 的 `invariants` 作业（Postgres 16 + Go）�
 | INV-A4 | 退出组织后 org_token、refresh_token、设备 bot 网关令牌全部失效；工作区密钥 key_version 每次重新加入严格增大、不复用 | app.ts depart()；commit f8af864 | 真实代码 | 仅测试未证伪 | 「INV-A4」、gateway-runner.invariant-fixed.test.ts 的对照用例（通过） | — |
 | INV-A5 | 成员退出前签发的云端 daily 回合 gateway.token，在成员退出、清理、再加入后不再被接受 | app.ts:399-415 `cloudRunnerToken` | 真实代码构造 | 已修复（反例测试转正） | gateway-runner.invariant-fixed.test.ts | 旧令牌再加入后 /v1/gateway/resolve 200 |
 | INV-A6 | 设备审批状态机（pending→approved/rejected，approved→revoked）与显式模型一致；refresh 结果 200/403/401+wipe 与模型一致 | app.ts decideDevice、refresh | fast-check 随机操作序列 vs 模型 | 仅测试未证伪 | 「INV-A6」 | — |
-| INV-A8 | 成员身份按 org_user_id 大小写不敏感唯一（同一企微账号不会成为两个成员） | invites.ts:28/38、app.ts:226/244、member-admission.ts:175 都用 lower()；但 app.ts:248 与 users 主键区分大小写 | 真实代码 | 已修复（反例测试转正） | identity-case.invariant-fixed.test.ts | zhang 与 ZHANG 成为两个独立成员，一个退出不影响另一个 |
+| INV-A8 | 成员身份按 org_user_id 大小写不敏感唯一（同一企微账号不会成为两个成员） | invites.ts:28/38、app.ts:226/244、member-admission.ts:175 都用 lower()；但 app.ts:248 与 users 主键区分大小写 | 真实代码 | 已修复（反例测试转正） | identity-case.invariant-fixed.test.ts | zhang 与 ZHANG 成为两个独立成员，一个退出不影响另一个。修复后加入设备与网页登录（/v1/access/web/callback）共用 app.ts 的 memberSpelling：只差大小写的企微账号能加入设备，也能网页登录，登到同一个成员 |
 | INV-C6 | access 对外应答符合契约（token_grant / device / invite / policy） | contracts/v1/api.schema.json | Ajv 校验真实应答 | 仅测试未证伪 | 「INV-C6」 | — |
 
 ### sync（单写者租约、修订、流）

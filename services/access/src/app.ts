@@ -154,6 +154,17 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     return reply.redirect(to.toString(), 302)
   })
 
+  /**
+   * The member row an account id names. One account, one member: the identity is not case-sensitive (the identity
+   * lock, invites and admissions all compare lower()), so another spelling of an existing member is that member.
+   * An exact spelling wins, so members that two spellings made before this rule keep their own rows. Joining a device
+   * and web sign-in both go through this, so they always agree on who the account is.
+   */
+  async function memberSpelling(q: Queryable, userid: string): Promise<string | undefined> {
+    return (await q.query(`SELECT org_user_id FROM users WHERE lower(org_user_id) = lower($1)
+      ORDER BY org_user_id = $1 DESC, created_at, org_user_id LIMIT 1`, [userid])).rows[0]?.org_user_id
+  }
+
   // ---------- web sign-in for the project board ----------
   // The board (services/project at CLOISTER_WEB_BOARD_URL) sends the browser here. WeCom signs the member in; access
   // hands the board a ticket good once and for a minute, which the board trades for its own session cookie
@@ -182,6 +193,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       if (e instanceof WecomError) return refuse('wecom')
       throw e
     }
+    // The member this WeCom id belongs to, spelled as joining spelled it: an account that could join a device can sign in.
+    const spelled = await memberSpelling(db, member.userid)
+    if (spelled) member = { ...member, userid: spelled }
     const known = await db.query(`SELECT 1 FROM users u WHERE u.org_user_id = $1 AND u.left_at IS NULL
       AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
       AND ${webAdmissionDecisionAllows('u.org_user_id')}`, [member.userid])
@@ -238,12 +252,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
           throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
       }
       if (!directoryInvite) {
-        // One account, one member: the identity is not case-sensitive (the lock above, invites and admissions all
-        // compare lower()), so a join that spells an existing member differently joins that member. An exact match
-        // wins, so members two spellings made before this rule keep joining as they did.
-        const same = (await c.query(`SELECT org_user_id FROM users WHERE lower(org_user_id) = lower($1)
-          ORDER BY org_user_id = $1 DESC, created_at, org_user_id LIMIT 1`, [member.userid])).rows[0]
-        if (same) member = { ...member, userid: same.org_user_id }
+        // A join that spells an existing member differently joins that member (memberSpelling).
+        const same = await memberSpelling(c, member.userid)
+        if (same) member = { ...member, userid: same }
       }
       const identity = [member.userid, member.name, member.department]
       if (directoryInvite) {

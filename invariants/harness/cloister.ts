@@ -75,7 +75,7 @@ export const GATEWAY_SECRET = 'gw_' + 'y'.repeat(40)
 export const SERVICE_TOKEN = 'svc_' + 'z'.repeat(40)
 
 /** 真实 access 应用（services/access/src/app.ts）。 */
-export async function accessApp(t: TestDb, opts: { signingKeyPem: string; bizPublicKeyPem?: string; rules?: any } ) {
+export async function accessApp(t: TestDb, opts: { signingKeyPem: string; bizPublicKeyPem?: string; rules?: any; wecom?: any; webBoardUrl?: string } ) {
   const { buildApp } = await import('../../services/access/src/app.ts')
   const { EventHub } = await import('../../services/access/src/events.ts')
   const { ensureEdition } = await import('../../services/access/src/policy.ts')
@@ -84,11 +84,12 @@ export async function accessApp(t: TestDb, opts: { signingKeyPem: string; bizPub
   const cfg: any = {
     port: 0, host: '127.0.0.1', publicUrl: 'http://127.0.0.1:1', databaseUrl: t.url, orgId: ORG,
     signingKeyPem: opts.signingKeyPem, kek: randomBytes(32), adminToken: ADMIN_TOKEN, wecom: undefined,
-    webBoardUrl: undefined, directoryAdmins: [], clientRedirectAllow: /^http:\/\/127\.0\.0\.1/, gatewaySecret: GATEWAY_SECRET,
+    webBoardUrl: opts.webBoardUrl, directoryAdmins: [], clientRedirectAllow: /^http:\/\/127\.0\.0\.1/, gatewaySecret: GATEWAY_SECRET,
     bizPublicKeyPem: opts.bizPublicKeyPem
   }
   const events = new EventHub(t.db, t.url)
-  const app = buildApp({ cfg, db: t.db, events })
+  // opts.wecom: a stand-in for the WeCom client (authorizeUrl, memberFromCode), for sign-in paths.
+  const app = buildApp({ cfg, db: t.db, events, ...(opts.wecom ? { wecom: opts.wecom } : {}) })
   await app.ready()
   return { app, cfg, events }
 }
