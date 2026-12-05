@@ -18,7 +18,8 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
-CONSTANTS MaxRuns, MaxLines, FixPump, FixWatchdog
+CONSTANTS MaxRuns, MaxLines, FixPump, FixWatchdog,
+          WdSkipEnded  \* 代码里的 watchdog 修复：最新事件是上一段运行的结束事件（paused/dropped）时不判
 
 VARIABLES st, run, pc, log, buf, said, judged
 
@@ -76,7 +77,9 @@ Since(r) == LET idx == {i \in 1..Len(log) : log[i].type \in {"started", "resumed
 
 Watchdog ==
   /\ st = "running"
-  /\ LET view == IF FixWatchdog THEN Since(run) ELSE log IN
+  /\ LET view == IF FixWatchdog THEN Since(run)
+                 ELSE IF WdSkipEnded /\ Len(log) > 0 /\ log[Len(log)].type \in {"paused", "dropped"} THEN <<>>
+                 ELSE log IN
      /\ Len(view) > 0
      /\ LET e == view[Len(view)] IN
         \* 最新事件不是“刚开始”（started/resumed 本身时间也会老，但代码以它为本段运行的起点；

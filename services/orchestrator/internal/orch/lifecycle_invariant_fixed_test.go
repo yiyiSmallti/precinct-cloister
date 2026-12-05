@@ -1,13 +1,12 @@
-//go:build invariants_cex
-
 package orch
 
-// 反例 CEX-O1：沙箱停下（暂停/取消）后，pump 仍把它 stdout 里还没读完的行作为事件发出去，
+// 已修复的反例 CEX-O1（原 lifecycle_invariant_cex_test.go，修复后转正）：沙箱停下（暂停/取消）后，pump 仍把它 stdout 里还没读完的行作为事件发出去，
 // 于是事件流里出现 paused/dropped 之后的 progress；暂停后马上恢复时，这些旧运行的行排在 resumed 之后，
 // 看起来像新运行发的（项目任务还会被 identifyEvent 盖上新的 run 号）。
 // 原因：orch.go pump() 只对 report 检查 m.getRun(taskID) == r，其它事件不看运行是否仍是当前运行。
-// 运行（期望失败 = 复现）：
-//   cd services/orchestrator && go test -race -tags invariants_cex -run CEX -count=1 -v ./internal/orch/
+// 修复：pump 经 emitFromRun 在任务锁里、且仅当 r 仍是当前运行且没在停时才入库（Pause/Cancel/endRun 在锁里先置 stopping）。
+// 运行（应通过）：
+//   cd services/orchestrator && go test -race -run CEX -count=1 -v ./internal/orch/
 
 import (
 	"context"

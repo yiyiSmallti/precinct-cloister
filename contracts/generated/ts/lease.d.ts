@@ -37,7 +37,7 @@ export interface Lease {
    */
   ttl_s: number
   /**
-   * Set when state is reclaimed: who forced it (admin or user).
+   * Who forced a reclaim (the member's org_user_id): set on the generation a forced reclaim issued, and kept until the next acquire or transfer.
    */
   reclaimed_by?: string
 }

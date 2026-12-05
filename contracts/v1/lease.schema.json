@@ -70,7 +70,7 @@
       "minimum": 1
     },
     "reclaimed_by": {
-      "description": "Set when state is reclaimed: who forced it (admin or user).",
+      "description": "Who forced a reclaim (the member's org_user_id): set on the generation a forced reclaim issued, and kept until the next acquire or transfer.",
       "type": "string"
     }
   }

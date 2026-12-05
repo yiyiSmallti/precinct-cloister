@@ -17,7 +17,9 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Devices, TTL, MaxTime, MaxSteps, EnablePurge, NoTok, Slots
+CONSTANTS Devices, TTL, MaxTime, MaxSteps, EnablePurge, NoTok, Slots,
+          FixPurge,   \* 修复后：DELETE /v1/sync/bot 不删行，置 released（保留 generation）
+          FixRenew    \* 修复后：expires_at = GREATEST(expires_at, clock_timestamp() + ttl_s)，取锁后的时钟
 
 VARIABLES t, row, local, pend, nextTok, writes, issued, renewed, steps
 
@@ -91,15 +93,16 @@ BeginRenew(d, k) ==
 CommitRenew(d, k) ==       \* UPDATE leases SET expires_at = now() + ttl_s —— now() 是事务开始时刻
   /\ pend[<<d, k>>].busy
   /\ pend' = [pend EXCEPT ![<<d, k>>].busy = FALSE]
-  /\ IF Holds(pend[<<d, k>>].tok)
-       THEN /\ row' = [row EXCEPT !.exp = pend[<<d, k>>].start + TTL]
-            /\ renewed' = Append(renewed, pend[<<d, k>>].start + TTL)
+  /\ LET newExp == IF FixRenew THEN (IF row.exp > t + TTL THEN row.exp ELSE t + TTL) ELSE pend[<<d, k>>].start + TTL IN
+     IF Holds(pend[<<d, k>>].tok)
+       THEN /\ row' = [row EXCEPT !.exp = newExp]
+            /\ renewed' = Append(renewed, newExp)
        ELSE UNCHANGED <<row, renewed>>
   /\ UNCHANGED <<t, local, nextTok, writes, issued, steps>>
 
 Purge ==                   \* DELETE /v1/sync/bot：成员退出，清 bot 工作区并删掉租约行
   /\ EnablePurge /\ Step /\ row.present
-  /\ row' = Absent
+  /\ row' = IF FixPurge THEN [row EXCEPT !.state = "released", !.tok = NoTok, !.exp = t] ELSE Absent
   /\ UNCHANGED <<t, local, pend, nextTok, writes, issued, renewed>>
 
 Next ==

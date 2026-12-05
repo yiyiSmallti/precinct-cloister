@@ -14,6 +14,7 @@
   "scripts": {
     "contracts:check": "npm run check -w @precinct/cloister-contracts",
     "contracts:types": "npm run types -w @precinct/cloister-contracts",
+    "test:invariants": "node --test services/*/test/invariants/*.invariant.test.ts services/*/test/invariants/*.invariant-fixed.test.ts services/*/test/invariants/*.invariant.test.mjs",
     "fake": "npm start -w @precinct/cloister-fake",
     "fake:smoke": "npm run smoke -w @precinct/cloister-fake",
     "access": "npm start -w @precinct/cloister-access",
