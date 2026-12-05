@@ -23,6 +23,7 @@
     "./invites": "./src/invites.ts",
     "./audit": "./src/audit.ts",
     "./policy": "./src/policy.ts",
-    "./member-admission": "./src/member-admission.ts"
+    "./member-admission": "./src/member-admission.ts",
+    "./http-error": "./src/http-error.ts"
   }
 }

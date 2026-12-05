@@ -264,7 +264,7 @@ try {
     reports: [work, restored, codeWork, answerWork].flatMap(worker => worker.events).filter(e => e.type === 'report'),
     checks: { workspaceChanged: true, restoredNativeTranscript: true, duplicateIgnored: true, approvalDenied: true,
       unstructuredReplyIgnored: true, gatewayUnixSocket: true, gatewayTokenRotated: true, captureAckFencesNextInput: true } }
-  const out = resolve(process.argv[2] ?? fileURLToPath(new URL('./project-worker-report.json', import.meta.url)))
+  const out = resolve(process.argv[2] ?? fileURLToPath(new URL('./report/project-worker-report.json', import.meta.url)))
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, JSON.stringify(result, null, 2) + '\n')
   console.log('Real dsh project Worker passed: ' + out)

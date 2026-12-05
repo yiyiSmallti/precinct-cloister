@@ -18,9 +18,9 @@ import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
 import type { Config } from './config.ts'
 import { registerProjectRevisions } from './project-revisions.ts'
 import { registerKnowledge } from './knowledge.ts'
-import { HttpError } from './errors.ts'
+import { HttpError } from '@precinct/cloister-access/http-error'
 
-export { HttpError } from './errors.ts'
+export { HttpError } from '@precinct/cloister-access/http-error'
 
 const SEGMENT_MAX = 4 * 1024 * 1024
 // A page of the bot's conversation log stays around this size (at least one event), well inside what the hosts relay in

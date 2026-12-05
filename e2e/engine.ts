@@ -60,6 +60,8 @@ export class Engine {
   }
   /** The clicks the host reported (action.settled), in order. */
   get settled() { return this.got.filter(f => f.method === 'action.settled').map(f => f.params) }
+  /** The task.update notifications the host sent for this task, in order. */
+  updates(taskId: string) { return this.got.filter(f => f.method === 'task.update' && f.params.taskId === taskId).map(f => f.params) }
   send(message: Record<string, unknown>) { return this.request('channel.send', { message: { at: new Date().toISOString(), ...message } }, 10000) }
   close() { this.sock.destroy() }
 }
