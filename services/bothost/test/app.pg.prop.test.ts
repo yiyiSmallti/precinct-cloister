@@ -30,7 +30,7 @@ import { after, before, test } from 'node:test'
 import fc from 'fast-check'
 import { freshDb, orgSigner, skipWithoutPg, waitForLockWaiters, type TestDb } from '../../access/test/pg-harness.ts'
 
-let t: TestDb, app: any, bot: any, server: Server
+let t: TestDb, app: any, bot: any, project: any, server: Server
 const org = orgSigner()
 const biz = generateKeyPairSync('ed25519')
 let leases = 0
@@ -74,7 +74,7 @@ before(async () => {
   }
   const { ensureEdition } = await import('@precinct/cloister-access/policy')
   await ensureEdition(t.db)
-  ;({ app, bot } = buildApp({ cfg: cfg as any, db: t.db, events: new EventHub(t.db, t.url) }))
+  ;({ app, bot, project } = buildApp({ cfg: cfg as any, db: t.db, events: new EventHub(t.db, t.url) }))
   await app.ready()
 })
 after(async () => { if (skipWithoutPg) return; await app?.close(); server?.close(); await t?.drop() })
@@ -270,22 +270,31 @@ const orgAuth = (u: string, dev: string) => {
 }
 
 /** A dispatch through POST /v1/tasks for an Issue of the caller (own) or of someone else, in the given state.
+ *  The Issue went to the assignee's device: its dispatch is live and their engine's Ticket for it was reassigned
+ *  once, so the Ticket's current assignment is not its first one and not the Ticket id.
  *  `change` makes one part of an otherwise good project dispatch wrong. */
 type DispatchChange = 'none' | 'device workspace' | 'lease token' | 'not a member' | 'other ticket' | 'no ticket'
+  | 'ticket of another dispatch' | 'ticket not replicated' | 'dispatch stopped'
 async function dispatchFor(state: string, own: boolean, change: DispatchChange = 'none') {
   stub.duringRevision = async () => {}
   const u = await user(false), other = await user(false)
-  const issue = `iss_${n}`, pj = `pj_${u}`, ticket = `tkt_${n}`, assignee = own ? u : other
+  const issue = `iss_${n}`, pj = `pj_${u}`, ticket = `tkt_${n}`, trigger = `trg_${n}`, assignment = `asg_${n}_2`, assignee = own ? u : other
   await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING', [pj, u])
   if (change !== 'not a member') await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING", [pj, assignee])
-  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id)
-    VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, 1, $6)`, [issue, pj, u, assignee, state, change === 'other ticket' ? `tkt_other_${n}` : ticket])
+  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id, trigger_id)
+    VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, 1, $6, $7)`, [issue, pj, u, assignee, state, change === 'other ticket' ? `tkt_other_${n}` : ticket, trigger])
+  await t.db.query(`INSERT INTO bot_project_dispatches(project_id, issue_id, generation, org_user_id, trigger_id, after_seq, ticket_id, terminal_event_id, assignment)
+    VALUES ($1, $2, 1, $3, $4, 0, $5, $6, '{}')`, [pj, issue, assignee, trigger, ticket, change === 'dispatch stopped' ? `evt_stop_${n}` : null])
+  if (change !== 'ticket not replicated') await t.db.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, 1, $2)', [assignee,
+    { table: 'ticket', op: 'upsert', pk: ticket, row: { value: JSON.stringify({ id: ticket,
+      origin: { triggerId: change === 'ticket of another dispatch' ? `trg_other_${n}` : trigger },
+      assignments: [{ id: `asg_${n}_1` }, { id: assignment }] }) } }])
   const from = stub.calls.length
   const { lease_token: _, ...rest } = taskBody(change === 'device workspace' ? `ws${n}` : pj)
   const payload = { ...rest, ...(change === 'lease token' ? { lease_token: 'lt_device' } : {}), ...(change === 'no ticket' ? {} : { ticket_id: ticket }), issue_id: issue }
   const r = await app.inject({ method: 'POST', url: '/v1/tasks', headers: { authorization: `Bearer ${bizToken(u, 'task.launch')}` }, payload })
   const calls = stub.calls.slice(from)
-  return { r, pj, issue, ticket, moved: calls.filter(c => c.url.endsWith('/transfer') || c.url.endsWith('/reclaim')).length,
+  return { r, u, other, pj, issue, ticket, trigger, assignment, moved: calls.filter(c => c.url.endsWith('/transfer') || c.url.endsWith('/reclaim')).length,
     created: calls.filter(c => c.method === 'POST' && c.url === '/internal/v1/tasks').map(c => c.body) }
 }
 
@@ -303,10 +312,12 @@ test('a dispatch for a project Issue that is refused leaves the workspace lease 
 
 test('a dispatch for a started Issue of the caller launches a project task in the project workspace, and no workspace lease moves', { skip: skipWithoutPg }, async () => {
   const started = fc.constantFrom('running', 'waiting', 'blocked', 'review')
-  const change = fc.constantFrom<DispatchChange>('none', 'none', 'device workspace', 'lease token', 'not a member', 'other ticket', 'no ticket')
-  const expected: Record<DispatchChange, number> = { 'none': 201, 'device workspace': 400, 'lease token': 400, 'not a member': 403, 'other ticket': 409, 'no ticket': 409 }
+  const change = fc.constantFrom<DispatchChange>('none', 'none', 'device workspace', 'lease token', 'not a member', 'other ticket', 'no ticket',
+    'ticket of another dispatch', 'ticket not replicated', 'dispatch stopped')
+  const expected: Record<DispatchChange, number> = { 'none': 201, 'device workspace': 400, 'lease token': 400, 'not a member': 403, 'other ticket': 409,
+    'no ticket': 409, 'ticket of another dispatch': 409, 'ticket not replicated': 409, 'dispatch stopped': 409 }
   await fc.assert(fc.asyncProperty(started, change, async (state, what) => {
-    const { r, moved, created, pj, issue, ticket } = await dispatchFor(state, true, what)
+    const { r, moved, created, pj, issue, ticket, assignment } = await dispatchFor(state, true, what)
     const label = `issue ${state}, ${what}: ${r.statusCode} ${r.body}`
     assert.equal(r.statusCode, expected[what], label)
     assert.equal(moved, 0, `${label}: a workspace lease moved`)
@@ -317,9 +328,44 @@ test('a dispatch for a started Issue of the caller launches a project task in th
     assert.equal(spec.workspace_id, pj)
     assert.equal(spec.lease_token, '')
     assert.deepEqual(spec.workspace_source, { kind: 'sync', workspace_id: pj, revision: 0 })
-    assert.deepEqual(spec.project, { project_id: pj, issue_id: issue, generation: 1, assignment_id: ticket, kind: 'file' })
+    // The engine's current assignment of the Ticket: repository access and file deliveries match the task by it.
+    assert.deepEqual(spec.project, { project_id: pj, issue_id: issue, generation: 1, assignment_id: assignment, kind: 'file' })
     assert.equal(spec.ticket_id, ticket)
-  }), { numRuns: 40 })
+  }), { numRuns: 50 })
+})
+
+test('a task dispatched from the device for an Issue is cancelled when the Issue is stopped, reassigned, withdrawn, settled or loses its member', { skip: skipWithoutPg }, async () => {
+  const change = fc.constantFrom('none', 'none', 'stop', 'reassigned', 'withdrawn', 'closed', 'left the project', 'left the organization')
+  await fc.assert(fc.asyncProperty(change, async what => {
+    const { r, created, u, other, pj, issue, ticket, trigger } = await dispatchFor('running', true)
+    assert.equal(r.statusCode, 201, r.body)
+    const task = created[0].spec.task_id
+    if (what === 'stop') {
+      const stop = await app.inject({ method: 'POST', url: '/internal/v1/bot/project', headers: { authorization: 'Bearer svc-token-for-tests' },
+        payload: { event_id: `evt_stop_${task}`, project_id: pj, issue_id: issue, org_user_id: u, actor: u, generation: 1,
+          expected_trigger_id: trigger, expected_ticket_id: ticket, kind: 'thread.stop', reason: 'withdrawn' } })
+      assert.equal(stop.statusCode, 202, stop.body)
+    }
+    if (what === 'reassigned') await t.db.query('UPDATE issues SET assignee = $2, generation = 2, ticket_id = NULL, trigger_id = NULL WHERE id = $1', [issue, other])
+    if (what === 'withdrawn') await t.db.query("UPDATE issues SET state = 'pending', generation = 2, ticket_id = NULL, trigger_id = NULL WHERE id = $1", [issue])
+    if (what === 'closed') await t.db.query("UPDATE issues SET state = 'closed' WHERE id = $1", [issue])
+    if (what === 'left the project') await t.db.query('DELETE FROM project_members WHERE project_id = $1 AND user_id = $2', [pj, u])
+    if (what === 'left the organization') await t.db.query('UPDATE users SET left_at = now() WHERE org_user_id = $1', [u])
+    await project.cancelPending(u)
+    // A stop also starts a cancel pass of its own, which may hold the row while this one skips it.
+    for (let i = 0; i < 50 && what !== 'none' && !stub.cancels.includes(task); i++) await new Promise(r => setTimeout(r, 100))
+    const cancelled = stub.cancels.includes(task)
+    assert.equal(cancelled, what !== 'none', `${what}: the task was ${cancelled ? '' : 'not '}cancelled`)
+    // Once ended, the task does not resume either.
+    if (what === 'stop' || what === 'none') {
+      const dev = `${u}-d1`
+      await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved') ON CONFLICT DO NOTHING", [dev, u])
+      await t.db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run, snapshot_id) VALUES ($1, $2, $3, $4, 'paused', 's', 1, 'snap_1')",
+        [task, u, pj, created[0].spec])
+      const resumed = await app.inject({ method: 'POST', url: `/v1/tasks/${task}/resume`, headers: orgAuth(u, dev), payload: {} })
+      assert.equal(resumed.statusCode < 300, what === 'none', `${what}: resume ${resumed.statusCode} ${resumed.body}`)
+    }
+  }), { numRuns: 30 })
 })
 
 test('a member\'s first device becomes primary only when their cloud bot has not run yet (B135)', { skip: skipWithoutPg }, async () => {
@@ -374,18 +420,26 @@ test('a project task resumes from its task card through the project endpoint, an
 })
 
 test('a project task dispatched from the device resumes through the project endpoint while its Issue is still the caller\'s and started', { skip: skipWithoutPg }, async () => {
-  const change = fc.constantFrom('none', 'closed', 'awaiting', 'reassigned', 'not a member', 'left', 'other ticket', 'next generation')
+  const change = fc.constantFrom('none', 'closed', 'awaiting', 'reassigned', 'not a member', 'left', 'other ticket', 'next generation',
+    'stopped', 'dispatch ended', 'assignment superseded')
   await fc.assert(fc.asyncProperty(change, async what => {
-    const u = await user(false), other = await user(false), dev = `${u}-d1`, pj = `pj_${u}`, issue = `iss_${u}`, tkt = `tkt_${u}`, task = `task_${u}`
+    const u = await user(false), other = await user(false), dev = `${u}-d1`, pj = `pj_${u}`, issue = `iss_${u}`, tkt = `tkt_${u}`, task = `task_${u}`, trg = `trg_${u}`
     await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [dev, u])
     await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2)', [pj, u])
     if (what !== 'not a member') await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, $2, 'owner')", [pj, u])
     const state = what === 'closed' ? 'closed' : what === 'awaiting' ? 'awaiting' : 'running'
-    await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id)
-      VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, $6, $7)`,
-    [issue, pj, u, what === 'reassigned' ? other : u, state, what === 'next generation' ? 2 : 1, what === 'other ticket' ? `${tkt}_b` : tkt])
+    await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id, trigger_id)
+      VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, $6, $7, $8)`,
+    [issue, pj, u, what === 'reassigned' ? other : u, state, what === 'next generation' ? 2 : 1, what === 'other ticket' ? `${tkt}_b` : tkt, trg])
+    await t.db.query(`INSERT INTO bot_project_dispatches(project_id, issue_id, generation, org_user_id, trigger_id, after_seq, ticket_id, terminal_event_id, assignment)
+      VALUES ($1, $2, 1, $3, $4, 0, $5, $6, '{}')`, [pj, issue, u, trg, tkt, what === 'dispatch ended' ? `evt_${u}` : null])
+    await t.db.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, 1, $2)', [u,
+      { table: 'ticket', op: 'upsert', pk: tkt, row: { value: JSON.stringify({ id: tkt, origin: { triggerId: trg },
+        assignments: [{ id: 'asg_1' }, ...(what === 'assignment superseded' ? [{ id: 'asg_2' }] : [])] }) } }])
+    await t.db.query(`INSERT INTO bot_device_project_tasks(task_id, org_user_id, trigger_id, project_id, issue_id, generation, ticket_id, assignment_id, launched, cancel_requested)
+      VALUES ($1, $2, $3, $4, $5, 1, $6, 'asg_1', true, $7)`, [task, u, trg, pj, issue, tkt, what === 'stopped'])
     const spec = { task_id: task, org_id: 'org1', org_user_id: u, workspace_id: pj, ticket_id: tkt, executor: { kind: 'cloud', tier: 'standard' },
-      project: { project_id: pj, issue_id: issue, generation: 1, kind: 'file', assignment_id: tkt } }
+      project: { project_id: pj, issue_id: issue, generation: 1, kind: 'file', assignment_id: 'asg_1' } }
     await t.db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run, snapshot_id) VALUES ($1, $2, $3, $4, 'paused', 's', 2, 'snap_1')", [task, u, pj, spec])
     if (what === 'left') await t.db.query('UPDATE users SET left_at = now() WHERE org_user_id = $1', [u])
     const from = stub.calls.length
@@ -394,11 +448,11 @@ test('a project task dispatched from the device resumes through the project endp
     const resumed = calls.filter(c => c.url === `/internal/v1/tasks/${task}/project/resume`)
     if (what === 'none') {
       assert.ok(r.statusCode < 300, r.body)
-      assert.deepEqual(resumed.map(c => c.body), [{ project_id: pj, issue_id: issue, assignment_id: tkt, expected_run: 2 }])
+      assert.deepEqual(resumed.map(c => c.body), [{ project_id: pj, issue_id: issue, assignment_id: 'asg_1', expected_run: 2 }])
     } else {
       assert.ok(r.statusCode >= 400, `${what}: ${r.statusCode} ${r.body}`)
       assert.equal(resumed.length, 0, what)
     }
     assert.deepEqual(calls.filter(c => c.url.startsWith('/v1/leases/')).map(c => c.url), [], `${what}: no workspace lease is touched`)
-  }), { numRuns: 24 })
+  }), { numRuns: 33 })
 })

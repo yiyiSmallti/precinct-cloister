@@ -26,7 +26,7 @@ type ProjectTask = {
 
 export const projectTriggerId = (eventId: string) => 'trg_project_' + sha256(eventId).slice(0, 32)
 const issueKey = (issue: string) => 'issue:' + issue
-const lockIssue = (q: Queryable, project: string, issue: string) =>
+export const lockIssue = (q: Queryable, project: string, issue: string) =>
   q.query('SELECT pg_advisory_xact_lock(727310, hashtext($1))', [JSON.stringify([project, issue])])
 const taskPath = (task: ProjectTask) => '/internal/v1/tasks/' + encodeURIComponent(task.task_id)
 const stale = (message: string) => new HttpError(409, 'project_dispatch_conflict', message)
@@ -65,6 +65,15 @@ async function currentCloud(q: Queryable, project: string, issue: string, genera
         OR (NOT EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation)
             AND EXISTS (SELECT FROM issue_events e WHERE e.issue_id=i.id AND e.generation=i.generation AND e.event='dispatch_device')))
     FOR SHARE OF i,m,u`, [project,issue,generation,user,trigger])).rowCount
+}
+
+/** The member's replicated Ticket as their engine last pushed it, or undefined when it is gone or unreadable. */
+export async function replicatedTicket(q: Queryable, user: string, ticketId: string) {
+  const change = (await q.query(`SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'='ticket'
+    AND (change->'pk'=to_jsonb($2::text) OR change->'pk'=jsonb_build_object('id',$2::text))
+    ORDER BY seq DESC LIMIT 1`, [user, ticketId])).rows[0]?.change
+  const value = change?.op !== 'delete' ? change?.row?.value : undefined
+  try { return typeof value === 'string' ? JSON.parse(value) : value } catch { return undefined }
 }
 
 /** A replicated Ticket must originate in the current dispatch and be subscribed to the issue thread. */
@@ -161,6 +170,7 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
             ...(b.kind === 'thread.stop' ? { reason: b.reason } : { outcome: b.outcome }) }
           await q.query('UPDATE bot_project_dispatches SET terminal_event_id = $2 WHERE trigger_id = $1', [current.trigger_id, b.event_id])
           await q.query('UPDATE bot_project_tasks SET cancel_requested = true WHERE trigger_id = $1 AND NOT cancelled', [current.trigger_id])
+          await q.query('UPDATE bot_device_project_tasks SET cancel_requested = true WHERE trigger_id = $1 AND NOT cancelled', [current.trigger_id])
           await bot.projectControl(q, b.org_user_id, { event_id: b.event_id, method: b.kind, params })
         } else if (b.kind === 'plan.update') {
           // ADR 0008: the assignee's start/return reaches the engine as a control, never as a
@@ -293,30 +303,43 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
     return { ok: true }
   }
 
+  /** Cancels the project tasks a stop or a settled Issue asked to end: the worker launches of cloud dispatches and the
+   *  tasks the member's device dispatched for the Issue. A device-dispatched task whose Issue moved on (another
+   *  assignee or generation, settled, the member no longer in the project or the organization) is marked here too,
+   *  so a lifecycle command that never addressed it still ends it. */
   async function cancelPending(user?: string) {
-    const tasks = (await db.query(`SELECT task_id FROM bot_project_tasks
-      WHERE cancel_requested AND NOT cancelled AND cancel_retry_at <= now() AND ($1::text IS NULL OR org_user_id = $1)
-      ORDER BY cancel_retry_at LIMIT 100`, [user ?? null])).rows
-    for (const task of tasks) {
-      await tx(db, async q => {
-        const current = (await q.query(`SELECT * FROM bot_project_tasks
-          WHERE task_id = $1 AND NOT cancelled AND cancel_retry_at <= now() FOR UPDATE SKIP LOCKED`, [task.task_id])).rows[0]
-        if (!current) return
-        try {
+    await db.query(`UPDATE bot_device_project_tasks t SET cancel_requested = true
+      WHERE NOT t.cancel_requested AND NOT t.cancelled AND ($1::text IS NULL OR t.org_user_id = $1) AND NOT EXISTS (
+        SELECT 1 FROM issues i
+        JOIN project_members m ON m.project_id = i.project_id AND m.user_id = i.assignee
+        JOIN users u ON u.org_user_id = i.assignee AND u.left_at IS NULL
+        WHERE i.id = t.issue_id AND i.project_id = t.project_id AND i.assignee = t.org_user_id AND i.generation = t.generation
+          AND i.trigger_id = t.trigger_id AND i.state NOT IN ('closed', 'completed'))`, [user ?? null])
+    for (const table of ['bot_project_tasks', 'bot_device_project_tasks'] as const) {
+      const tasks = (await db.query(`SELECT task_id FROM ${table}
+        WHERE cancel_requested AND NOT cancelled AND cancel_retry_at <= now() AND ($1::text IS NULL OR org_user_id = $1)
+        ORDER BY cancel_retry_at LIMIT 100`, [user ?? null])).rows
+      for (const task of tasks) {
+        await tx(db, async q => {
+          const current = (await q.query(`SELECT * FROM ${table}
+            WHERE task_id = $1 AND NOT cancelled AND cancel_retry_at <= now() FOR UPDATE SKIP LOCKED`, [task.task_id])).rows[0]
+          if (!current) return
           try {
-            await orch('POST', taskPath(current) + '/cancel')
+            try {
+              await orch('POST', taskPath(current) + '/cancel')
+            } catch (e) {
+              if (status(e) === 409) {
+                const worker = await orch('GET', taskPath(current))
+                if (!['finished', 'failed', 'dropped', 'cancelled'].includes(worker?.state)) throw e
+              } else if (status(e) !== 404 || !current.launched && Date.now() - new Date(current.created_at).getTime() < 60000) throw e
+            }
+            await q.query(`UPDATE ${table} SET cancelled = true WHERE task_id = $1`, [task.task_id])
           } catch (e) {
-            if (status(e) === 409) {
-              const worker = await orch('GET', taskPath(current))
-              if (!['finished', 'failed', 'dropped', 'cancelled'].includes(worker?.state)) throw e
-            } else if (status(e) !== 404 || !current.launched && Date.now() - new Date(current.created_at).getTime() < 60000) throw e
+            await q.query(`UPDATE ${table} SET cancel_retry_at = now() + interval '5 seconds' WHERE task_id = $1`, [task.task_id])
+            app.log.warn({ status: status(e), task_id: task.task_id }, 'project task cancellation will retry')
           }
-          await q.query('UPDATE bot_project_tasks SET cancelled = true WHERE task_id = $1', [task.task_id])
-        } catch (e) {
-          await q.query(`UPDATE bot_project_tasks SET cancel_retry_at = now() + interval '5 seconds' WHERE task_id = $1`, [task.task_id])
-          app.log.warn({ status: status(e), task_id: task.task_id }, 'project task cancellation will retry')
-        }
-      })
+        })
+      }
     }
   }
 
