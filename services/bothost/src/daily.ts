@@ -323,13 +323,32 @@ export class DailyHost {
       await conn.request('schedule.fired', { id: f.schedule_id, at: new Date(f.at).toISOString() })
       await db.query('UPDATE bot_schedule_fired SET acked = true WHERE org_user_id = $1 AND schedule_id = $2 AND at = $3', [user, f.schedule_id, f.at])
     }
-    for (;;) {
-      const updates = (await db.query(`SELECT u.seq, u.task_id, u.event, t.ticket_id FROM bot_local_task_updates u
+    localUpdates: for (;;) {
+      const updates = (await db.query(`SELECT u.seq, u.task_id, u.event, u.require_replica, t.ticket_id FROM bot_local_task_updates u
         JOIN bot_local_tasks t USING (org_user_id, task_id) WHERE u.org_user_id = $1 AND NOT u.acked ORDER BY u.seq LIMIT 50`, [user])).rows
       if (!updates.length) break
       for (const u of updates) {
         const conn = this.live(user); if (!conn) return
-        await conn.request('task.update', { taskId: u.task_id, ticketId: u.ticket_id, event: u.event })
+        const params = { taskId: u.task_id, ticketId: u.ticket_id, event: u.event }
+        if (!u.require_replica) {
+          await conn.request('task.update', params)
+        } else {
+          // A project task's report (with its deliverable) must survive a hand-over: as for the project updates
+          // below, it stays queued, and the ones after it with it, until the engine says it replicated it.
+          let result
+          try {
+            result = await conn.request('task.update', { ...params, requireReplica: true })
+          } catch (e) {
+            if (!(e instanceof RpcError) || e.code !== E.retry) throw e
+            this.log(`daily: ${user} local project task update remains queued: ${e.message}`)
+            break localUpdates
+          }
+          if (result?.ok !== true) throw new Error('task.update was not acknowledged by the engine')
+          if (result.replicated !== true) {
+            this.log(`daily: ${user} engine has not confirmed replication; the local project task update remains queued`)
+            break localUpdates
+          }
+        }
         await db.query('UPDATE bot_local_task_updates SET acked = true WHERE seq = $1', [u.seq])
       }
     }

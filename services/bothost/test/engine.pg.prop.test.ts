@@ -453,6 +453,41 @@ test('a project task update is taken as delivered only once the engine says it r
   }), { numRuns: 25 })
 })
 
+test('a linked project task\'s update reached through its local task card is taken as delivered only once the engine replicated it; plain local updates are not held', { skip: skipWithoutPg }, async () => {
+  // Each queued local update: a project task's (its report carries the deliverable) or a plain one, and how the
+  // engine answers it: stored and replicated, stored but not yet replicated, or (project only) retry later.
+  const item = fc.oneof(
+    fc.record({ project: fc.constant(true), answer: fc.constantFrom('replicated', 'unreplicated', 'retry') }),
+    fc.record({ project: fc.constant(false), answer: fc.constantFrom('replicated', 'unreplicated') }))
+  await fc.assert(fc.asyncProperty(fc.array(item, { minLength: 1, maxLength: 4 }), async plan => {
+    const u = await member()
+    await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`bi_cloud_${u}`, u])
+    await t.db.query("INSERT INTO bot_local_tasks(org_user_id, task_id, ticket_id, launch, expires_at, state) VALUES ($1, 'lt1', 'tk1', '{}', now() + interval '1 hour', 'accepted')", [u])
+    const ids = plan.map((_, i) => `task_${u}:${i + 1}`)
+    for (const [i, id] of ids.entries()) await t.db.query(`INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event, require_replica)
+      VALUES ($1, 'lt1', $2, $3, $4)`, [u, id, { id, kind: 'report', state: 'working', final: false, text: id }, plan[i].project])
+    const heard: any[] = []
+    const e = engine(2, u)
+    e.sock.onRequest = async (m, p) => {
+      if (m === 'replica.apply') return { applied: 0 }
+      if (m !== 'task.update') return {}
+      heard.push(p)
+      const answer = plan[heard.length - 1]?.answer ?? 'retry'
+      if (answer === 'retry') return { rpcError: { code: -32020, message: 'replication is not up yet' } }
+      return { ok: true, replicated: answer === 'replicated' }
+    }
+    try {
+      assert.ok(ok(await e.answer), 'attached')
+      await settle(2, u)
+      const acked = (await t.db.query('SELECT event_id FROM bot_local_task_updates WHERE org_user_id = $1 AND acked ORDER BY seq', [u])).rows.map(r => r.event_id)
+      const firstNot = plan.findIndex(x => x.project && x.answer !== 'replicated'), through = firstNot < 0 ? plan.length : firstNot
+      assert.deepEqual(acked, ids.slice(0, through), `plan ${JSON.stringify(plan)}: a project update leaves the queue only once replicated, and holds the ones after it`)
+      assert.deepEqual(heard.slice(0, through + 1).map(h => h.event?.id), ids.slice(0, through + 1), 'sent in queue order')
+      for (const h of heard) assert.equal(h.requireReplica === true, plan[ids.indexOf(h.event?.id)].project, `${h.event?.id}: only a project update asks the engine to replicate it first`)
+    } finally { await hangUpAll([e.sock]) }
+  }), { numRuns: 25 })
+})
+
 test('the rows the change stream refused from the cloud engine go back to it with the stream\'s version, after one fresh lease (B113)', { skip: skipWithoutPg }, async () => {
   // n changes; refused: those the stream refuses under the cloud's lease; renewed: a fresh lease could be taken;
   // still: of the refused, those it refuses again under the fresh lease.
