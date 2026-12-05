@@ -117,7 +117,7 @@ export interface Rules {
     max_device_instances?: number
     wecom_conversation?: boolean
     /**
-     * Local time window, e.g. 08:00-21:00.
+     * Local time window [start, end), e.g. 08:00-21:00; it may wrap past midnight. Equal start and end mean the whole day; a window with an hour past 24 or a minute past 59 sets no limit.
      */
     proactive_push_hours?: string
     cloud_turn_idle_timeout_min?: number
