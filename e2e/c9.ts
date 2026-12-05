@@ -804,7 +804,7 @@ const coverage = [
   '本次检查点回归以真实 Bothost task.update 的来源事件 ID 写入 Sync。恢复旧版持久状态的分支用测试库游标与去重标记模拟旧投影已消费最新报告，并在任何新 Bot 变更前验证自动补偿。'
 ]
 const reportPath = (filename: string) => process.env.C9_REPORT_DIR
-  ? resolve(process.env.C9_REPORT_DIR, filename) : new URL('./' + filename, import.meta.url)
+  ? resolve(process.env.C9_REPORT_DIR, filename) : new URL('./report/' + filename, import.meta.url)
 writeFileSync(reportPath('c9-evidence.json'), JSON.stringify(evidence, null, 2) + '\n')
 writeFileSync(reportPath('c9-report.md'), [
   '# C9 文件 Issue 端到端验收', '', `运行于 ${now()} · **${failed ? '失败' : '通过'}** · ${steps.filter(entry => entry.ok).length}/${steps.length} 步`,

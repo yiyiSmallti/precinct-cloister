@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { BlobStore } from './blobs.ts'
-import { HttpError } from './errors.ts'
+import { HttpError } from '@precinct/cloister-access/http-error'
 
 interface Entry { path: string; sha256: string; size: number; mode?: number }
 interface Identity {

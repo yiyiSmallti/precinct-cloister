@@ -310,7 +310,7 @@ export async function runProjectEngine(startEngine: StartEngine) {
   }
 
   const failed = steps.some(entry => !entry.ok)
-  const prefix = process.env.PROJECT_ENGINE_OUTPUT ?? join(here, 'project-engine')
+  const prefix = process.env.PROJECT_ENGINE_OUTPUT ?? join(here, 'report', 'project-engine')
   writeFileSync(prefix + '-evidence.json', JSON.stringify(evidence, null, 2) + '\n')
   writeFileSync(prefix + '-report.md', [
     '# 真实 Dovetail 引擎跨仓验收', '',
@@ -373,5 +373,5 @@ async function dshEngine({ work, dailyHost, token, evidence }: EngineConnection)
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   process.exitCode = (await runProjectEngine(dshEngine)) ? 0 : 1
-  console.log(`跨仓引擎验收${process.exitCode ? '失败' : '通过'} · e2e/project-engine-report.md`)
+  console.log(`跨仓引擎验收${process.exitCode ? '失败' : '通过'} · e2e/report/project-engine-report.md`)
 }

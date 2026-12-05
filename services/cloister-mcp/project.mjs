@@ -86,6 +86,9 @@ export function registerProjectTools(ctx) {
   tool('cloister_receiver_package','按签名清单中的 SHA-256 下载当前连廊收件端归档。',z.strictObject({
     sha256:z.string().length(64).regex(/^[a-f0-9]{64}$/)
   }),({sha256}) => call('GET',receiverPackagePath+sha256));
+  tool('cloister_receiver_download_link','为已登录成员获取指定 SHA-256 的收件端安装包短时下载链接。',z.strictObject({
+    sha256:z.string().length(64).regex(/^[a-f0-9]{64}$/)
+  }),({sha256}) => call('GET','/v1/project/receivers/download-link/'+sha256));
   tool('cloister_versions','按仓库读取正式版本和预发布版本。',{
     upstream_id:z.string().regex(/^\d{1,19}$/),page:z.number().int().min(1).max(1000000).default(1)
   },a => call('GET','/v1/project/release-sources/'+a.upstream_id+'/versions?page='+a.page));

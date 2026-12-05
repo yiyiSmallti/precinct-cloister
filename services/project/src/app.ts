@@ -55,7 +55,9 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     })
   })
   app.get('/v1/health', async () => ({ status: 'ok' }))
-  if (cfg.webBoardUrl && cfg.receiverArchive) registerReceiverRelease(app, db, cfg.receiverArchive)
+  if (cfg.webBoardUrl && cfg.receiverArchive) {
+    registerReceiverRelease(app, db, cfg.receiverArchive, cfg.webBoardUrl, serviceToken)
+  }
   app.get('/v1/projects', async (req) => {
     const actor = await user(req)
     return {
