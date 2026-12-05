@@ -109,8 +109,9 @@ export async function relayCloud(q: Queryable, user: string, localTaskId: string
     const u = project ? await toProjectUpdate(q, e.task_id, project.kind, e) : toTaskUpdate(e)
     if (!u) continue
     const event = { id: `${e.task_id}:${e.seq}`, ...u }
-    const ins = await q.query('INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
-      [user, localTaskId, event.id, event])
+    // A project task's updates carry its deliverable: they leave the queue only once the engine replicated them.
+    const ins = await q.query(`INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event, require_replica)
+      VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, [user, localTaskId, event.id, event, !!project])
     added += ins.rowCount ?? 0
     if (ends(event)) last = 'ended'
     else if (e.type === 'resumed') last = 'resumed'
