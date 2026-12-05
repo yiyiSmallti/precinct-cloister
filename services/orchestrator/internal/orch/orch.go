@@ -462,7 +462,7 @@ func (m *Manager) pump(taskID string, r *run) {
 		} else {
 			e.Report = nil
 		}
-		m.emit(t, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Tool: e.Tool, Error: e.Error, Report: e.Report})
+		m.emitFromRun(taskID, r, spec.Event{Type: e.Type, Summary: e.Summary, DshEventRef: e.DshEventRef, Approval: e.Approval, Question: e.Question, Tool: e.Tool, Error: e.Error, Report: e.Report})
 	}
 	<-r.h.Exited()
 	if code := r.h.ExitCode(); code == 0 {
@@ -470,6 +470,22 @@ func (m *Manager) pump(taskID string, r *run) {
 	} else {
 		m.endRun(taskID, r, "failed", &spec.EventError{Code: "exit", Message: fmt.Sprintf("sandbox exited with status %d", code)})
 	}
+}
+
+// emitFromRun stores an event the sandbox of run r wrote, only while r is still the task's running run. Pause, Cancel
+// and the end of a run mark the run stopping under the task lock before its sandbox is stopped and its end event is
+// written, so what the sandbox wrote but pump had not read by then (stdout is buffered) is dropped: nothing of a run
+// follows its paused / dropped / finished / failed event, or lands after the next run's started / resumed.
+func (m *Manager) emitFromRun(taskID string, r *run, e spec.Event) {
+	defer m.lock(taskID)()
+	if m.getRun(taskID) != r || r.stopping {
+		return
+	}
+	t, err := m.st.GetTask(context.Background(), taskID)
+	if err != nil || t.State != "running" {
+		return
+	}
+	m.emit(t, e)
 }
 
 func (m *Manager) emit(t *store.Task, e spec.Event) {
