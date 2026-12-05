@@ -308,7 +308,11 @@ export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, body
    *  assignee or generation, settled, the member no longer in the project or the organization) is marked here too,
    *  so a lifecycle command that never addressed it still ends it. */
   async function cancelPending(user?: string) {
-    await db.query(`UPDATE bot_device_project_tasks t SET cancel_requested = true
+    // Only a deployment with the project service's tables ever has a device-dispatched task, so the sweep (which reads
+    // issues) runs only when one is live; bothost without the project schema still rescans.
+    const live = (await db.query(`SELECT 1 FROM bot_device_project_tasks
+      WHERE NOT cancel_requested AND NOT cancelled AND ($1::text IS NULL OR org_user_id = $1) LIMIT 1`, [user ?? null])).rowCount
+    if (live) await db.query(`UPDATE bot_device_project_tasks t SET cancel_requested = true
       WHERE NOT t.cancel_requested AND NOT t.cancelled AND ($1::text IS NULL OR t.org_user_id = $1) AND NOT EXISTS (
         SELECT 1 FROM issues i
         JOIN project_members m ON m.project_id = i.project_id AND m.user_id = i.assignee
