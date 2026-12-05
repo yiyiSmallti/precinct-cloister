@@ -34,7 +34,8 @@ let t: TestDb, app: any, bot: any, project: any, server: Server
 const org = orgSigner()
 const biz = generateKeyPairSync('ed25519')
 let leases = 0
-const stub = { cancels: [] as string[], created: [] as string[], calls: [] as { method: string; url: string; body: any }[], duringRevision: async (_user: string) => {} }
+const stub = { cancels: [] as string[], created: [] as string[], calls: [] as { method: string; url: string; body: any }[], duringRevision: async (_user: string) => {},
+  beforeCreate: async (_taskId: string) => {} }
 
 function bizToken(sub: string, scope: string) {
   const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
@@ -56,9 +57,10 @@ before(async () => {
       if (/\/revisions\/\d+$/.test(url)) { await stub.duringRevision(String(req.headers['x-cloister-on-behalf-of'])); return send(200, { revision: 1 }) }
       if (url.endsWith('/transfer') || url.endsWith('/reclaim')) return send(200, { lease_token: `lt_${++leases}`, generation: leases, state: 'held' })
       if (url.startsWith('/v1/leases/')) return send(404, { error: 'not_found' })
-      if (req.method === 'POST' && url === '/internal/v1/tasks') { const id = JSON.parse(raw).spec.task_id; stub.created.push(id); return send(200, { task_id: id, state: 'pending' }) }
+      if (req.method === 'POST' && url === '/internal/v1/tasks') { const id = JSON.parse(raw).spec.task_id; await stub.beforeCreate(id); stub.created.push(id); return send(200, { task_id: id, state: 'pending' }) }
       const m = /^\/internal\/v1\/tasks\/([^/]+)\/cancel$/.exec(url)
-      if (m) { stub.cancels.push(m[1]); return send(200, {}) }
+      // A task the orchestrator has not created yet is not found, like the real one.
+      if (m) { if (!stub.created.includes(m[1])) return send(404, { error: 'not_found' }); stub.cancels.push(m[1]); return send(200, {}) }
       return send(200, {})
     })
   })
@@ -366,6 +368,38 @@ test('a task dispatched from the device for an Issue is cancelled when the Issue
       assert.equal(resumed.statusCode < 300, what === 'none', `${what}: resume ${resumed.statusCode} ${resumed.body}`)
     }
   }), { numRuns: 30 })
+})
+
+test('a device-dispatched task whose cancel found nothing while its creation was slow is cancelled once the creation lands', { skip: skipWithoutPg }, async () => {
+  // The Issue is withdrawn while the orchestrator is still creating the task, long enough that the cancel sweep takes
+  // the orchestrator's 404 as "never started" and marks the record cancelled. The creation then succeeds anyway.
+  const change = fc.constantFrom('withdrawn', 'reassigned', 'closed')
+  await fc.assert(fc.asyncProperty(change, async what => {
+    let release!: () => void, entered!: () => void
+    const gate = new Promise<void>(r => { release = r }), inCreate = new Promise<void>(r => { entered = r })
+    stub.beforeCreate = async () => { entered(); await gate }
+    try {
+      const pending = dispatchFor('running', true)
+      await inCreate
+      const row = (await t.db.query('SELECT task_id, org_user_id, issue_id FROM bot_device_project_tasks ORDER BY created_at DESC LIMIT 1')).rows[0]
+      const other = await user(false)
+      if (what === 'withdrawn') await t.db.query("UPDATE issues SET state = 'pending', generation = 2, ticket_id = NULL, trigger_id = NULL WHERE id = $1", [row.issue_id])
+      if (what === 'reassigned') await t.db.query('UPDATE issues SET assignee = $2, generation = 2, ticket_id = NULL, trigger_id = NULL WHERE id = $1', [row.issue_id, other])
+      if (what === 'closed') await t.db.query("UPDATE issues SET state = 'closed' WHERE id = $1", [row.issue_id])
+      await t.db.query("UPDATE bot_device_project_tasks SET created_at = now() - interval '2 minutes' WHERE task_id = $1", [row.task_id])
+      await project.cancelPending(row.org_user_id)
+      const marked = (await t.db.query('SELECT cancelled FROM bot_device_project_tasks WHERE task_id = $1', [row.task_id])).rows[0]
+      assert.equal(marked.cancelled, true, `${what}: the sweep took the 404 as never started`)
+      release()
+      const { r } = await pending
+      assert.equal(r.statusCode, 409, `${what}: ${r.statusCode} ${r.body}`)
+      for (let i = 0; i < 50 && !stub.cancels.includes(row.task_id); i++) await new Promise(res => setTimeout(res, 100))
+      assert.ok(stub.cancels.includes(row.task_id), `${what}: the task created after its cancel was never cancelled`)
+    } finally {
+      stub.beforeCreate = async () => {}
+      release?.()
+    }
+  }), { numRuns: 6 })
 })
 
 test('a member\'s first device becomes primary only when their cloud bot has not run yet (B135)', { skip: skipWithoutPg }, async () => {

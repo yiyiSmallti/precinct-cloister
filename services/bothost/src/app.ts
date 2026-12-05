@@ -265,8 +265,12 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     }
     const ended = await tx(db, async q => {
       await lockIssue(q, issue.project_id, issue.id)
-      return (await q.query('UPDATE bot_device_project_tasks SET launched = true WHERE task_id = $1 RETURNING cancel_requested',
-        [taskId])).rows[0].cancel_requested as boolean
+      // A cancel sweep that ran while the creation was slow may have taken the orchestrator's 404 as "never
+      // started" and marked the record cancelled. The task exists now, so a requested cancel is due again.
+      return (await q.query(`UPDATE bot_device_project_tasks SET launched = true,
+          cancelled = cancelled AND NOT cancel_requested,
+          cancel_retry_at = CASE WHEN cancel_requested THEN now() ELSE cancel_retry_at END
+        WHERE task_id = $1 RETURNING cancel_requested`, [taskId])).rows[0].cancel_requested as boolean
     })
     if (ended) {
       await project.cancelPending(a.user).catch(() => {})
