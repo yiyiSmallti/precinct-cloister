@@ -269,18 +269,24 @@ const orgAuth = (u: string, dev: string) => {
   return { authorization: `Bearer ${org.signer.sign({ iss: 'cloister', sub: u, org_id: 'org1', device_id: dev, policy_version: 1, iat: now, exp: now + 600, jti: `j${u}${++n}` })}` }
 }
 
-/** A dispatch through POST /v1/tasks for an Issue of the caller (own) or of someone else, in the given state. */
-async function dispatchFor(state: string, own: boolean) {
+/** A dispatch through POST /v1/tasks for an Issue of the caller (own) or of someone else, in the given state.
+ *  `change` makes one part of an otherwise good project dispatch wrong. */
+type DispatchChange = 'none' | 'device workspace' | 'lease token' | 'not a member' | 'other ticket' | 'no ticket'
+async function dispatchFor(state: string, own: boolean, change: DispatchChange = 'none') {
   stub.duringRevision = async () => {}
   const u = await user(false), other = await user(false)
-  const issue = `iss_${n}`
-  await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING', [`pj_${u}`, u])
-  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation)
-    VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, 1)`, [issue, `pj_${u}`, u, own ? u : other, state])
+  const issue = `iss_${n}`, pj = `pj_${u}`, ticket = `tkt_${n}`, assignee = own ? u : other
+  await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING', [pj, u])
+  if (change !== 'not a member') await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING", [pj, assignee])
+  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id)
+    VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, 1, $6)`, [issue, pj, u, assignee, state, change === 'other ticket' ? `tkt_other_${n}` : ticket])
   const from = stub.calls.length
-  const r = await app.inject({ method: 'POST', url: '/v1/tasks', headers: { authorization: `Bearer ${bizToken(u, 'task.launch')}` },
-    payload: { ...taskBody(`ws${n}`), ticket_id: `tkt_${n}`, issue_id: issue } })
-  return { r, moved: stub.calls.slice(from).filter(c => c.url.endsWith('/transfer')).length }
+  const { lease_token: _, ...rest } = taskBody(change === 'device workspace' ? `ws${n}` : pj)
+  const payload = { ...rest, ...(change === 'lease token' ? { lease_token: 'lt_device' } : {}), ...(change === 'no ticket' ? {} : { ticket_id: ticket }), issue_id: issue }
+  const r = await app.inject({ method: 'POST', url: '/v1/tasks', headers: { authorization: `Bearer ${bizToken(u, 'task.launch')}` }, payload })
+  const calls = stub.calls.slice(from)
+  return { r, pj, issue, ticket, moved: calls.filter(c => c.url.endsWith('/transfer') || c.url.endsWith('/reclaim')).length,
+    created: calls.filter(c => c.method === 'POST' && c.url === '/internal/v1/tasks').map(c => c.body) }
 }
 
 test('a dispatch for a project Issue that is refused leaves the workspace lease with the device: the Issue is checked before the lease moves (B135)', { skip: skipWithoutPg }, async () => {
@@ -295,12 +301,25 @@ test('a dispatch for a project Issue that is refused leaves the workspace lease 
   }), { numRuns: 30 })
 })
 
-test('a dispatch for a started Issue of the caller launches its cloud task', { skip: 'NEW BUG: POST /v1/tasks with issue_id for a started Issue always answers 400 after moving the lease and giving it back: the task-spec schema requires lease_token "" for a task with project, and this path puts the transferred lease token in; counterexample: ["running",true] -> 400 task-spec: /lease_token must be equal to constant' }, async () => {
-  await fc.assert(fc.asyncProperty(fc.constantFrom('running', 'waiting', 'blocked', 'review'), async state => {
-    const { r, moved } = await dispatchFor(state, true)
-    assert.equal(r.statusCode, 201, `issue ${state}: ${r.body}`)
-    assert.equal(moved, 1)
-  }), { numRuns: 8 })
+test('a dispatch for a started Issue of the caller launches a project task in the project workspace, and no workspace lease moves', { skip: skipWithoutPg }, async () => {
+  const started = fc.constantFrom('running', 'waiting', 'blocked', 'review')
+  const change = fc.constantFrom<DispatchChange>('none', 'none', 'device workspace', 'lease token', 'not a member', 'other ticket', 'no ticket')
+  const expected: Record<DispatchChange, number> = { 'none': 201, 'device workspace': 400, 'lease token': 400, 'not a member': 403, 'other ticket': 409, 'no ticket': 409 }
+  await fc.assert(fc.asyncProperty(started, change, async (state, what) => {
+    const { r, moved, created, pj, issue, ticket } = await dispatchFor(state, true, what)
+    const label = `issue ${state}, ${what}: ${r.statusCode} ${r.body}`
+    assert.equal(r.statusCode, expected[what], label)
+    assert.equal(moved, 0, `${label}: a workspace lease moved`)
+    if (what !== 'none') return assert.equal(created.length, 0, `${label}: a task was created`)
+    assert.equal(created.length, 1, label)
+    const { spec, return_to } = created[0]
+    assert.equal(return_to, null)
+    assert.equal(spec.workspace_id, pj)
+    assert.equal(spec.lease_token, '')
+    assert.deepEqual(spec.workspace_source, { kind: 'sync', workspace_id: pj, revision: 0 })
+    assert.deepEqual(spec.project, { project_id: pj, issue_id: issue, generation: 1, assignment_id: ticket, kind: 'file' })
+    assert.equal(spec.ticket_id, ticket)
+  }), { numRuns: 40 })
 })
 
 test('a member\'s first device becomes primary only when their cloud bot has not run yet (B135)', { skip: skipWithoutPg }, async () => {
@@ -352,4 +371,34 @@ test('a project task resumes from its task card through the project endpoint, an
     }
     assert.deepEqual(calls.filter(c => c.url.startsWith('/v1/leases/')).map(c => c.url), [], `${what}: no workspace lease is touched`)
   }), { numRuns: 18 })
+})
+
+test('a project task dispatched from the device resumes through the project endpoint while its Issue is still the caller\'s and started', { skip: skipWithoutPg }, async () => {
+  const change = fc.constantFrom('none', 'closed', 'awaiting', 'reassigned', 'not a member', 'left', 'other ticket', 'next generation')
+  await fc.assert(fc.asyncProperty(change, async what => {
+    const u = await user(false), other = await user(false), dev = `${u}-d1`, pj = `pj_${u}`, issue = `iss_${u}`, tkt = `tkt_${u}`, task = `task_${u}`
+    await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [dev, u])
+    await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2)', [pj, u])
+    if (what !== 'not a member') await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, $2, 'owner')", [pj, u])
+    const state = what === 'closed' ? 'closed' : what === 'awaiting' ? 'awaiting' : 'running'
+    await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id)
+      VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, $6, $7)`,
+    [issue, pj, u, what === 'reassigned' ? other : u, state, what === 'next generation' ? 2 : 1, what === 'other ticket' ? `${tkt}_b` : tkt])
+    const spec = { task_id: task, org_id: 'org1', org_user_id: u, workspace_id: pj, ticket_id: tkt, executor: { kind: 'cloud', tier: 'standard' },
+      project: { project_id: pj, issue_id: issue, generation: 1, kind: 'file', assignment_id: tkt } }
+    await t.db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run, snapshot_id) VALUES ($1, $2, $3, $4, 'paused', 's', 2, 'snap_1')", [task, u, pj, spec])
+    if (what === 'left') await t.db.query('UPDATE users SET left_at = now() WHERE org_user_id = $1', [u])
+    const from = stub.calls.length
+    const r = await app.inject({ method: 'POST', url: `/v1/tasks/${task}/resume`, headers: orgAuth(u, dev), payload: {} })
+    const calls = stub.calls.slice(from)
+    const resumed = calls.filter(c => c.url === `/internal/v1/tasks/${task}/project/resume`)
+    if (what === 'none') {
+      assert.ok(r.statusCode < 300, r.body)
+      assert.deepEqual(resumed.map(c => c.body), [{ project_id: pj, issue_id: issue, assignment_id: tkt, expected_run: 2 }])
+    } else {
+      assert.ok(r.statusCode >= 400, `${what}: ${r.statusCode} ${r.body}`)
+      assert.equal(resumed.length, 0, what)
+    }
+    assert.deepEqual(calls.filter(c => c.url.startsWith('/v1/leases/')).map(c => c.url), [], `${what}: no workspace lease is touched`)
+  }), { numRuns: 24 })
 })

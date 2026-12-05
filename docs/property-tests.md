@@ -12,7 +12,7 @@
 - 回退验证（“已回退验证”一列）：把该修复撤回（`git apply -R` 或手工撤回该处），确认属性失败并记下收缩后的反例；再恢复代码，确认属性通过。
   - 撤回只在工作区临时做，没有提交。
   - 并发类性质的收缩反例每次可能不同，表里记的是验证时那一次。
-- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。access 关停挂起与 project 重复提交 500 已修；bothost 带 issue_id 派任务 400 牵涉契约设计，等决定。
+- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。三个都已修：access 关停挂起、project 重复提交 500、bothost 带 issue_id 派任务 400（按选定的方案改成真正的项目任务）。
 
 ## 新发现的缺陷
 
@@ -28,7 +28,8 @@
   - 位置：`services/bothost/src/app.ts` 的任务派发，以及契约 `task-spec` 的 schema。
   - 现象：Issue 检查通过后，租约先 transfer 给新任务，组装的 spec 带上了转来的 `lease_token`；但 task-spec 规定带 `project` 的任务 `lease_token` 必须是空串（且要求 `ticket_id`）。校验失败，租约被还回设备，请求答 400。
   - 反例：`["running",true]`（本人的、running 状态的 Issue）→ 400 `task-spec: /lease_token must be equal to constant`。
-  - 测试：`services/bothost/test/app.pg.prop.test.ts` :: a dispatch for a started Issue of the caller launches its cloud task。B135 被拒情形的性质单独测试并通过。
+  - 修复（选定方案：改成真正的项目任务，去掉这条路上的租约）：带 `issue_id` 的派发不再碰工作区租约，也不查设备工作区的 revision。任务跑在项目工作区里，从项目当前头开始，和云端执行的项目任务一样：`workspace_id` 和 `workspace_source` 是项目 id（revision 0），`lease_token` 为空，`return_to` 为空，`ticket_id` 作 `project.assignment_id`。请求里的 `workspace_id` 必须是项目 id，不能带 `lease_token`。Issue 的检查不变（本人受理、未了结、已开工，待确认时仍 409），另加两条：受理人得是项目成员（403），Issue 已记下的 Ticket 要和请求的一致（409）。这类任务没有云端派工记录，`/v1/tasks/{id}/resume` 改为核对 Issue 仍是本人的、已开工、还在同一代和同一 Ticket，再走项目的 resume 端点。原来这条路从没成功过（总是 400），没有在用的调用方：Alcove 的 cloister 插件派云端任务时不带 `issue_id`。
+  - 测试：`services/bothost/test/app.pg.prop.test.ts` :: a dispatch for a started Issue of the caller launches a project task in the project workspace, and no workspace lease moves，以及 a project task dispatched from the device resumes through the project endpoint while its Issue is still the caller's and started。两条在修复前都失败。B135 被拒情形的性质仍通过。
 - **project：同一派工在交付前再次提交设备文件清单，答 500。**
   - 位置：`services/project/src/app.ts` 的 `POST /v1/projects/:project/issues/:id/file-delivery`。
   - 现象：设备提交的 proposal 固定是 `task_id=device:<ticket>`、`assignment_id=<ticket>`、`run=1`、`round=0`。在 ready 报告把第一份变成交付（改到交付轮次）之前再提交一次，撞上表的 UNIQUE(project, workspace, issue, task_id, assignment_id, run, round)，错误 23505 被当成内部错误。设备在应答丢失后重试，会一直得到 500。
@@ -104,7 +105,7 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 
 - main 上的修复：146 条。不在 main 上的：0 条。
 - 有属性测试且回退验证过的：104 条。
-- 另有 3 个新发现的缺陷，测试已写但跳过（见上）。
+- 另有 3 个新发现的缺陷，都已修，测试已去掉 skip（见上）。
 - 排除（e2e/CI/部署/样式/检查工具）：22 条。
 - 不可属性测试（含回退不可区分）：7 条。
 - 可在 Postgres 下写但本轮未写：13 条。
