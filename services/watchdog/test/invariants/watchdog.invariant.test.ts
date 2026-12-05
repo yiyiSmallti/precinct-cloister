@@ -34,7 +34,7 @@ test('INV-W2b stall 单调：某时刻判停滞，则之后任一时刻也判（
 })
 
 test('INV-W2c repeat 只看同一调用：repeatN 条同名同参 progress 判 repeat；参数摘要不同不判', () => {
-  fc.assert(fc.property(fc.integer({ min: 2, max: 8 }), fc.array(fc.hexaString({ minLength: 1, maxLength: 3 }), { minLength: 2, maxLength: 8 }), (n, hashes) => {
+  fc.assert(fc.property(fc.integer({ min: 2, max: 8 }), fc.array(fc.string({ unit: fc.constantFrom(...'0123456789abcdef'), minLength: 1, maxLength: 3 }), { minLength: 2, maxLength: 8 }), (n, hashes) => {
     const same = Array.from({ length: n }, (_, i) => ev('progress', T0 + i, { tool: { name: 'read', args_hash: 'h' } }))
     assert.equal(judge(same, n, 1e9, T0, T0 + n)?.rule, 'repeat')
     const distinct = new Set(hashes.slice(0, n)).size > 1
@@ -44,7 +44,7 @@ test('INV-W2c repeat 只看同一调用：repeatN 条同名同参 progress 判 r
 })
 
 test('INV-W3 工单时间戳按文本比较 = 按时间比较（daily-tools 把时间统一成 toISOString，watchdog 在 SQL 里比较 text）', () => {
-  fc.assert(fc.property(fc.date({ min: new Date('1970-01-01'), max: new Date('9999-12-31') }), fc.date({ min: new Date('1970-01-01'), max: new Date('9999-12-31') }), (a, b) => {
+  fc.assert(fc.property(fc.date({ min: new Date('1970-01-01'), max: new Date('9999-12-31'), noInvalidDate: true }), fc.date({ min: new Date('1970-01-01'), max: new Date('9999-12-31'), noInvalidDate: true }), (a, b) => {
     const x = a.toISOString(), y = b.toISOString()
     assert.equal(x < y, a.getTime() < b.getTime())
     assert.equal(x > '', true) // '' 是“还没报告过”，比任何时间都早

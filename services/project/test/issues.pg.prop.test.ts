@@ -1,0 +1,154 @@
+// Postgres-backed property tests for the project service's Issue lifecycle and delivery rounds (app.ts routes through
+// the project's own buildApp and fastify inject, deliveries.ts nextRound), on a throwaway database built from the
+// services' own migrations; skipped without DATABASE_URL (services/access/test/pg-harness.ts).
+// Fixes covered (docs/property-tests.md):
+//   B108 a file Issue's next delivery round counted only recorded deliveries, so after a reassignment the new
+//        generation took a round an earlier dispatch had already reserved (its checkpoint or its revision proposal)
+//   B133 (1) the CI board view paged gitea_pulls by an `id` it does not have (it is keyed by issue and generation);
+//        (2) a sub-Issue an engine proposed lost the dispatch's repository, and its confirmer did not become its
+//        creator; (3) confirming or reassigning an Issue whose blockers were unfinished offered it anyway
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { after, before, test } from 'node:test'
+import fc from 'fast-check'
+import { freshDb, orgSigner, skipWithoutPg, type TestDb } from '../../access/test/pg-harness.ts'
+
+const ORG = 'org_prop', REPO = 'acme/app', SVC = 'svc-token-for-tests'
+let t: TestDb, app: any
+const org = orgSigner()
+
+before(async () => {
+  if (skipWithoutPg) return
+  t = await freshDb(['sync', 'orchestrator', 'bothost', 'project'])
+  const { ensureEdition } = await import('../../access/src/policy.ts')
+  const { EventHub } = await import('../../access/src/events.ts')
+  const { buildApp } = await import('../src/app.ts')
+  const { Flow } = await import('../src/flow.ts')
+  await ensureEdition(t.db)
+  const cfg = { orgId: ORG, tokenKeyPem: org.publicPem, serviceToken: SVC, bothostUrl: 'http://127.0.0.1:1', syncUrl: 'http://127.0.0.1:1',
+    orchestratorUrl: 'http://127.0.0.1:1', cloudDispatchEnabled: false, accessPublicUrl: '' }
+  app = buildApp(t.db, cfg as any, new Flow(new EventHub(t.db, t.url)))
+  await app.ready()
+  await t.db.query("INSERT INTO users(org_user_id, display_name) VALUES ('owner', 'owner'), ('dev', 'dev'), ('qa', 'qa')")
+  for (const u of ['owner', 'dev', 'qa']) await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [`d_${u}`, u])
+  for (const p of ['p1', 'p2']) {
+    await t.db.query("INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, 'owner')", [p])
+    await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, 'owner', 'owner'), ($1, 'dev', 'member'), ($1, 'qa', 'member')", [p])
+    await t.db.query('INSERT INTO project_repos(project_id, repo, upstream_id) VALUES ($1, $2, $3)', [p, REPO, p === 'p1' ? 1 : 2])
+  }
+})
+after(async () => { if (skipWithoutPg) return; await app?.close(); await t?.drop() })
+
+function as(user: string) {
+  const now = Math.floor(Date.now() / 1000)
+  return `Bearer ${org.signer.sign({ iss: 'cloister', sub: user, org_id: ORG, device_id: `d_${user}`, policy_version: 1, iat: now, exp: now + 600, jti: randomUUID() })}`
+}
+async function issue(o: { kind?: string; state?: string; project?: string; ticket?: boolean; blockedBy?: string[] } = {}) {
+  const id = randomUUID(), kind = o.kind ?? 'code'
+  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, repo, state, generation, ticket_id, trigger_id, blocked_by)
+    VALUES ($1, $2, 'owner', 'dev', 't', 'b', $3, true, $4, $5, 1, $6, $7, $8)`,
+  [id, o.project ?? 'p1', kind, kind === 'code' ? REPO : null, o.state ?? 'running', o.ticket ? `tkt_${id}` : null, o.ticket ? `trg_${id}` : null, JSON.stringify(o.blockedBy ?? [])])
+  return id
+}
+const row = async (id: string) => (await t.db.query('SELECT * FROM issues WHERE id = $1', [id])).rows[0]
+const offers = async (id: string) => (await t.db.query('SELECT generation, assignee FROM project_assignment_offers WHERE issue_id = $1', [id])).rows
+
+// ---------- B108 ----------
+// What a dispatch's round reservation left behind when the Issue was reassigned: its checkpoint, its revision
+// proposal (in either order), both, a delivery, or nothing.
+const kept = fc.constantFrom('checkpoint', 'proposal', 'checkpoint+proposal', 'proposal+checkpoint', 'delivery', 'nothing')
+
+test('a file Issue\'s next round never takes a round an earlier dispatch reserved, and the checkpoint and proposal of one round agree (B108)', { skip: skipWithoutPg }, async () => {
+  const { nextRound } = await import('../src/deliveries.ts')
+  await fc.assert(fc.asyncProperty(fc.array(fc.record({ delivered: fc.nat(2), last: kept }), { minLength: 1, maxLength: 4 }), async gens => {
+    const id = await issue({ kind: 'file' })
+    const taken = new Set<number>()
+    let n = 0
+    const ckpt = (g: number, r: number) => t.db.query("INSERT INTO project_checkpoints(issue_id, generation, round, assignment_id, report_key, paths) VALUES ($1, $2, $3, $4, $5, '[]')", [id, g, r, `asg_${g}`, `rk_${g}_${r}`])
+    const prop = (g: number, r: number) => t.db.query(`INSERT INTO project_revision_proposals(proposal_id, project_id, workspace_id, issue_id, task_id, assignment_id, run, round, generation, ticket_id, org_user_id, parent, entries)
+      VALUES ($1, 'p1', 'p1', $2, $3, $4, 1, $5, $6, $7, 'dev', 0, '[]')`, [`pp_${id}_${++n}`, id, `task_${g}_${r}`, `asg_${g}`, r, g, `tkt_${g}`])
+    const deliver = (g: number, r: number) => t.db.query("INSERT INTO deliveries(id, issue_id, generation, round, kind, reference, state, report_key) VALUES ($1, $2, $3, $4, 'file', '{}', 'open', $5)", [`dl_${id}_${++n}`, id, g, r, `rk_${g}_${r}`])
+    for (const [k, { delivered, last }] of gens.entries()) {
+      const g = k + 1
+      await t.db.query('UPDATE issues SET generation = $2 WHERE id = $1', [id, g])
+      const next = async () => nextRound(t.db as any, await row(id))
+      for (let d = 0; d <= delivered; d++) {
+        const r = await next()
+        assert.ok(!taken.has(r), `generation ${g} took round ${r}, already reserved (${[...taken]})`)
+        assert.equal(r, Math.max(0, ...taken) + 1, 'the next round is the one after every reservation')
+        const what = d < delivered ? 'delivery' : last
+        if (what === 'delivery') await deliver(g, r)
+        for (const [i, part] of what.split('+').entries()) {
+          if (part !== 'checkpoint' && part !== 'proposal') continue
+          // The second of the pair allocates again: it must land on the same round as the first.
+          if (i > 0) assert.equal(await next(), r, `${part} after its pair names the same round`)
+          await (part === 'checkpoint' ? ckpt(g, r) : prop(g, r))
+        }
+        if (what !== 'nothing') taken.add(r)
+      }
+    }
+  }), { numRuns: 40 })
+})
+
+// ---------- B133 ----------
+test('the CI board view pages through every PR record exactly once, by issue and generation (B133)', { skip: skipWithoutPg }, async () => {
+  await fc.assert(fc.asyncProperty(fc.array(fc.record({ gens: fc.integer({ min: 1, max: 3 }), p2: fc.boolean() }), { minLength: 0, maxLength: 5 }), fc.integer({ min: 1, max: 4 }), fc.boolean(),
+    async (issues, limit, filter) => {
+      await t.db.query('DELETE FROM gitea_pulls')
+      const all: string[] = []
+      let pr = 0
+      for (const x of issues) {
+        const project = x.p2 ? 'p2' : 'p1'
+        const id = await issue({ project })
+        for (let g = 1; g <= x.gens; g++) {
+          await t.db.query("INSERT INTO gitea_pulls(issue_id, generation, ticket_id, project_id, repo, branch, pr) VALUES ($1, $2, $3, $4, $5, $6, $7)", [id, g, `tkt_${g}`, project, REPO, `issue-${id}-g${g}`, ++pr])
+          if (!filter || project === 'p1') all.push(`${id}:${g}`)
+        }
+      }
+      const seen: string[] = []
+      let cursor: string | undefined
+      for (let pages = 0; ; pages++) {
+        assert.ok(pages <= all.length + 1, 'paging ends')
+        const qs = new URLSearchParams({ limit: String(limit), ...(filter ? { project: 'p1' } : {}), ...(cursor ? { cursor } : {}) })
+        const r = await app.inject({ method: 'GET', url: `/internal/v1/project/views/ci?${qs}`, headers: { authorization: `Bearer ${SVC}` } })
+        assert.equal(r.statusCode, 200, r.body)
+        const body = r.json()
+        seen.push(...body.items.map((i: any) => `${i.issue_id}:${i.generation}`))
+        if (!body.cursor) break
+        cursor = body.cursor
+      }
+      assert.deepEqual([...seen].sort(), [...all].sort(), 'every record once')
+      assert.equal(new Set(seen).size, seen.length)
+    }), { numRuns: 30 })
+})
+
+test('a sub-Issue an engine proposes keeps the dispatch\'s repository, and whoever confirms it becomes its creator (B133)', { skip: skipWithoutPg }, async () => {
+  await fc.assert(fc.asyncProperty(fc.constantFrom('code', 'file'), fc.constantFrom('owner', 'dev', 'qa'), async (kind, confirmer) => {
+    const parent = await issue({ kind, ticket: true })
+    const r = await app.inject({ method: 'POST', url: '/internal/v1/project/propose', headers: { authorization: `Bearer ${SVC}` },
+      payload: { ticket_id: `tkt_${parent}`, title: 'split this', body: 'part two', proposed_by: 'engine:dev' } })
+    assert.equal(r.statusCode, 201, r.body)
+    const child = r.json().proposalId
+    assert.equal((await row(child)).repo, kind === 'code' ? REPO : null, 'the sub-Issue delivers into the same repository')
+    const c = await app.inject({ method: 'POST', url: `/v1/projects/p1/issues/${child}/confirm`, headers: { authorization: as(confirmer) }, payload: {} })
+    assert.ok(c.statusCode < 300, c.body)
+    const after = await row(child)
+    assert.equal(after.creator, confirmer, 'the confirming member owns it')
+    assert.equal(after.proposed_by, 'engine:dev', 'who proposed it is kept')
+  }), { numRuns: 12 })
+})
+
+test('confirming or reassigning an Issue whose blockers are unfinished keeps it blocked and offers it to no one (B133)', { skip: skipWithoutPg }, async () => {
+  const settled = fc.constantFrom('completed', 'running', 'pending', 'blocked', 'review')
+  await fc.assert(fc.asyncProperty(fc.array(settled, { minLength: 1, maxLength: 3 }), fc.constantFrom('confirm', 'assign'), async (states, action) => {
+    const blockers = []
+    for (const s of states) blockers.push(await issue({ state: s }))
+    const open = blockers.filter((_, k) => states[k] !== 'completed')
+    const id = await issue({ state: action === 'confirm' ? 'proposed' : 'blocked', blockedBy: blockers })
+    const r = await app.inject({ method: 'POST', url: `/v1/projects/p1/issues/${id}/${action}`, headers: { authorization: as('owner') }, payload: action === 'assign' ? { assignee: 'qa' } : {} })
+    assert.ok(r.statusCode < 300, r.body)
+    const i = await row(id)
+    assert.equal(i.state, open.length ? 'blocked' : 'pending', `blockers ${JSON.stringify(states)}`)
+    assert.equal((await offers(id)).length, open.length ? 0 : 1, 'offered only once nothing blocks it')
+  }), { numRuns: 30 })
+})

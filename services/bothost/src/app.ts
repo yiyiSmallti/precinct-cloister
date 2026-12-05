@@ -8,14 +8,14 @@ import Fastify, { type FastifyRequest } from 'fastify'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
 import { id, orgTokenPublicKey, sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
-import { tx, type Db } from '@precinct/cloister-access/db'
+import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import type { TaskResume } from '../../../contracts/generated/ts/api.js'
 import type { TaskSpec } from '../../../contracts/generated/ts/task-spec.js'
 import { ORG_BOT, registerBot } from './bot.ts'
 import type { Config } from './config.ts'
 import { WecomChannel } from './wecom.ts'
-import { registerProject } from './project.ts'
+import { lockIssue, registerProject, replicatedTicket } from './project.ts'
 
 const HANDOVER_LOCK = 727005
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/
@@ -149,24 +149,16 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   app.post('/v1/tasks', async (req, reply) => {
     const a = await launchAuth(req)
     const b = body(req, 'api#/$defs/task_request')
+    // ADR 0008 决定 5: issue_id makes the cloud task a project task of that Issue (device-dispatched file/code work).
+    // It runs like a cloud-executed project task: in the project's workspace from its current head, with no device
+    // lease to move, and its deliveries go to the Issue.
+    if (b.issue_id !== undefined) return reply.code(201).send(await projectDispatch(a, b))
     const ws = b.workspace_id as string
     // The device must have synced the revision it hands over.
     await syncAs(a.user, 'GET', `/v1/sync/workspaces/${encodeURIComponent(ws)}/revisions/${b.revision}`).catch(e => {
       if (e instanceof HttpError && e.status === 404) throw new HttpError(409, 'revision_conflict', `revision ${b.revision} of ${ws} is not synced`)
       throw e
     })
-    // ADR 0008 决定 5: issue_id binds the cloud task to a project Issue (device-dispatched file/code work).
-    // The start gate applies here: while the Issue has not left 待确认 no sandbox may run for it. Checked before
-    // the lease moves, so a refusal leaves the device holding it.
-    let issue: any
-    if (b.issue_id !== undefined) {
-      if (typeof b.issue_id !== 'string') throw new HttpError(400, 'invalid_request', 'issue_id must be an id')
-      issue = (await db.query('SELECT * FROM issues WHERE id=$1', [b.issue_id])).rows[0]
-      if (!issue) throw new HttpError(404, 'not_found', 'issue not found')
-      if (issue.assignee !== a.user) throw new HttpError(403, 'forbidden', 'only the assignee may dispatch for this issue')
-      if (['closed', 'completed'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue is settled')
-      if (!['running', 'waiting', 'blocked', 'review'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue not started')
-    }
     const taskId = id('task')
     const { current, lease } = await handover(a.user, ws, async () => {
       const current = await getLease(a.user, ws)
@@ -185,15 +177,6 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       tokens: { gateway_key_ref: `orchestrator:${taskId}`, business_tokens: (b.business_scopes ?? []).map((s: string) => ({ scope: s, ttl_s: cfg.businessTokenTtlS })) },
       limits: b.limits ?? {}, data_class: b.data_class, created_at: new Date().toISOString()
     }
-    if (issue) {
-      spec.project = {
-        project_id: issue.project_id, issue_id: issue.id, generation: issue.generation,
-        kind: issue.kind, ...(issue.repo ? { repo: issue.repo } : {}),
-        // No dispatch assignment exists on this path; the ticket (or task) id keeps the field shape,
-        // and file-revision matching keys on issue_id + generation only.
-        assignment_id: typeof b.ticket_id === 'string' ? b.ticket_id : taskId
-      }
-    }
     const r = contracts.validate('task-spec', spec)
     if (!r.ok) { if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo); throw new HttpError(400, 'invalid_request', `task-spec: ${r.errors.join('; ')}`) }
     let state
@@ -203,15 +186,101 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       if (returnTo) await giveBack(a.user, ws, lease.lease_token, returnTo)
       throw e
     }
-    // A departure that committed while the task was being created scanned for the member's tasks before this one
-    // existed; one that commits after this check finds it. Either way no task of a departed member keeps running.
-    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [a.user])).rowCount) {
-      await orch('POST', `/internal/v1/tasks/${taskId}/cancel`).catch(() => {})
-      throw new HttpError(403, 'forbidden', 'the member left the organization')
-    }
+    await leftCheck(a.user, taskId)
     await audit(db, { origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: ws, reason: `revision ${b.revision}, tier ${b.tier}, data_class ${b.data_class}` })
     return reply.code(201).send(state)
   })
+  /** A departure that committed while the task was being created scanned for the member's tasks before this one
+   *  existed; one that commits after this check finds it. Either way no task of a departed member keeps running. */
+  async function leftCheck(user: string, taskId: string) {
+    if ((await db.query('SELECT 1 FROM users WHERE org_user_id = $1 AND left_at IS NOT NULL', [user])).rowCount) {
+      await orch('POST', `/internal/v1/tasks/${taskId}/cancel`).catch(() => {})
+      throw new HttpError(403, 'forbidden', 'the member left the organization')
+    }
+  }
+  /** The Issue a device-dispatched project task may run for: the caller is its current assignee and a member of
+   *  its project, the Issue has started (the start gate: no sandbox runs while it waits in 待确认) and is not
+   *  settled, and the task's Ticket is the Issue's. */
+  async function currentIssue(q: Queryable, user: string, issueId: string, ticketId: unknown) {
+    const issue = (await q.query(`SELECT i.*, m.user_id AS member FROM issues i
+      LEFT JOIN project_members m ON m.project_id = i.project_id AND m.user_id = i.assignee
+      WHERE i.id = $1 FOR SHARE OF i`, [issueId])).rows[0]
+    if (!issue) throw new HttpError(404, 'not_found', 'issue not found')
+    if (issue.assignee !== user) throw new HttpError(403, 'forbidden', 'only the assignee may dispatch for this issue')
+    if (['closed', 'completed'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue is settled')
+    if (!['running', 'waiting', 'blocked', 'review'].includes(issue.state)) throw new HttpError(409, 'conflict', 'issue not started')
+    if (!issue.member) throw new HttpError(403, 'forbidden', 'the assignee is not a member of the project')
+    if (issue.ticket_id && issue.ticket_id !== ticketId) throw new HttpError(409, 'conflict', 'the issue is on another ticket')
+    return issue
+  }
+  async function projectDispatch(a: Caller, b: any) {
+    if (typeof b.issue_id !== 'string') throw new HttpError(400, 'invalid_request', 'issue_id must be an id')
+    const found = await currentIssue(db, a.user, b.issue_id, b.ticket_id)
+    if (typeof b.ticket_id !== 'string') throw new HttpError(400, 'invalid_request', 'a project task needs the ticket_id it works for')
+    if (b.workspace_id !== found.project_id)
+      throw new HttpError(400, 'invalid_request', 'a project task works in its project workspace: workspace_id must be the project id')
+    if (b.lease_token) throw new HttpError(400, 'invalid_request', 'a project task takes no workspace lease')
+    const taskId = id('task')
+    // Under the Issue lock that project commands take: a withdrawal or reassignment either committed before (and the
+    // Issue no longer matches) or finds this task recorded and ends it with the rest of the Issue's tasks.
+    const { issue, spec } = await tx(db, async q => {
+      await lockIssue(q, found.project_id, found.id)
+      const issue = await currentIssue(q, a.user, b.issue_id, b.ticket_id)
+      const dispatch = (await q.query(`SELECT 1 FROM bot_project_dispatches WHERE trigger_id = $1 AND project_id = $2
+        AND issue_id = $3 AND generation = $4 AND org_user_id = $5 AND terminal_event_id IS NULL`,
+      [issue.trigger_id, issue.project_id, issue.id, issue.generation, a.user])).rowCount
+      if (!issue.trigger_id || !dispatch) throw new HttpError(409, 'conflict', 'the issue has no live dispatch to the caller')
+      // The engine's id for this work is the Ticket's current assignment: repository access and file deliveries
+      // match it, so the Ticket must be the one this dispatch created and its latest assignment is the task's.
+      const ticket = await replicatedTicket(q, a.user, b.ticket_id)
+      const assignment = ticket?.origin?.triggerId === issue.trigger_id && Array.isArray(ticket.assignments)
+        ? ticket.assignments.at(-1)?.id : undefined
+      if (typeof assignment !== 'string' || !assignment)
+        throw new HttpError(409, 'conflict', 'the ticket is not the current assignment of this issue')
+      const spec = {
+        task_id: taskId, ticket_id: b.ticket_id, org_id: cfg.orgId, org_user_id: a.user, workspace_id: issue.project_id,
+        project: { project_id: issue.project_id, issue_id: issue.id, generation: issue.generation,
+          assignment_id: assignment, kind: issue.kind, ...(issue.repo ? { repo: issue.repo } : {}) },
+        lease_token: '', executor: { kind: 'cloud', tier: b.tier }, profile: 'worker', dsh_version: cfg.dshVersion,
+        // Revision 0: the orchestrator starts a project task from the project's current head.
+        workspace_source: { kind: 'sync', workspace_id: issue.project_id, revision: 0 }, ...(b.session_id ? { session_id: b.session_id } : {}),
+        prompt: b.prompt, attachments: b.attachments ?? [], mandate_ref: b.mandate_ref, env_policy: 'strip_secrets',
+        tokens: { gateway_key_ref: `orchestrator:${taskId}`, business_tokens: (b.business_scopes ?? []).map((s: string) => ({ scope: s, ttl_s: cfg.businessTokenTtlS })) },
+        limits: b.limits ?? {}, data_class: b.data_class, created_at: new Date().toISOString()
+      }
+      const r = contracts.validate('task-spec', spec)
+      if (!r.ok) throw new HttpError(400, 'invalid_request', `task-spec: ${r.errors.join('; ')}`)
+      await q.query(`INSERT INTO bot_device_project_tasks(task_id, org_user_id, trigger_id, project_id, issue_id, generation, ticket_id, assignment_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [taskId, a.user, issue.trigger_id, issue.project_id, issue.id, issue.generation, b.ticket_id, assignment])
+      return { issue, spec }
+    })
+    let state
+    try {
+      state = await orch('POST', '/internal/v1/tasks', { spec, return_to: null })
+    } catch (e) {
+      // The task may exist even though the answer was lost: the cancel sweep ends it (or finds it never started).
+      await db.query('UPDATE bot_device_project_tasks SET cancel_requested = true WHERE task_id = $1', [taskId])
+      throw e
+    }
+    const ended = await tx(db, async q => {
+      await lockIssue(q, issue.project_id, issue.id)
+      // A cancel sweep that ran while the creation was slow may have taken the orchestrator's 404 as "never
+      // started" and marked the record cancelled. The task exists now, so a requested cancel is due again.
+      return (await q.query(`UPDATE bot_device_project_tasks SET launched = true,
+          cancelled = cancelled AND NOT cancel_requested,
+          cancel_retry_at = CASE WHEN cancel_requested THEN now() ELSE cancel_retry_at END
+        WHERE task_id = $1 RETURNING cancel_requested`, [taskId])).rows[0].cancel_requested as boolean
+    })
+    if (ended) {
+      await project.cancelPending(a.user).catch(() => {})
+      throw new HttpError(409, 'conflict', 'the issue was withdrawn or reassigned while the task was created')
+    }
+    await leftCheck(a.user, taskId)
+    await audit(db, { origin: 'orchestrator', actor: a.user, action: 'task.create', resource: `task:${taskId}`, workspace_id: issue.project_id,
+      reason: `issue ${issue.id} generation ${issue.generation}, tier ${b.tier}, data_class ${b.data_class}` })
+    return state
+  }
 
   app.get('/v1/tasks/:id', async req => {
     const t = await ownTask(req, await deviceAuth(req))
@@ -236,6 +305,26 @@ export function buildApp({ cfg, db, events }: AppDeps) {
       if (t.workspace_id !== project.project_id || t.spec.org_id !== cfg.orgId)
         throw new HttpError(404, 'not_found', 'task not found')
       return tx(db, async q => {
+        // A project task dispatched from the member's device (POST /v1/tasks with issue_id) has no cloud
+        // dispatch: it resumes while its Issue is still the caller's, started and on the task's Ticket.
+        // A project task dispatched from the member's device (POST /v1/tasks with issue_id) has no cloud worker
+        // launch: it resumes while nothing ended it and its Issue is still the caller's, started, on its dispatch.
+        const device = (await q.query('SELECT * FROM bot_device_project_tasks WHERE task_id = $1 FOR SHARE', [t.task_id])).rows[0]
+        let trigger: string
+        if (device) {
+          if (device.cancel_requested || device.org_user_id !== a.user) throw new HttpError(404, 'not_found', 'task not found')
+          const current = (await q.query(`SELECT 1 FROM issues i
+            JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
+            JOIN users u ON u.org_user_id=i.assignee
+            JOIN bot_project_dispatches d ON d.trigger_id=i.trigger_id AND d.project_id=i.project_id AND d.issue_id=i.id
+              AND d.generation=i.generation AND d.org_user_id=i.assignee AND d.terminal_event_id IS NULL
+            WHERE i.project_id=$1 AND i.id=$2 AND i.assignee=$3 AND i.generation=$4 AND i.kind=$5 AND i.trigger_id=$7
+              AND i.state IN ('running','waiting','blocked','review') AND (i.ticket_id IS NULL OR i.ticket_id=$6)
+              AND u.left_at IS NULL FOR SHARE OF i, m, u, d`,
+          [project.project_id, project.issue_id, a.user, project.generation, project.kind, t.spec.ticket_id, device.trigger_id])).rowCount
+          if (!current) throw new HttpError(404, 'not_found', 'task not found')
+          trigger = device.trigger_id
+        } else {
         // Keep the dispatch and membership valid while Go resumes the recorded run.
         const current = (await q.query(`SELECT i.trigger_id FROM issues i
           JOIN project_assignment_offers offer ON offer.issue_id=i.id AND offer.generation=i.generation
@@ -253,14 +342,11 @@ export function buildApp({ cfg, db, events }: AppDeps) {
         [project.project_id, project.issue_id, a.user, project.generation, t.spec.ticket_id, project.kind,
           t.task_id, project.assignment_id])).rows[0]
         if (!current) throw new HttpError(404, 'not_found', 'task not found')
-        const change = (await q.query(`SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'='ticket'
-          AND (change->'pk'=to_jsonb($2::text) OR change->'pk'=jsonb_build_object('id',$2::text))
-          ORDER BY seq DESC LIMIT 1`, [a.user, t.spec.ticket_id])).rows[0]?.change
-        let ticket = change?.op !== 'delete' ? change?.row?.value : undefined
-        if (typeof ticket === 'string') {
-          try { ticket = JSON.parse(ticket) } catch { ticket = undefined }
+        trigger = current.trigger_id
         }
-        if (ticket?.origin?.triggerId !== current.trigger_id ||
+        // The Ticket is still this dispatch's, and the task's assignment is still its latest one.
+        const ticket = await replicatedTicket(q, a.user, t.spec.ticket_id!)
+        if (ticket?.origin?.triggerId !== trigger ||
             !Array.isArray(ticket.assignments) || ticket.assignments.at(-1)?.id !== project.assignment_id)
           throw new HttpError(404, 'not_found', 'task not found')
         if (b.snapshot_id && b.snapshot_id !== t.snapshot_id) {

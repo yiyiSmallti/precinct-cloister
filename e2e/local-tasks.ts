@@ -9,11 +9,10 @@
 // it, a stop cancels it, and a task cannot stand for another ticket or for two cards. The orchestrator is the stand-in.
 //
 // Needs DATABASE_URL only (no containers). Report: e2e/report/local-tasks.md (+ local-tasks-frames.json).
-import { createHmac } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
-import net from 'node:net'
 import { join } from 'node:path'
 import { call, conforms, openStream, reportDir, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
+import { Engine, until } from './engine.ts'
 
 const ANSWER_S = 3
 const env = await startCloud('local-tasks', { bothost: true, sandbox: false, fakeOrch: true, fastPresence: true, bothostEnv: { CLOISTER_LOCAL_TASK_ANSWER_S: String(ANSWER_S) } })
@@ -21,50 +20,7 @@ const api = env.bothost!
 const streams: ReturnType<typeof openStream>[] = []
 let framesOut: Record<string, any[]> = {}
 
-const hostToken = (user: string, runner: string) => {
-  const p = Buffer.from(JSON.stringify({ u: user, r: runner, o: 'org_e2e' })).toString('base64url')
-  return `${p}.${createHmac('sha256', env.serviceToken).update(`daily-host/1|${p}`).digest('base64url')}`
-}
-
-/** A stand-in engine: one connection, answers the host's requests ({ok:true}) and records them. */
-class Engine {
-  sock: net.Socket
-  got: any[] = []
-  private buf = ''
-  private next = 1
-  private waiting = new Map<number, (f: any) => void>()
-  constructor(port: number, host: string) {
-    this.sock = net.connect(port, host)
-    this.sock.on('data', d => {
-      this.buf += d
-      let i
-      while ((i = this.buf.indexOf('\n')) >= 0) {
-        const f = JSON.parse(this.buf.slice(0, i)); this.buf = this.buf.slice(i + 1)
-        if (f.method) {
-          this.got.push(f)
-          this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, result: f.method === 'source.deliver' ? { accepted: true, duplicate: false } : { ok: true } }) + '\n')
-        } else this.waiting.get(f.id)?.(f)
-      }
-    })
-    this.sock.on('error', () => {})
-  }
-  request(method: string, params: unknown, ms = 30000): Promise<any> {
-    const id = this.next++
-    return new Promise(resolve => {
-      const t = setTimeout(() => { this.waiting.delete(id); resolve({ timeout: true }) }, ms)
-      this.waiting.set(id, f => { clearTimeout(t); this.waiting.delete(id); resolve(f) })
-      this.sock.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-    })
-  }
-  hello(user: string, runner: string) { return this.request('host.hello', { protocol: 'daily-tools-host/1', token: hostToken(user, runner), engine: { version: 't', schemaVersion: 1 } }) }
-  updates(taskId: string) { return this.got.filter(f => f.method === 'task.update' && f.params.taskId === taskId).map(f => f.params) }
-  close() { this.sock.destroy() }
-}
-const connect = () => { const [h, p] = env.dailyHost.split(':'); return new Engine(Number(p), h) }
-async function until<T>(fn: () => Promise<T> | T, ms = 15000): Promise<T | undefined> {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = await fn(); if (v) return v }
-  return undefined
-}
+const connect = () => new Engine(env.dailyHost, env.serviceToken)
 const launchParams = (n: number) => ({ taskId: `asg_${n}`, ticketId: `tkt_${n}`, assignmentId: `asg_${n}`, prompt: JSON.stringify({ ticket_id: `tkt_${n}`, title: `任务 ${n}` }), title: `任务 ${n}` })
 
 try {

@@ -75,7 +75,7 @@ bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件�
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| POST | `/v1/tasks` | org 或 biz:`task.launch` | `api#/$defs/task_request` | 201 `api#/$defs/task_state`；租约随之转给任务。1.9.0：`issue_id` 把任务绑到项目 Issue（本人为受托人、Issue 未了结且已开工，否则 403/409），spec.project 记录 `{project_id, issue_id, generation, kind}` |
+| POST | `/v1/tasks` | org 或 biz:`task.launch` | `api#/$defs/task_request` | 201 `api#/$defs/task_state`；租约随之转给任务。1.9.0：`issue_id` 把任务绑到项目 Issue（本人为受托人且是项目成员、Issue 未了结且已开工、Ticket 与 Issue 记下的一致，否则 403/409）。这时它是项目任务：`workspace_id` 须为项目 id，不带 `lease_token`，不转移租约，从项目当前头开始；spec.project 记录 `{project_id, issue_id, generation, kind, assignment_id}`。`ticket_id` 必填，须是该 Issue 当前派工建出的 Ticket（引擎已同步上来），`assignment_id` 取这张 Ticket 当前的 assignment，否则 409；派工已终止也是 409。Issue 撤回、改派、了结或受托人离开项目时，任务随之取消。它的事件经本机任务转给引擎时，按项目 worker 的结构化 `report`（`ready` 带 `deliverable`）转，不按普通云端任务的 finished 记 ready |
 | GET | `/v1/tasks/{task_id}` | org | — | `api#/$defs/task_state` |
 | GET | `/v1/tasks/{task_id}/events?after=<seq>` | org | — | `event.schema.json` 数组，按 seq 升序 |
 | POST | `/v1/tasks/{task_id}/pause` | org | — | `snapshot.schema.json`；租约归还发起设备 |

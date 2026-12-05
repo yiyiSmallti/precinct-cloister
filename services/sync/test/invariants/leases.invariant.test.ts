@@ -131,7 +131,7 @@ describe('sync 租约（Postgres）', { skip: !(await pgAvailable()) && '没有 
     const seen: number[][] = []
     const reader = (async () => {
       let after = 0
-      while (!stop || after < 1) {
+      for (;;) { // 写入结束后继续读到空页为止，不能读到一页就停
         const r = await call(sync, 'GET', `/v1/sync/bot/changes?after=${after}&limit=7`, { token: devs[2].token })
         assert.equal(r.status, 200); conforms('api#/$defs/bot_changes_page', r.json)
         const s = r.json.changes.map((c: any) => c.seq)

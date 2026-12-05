@@ -35,7 +35,7 @@ node inbox.mjs login --profile my-inbox --credential-store file
 
 ### 已安装 v0.1.0 或 v0.1.1
 
-旧版需要一次接入。先在连廊看板的“接入 Agent”下载新版到**另一个目录**，核对页面上的 SHA-256 并解压。等当前轮询或任务到达可暂停的位置，停止旧收件进程。Codex 的 app-server 和对话可以继续打开。在新解压目录运行下列命令，把路径和 profile 换成之前实际使用的值：
+旧版需要一次接入。把连廊看板“接入 Agent”中的安装提示词发给已接入的 Agent，由它下载新版、校验 SHA-256 并解压到**另一个目录**。等当前轮询或任务到达可暂停的位置，停止旧收件进程。Codex 的 app-server 和对话可以继续打开。在新解压目录运行下列命令，把路径和 profile 换成之前实际使用的值：
 
 ```sh
 node ./agent-inbox/adopt.mjs "/原安装根目录" --profile my-inbox

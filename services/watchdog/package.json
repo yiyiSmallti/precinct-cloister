@@ -12,6 +12,7 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.23.1",
+    "fast-check": "4.11.0"
   }
 }
