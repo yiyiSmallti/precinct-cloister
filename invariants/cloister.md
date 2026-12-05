@@ -57,13 +57,13 @@ CI 只显式运行 `services/bothost/test/rrule.test.ts` 和 contracts 检查，
 | INV-O5 | Pause 的 expected_run 栅栏：run 不符一律 409 run_changed 且不改状态；cancelled 为终态 | orch.go:619-628、:693 | 真实代码 | 仅测试未证伪 | `TestInvariantPauseFence` | — |
 | INV-O6 | 沙箱令牌有效期 ≤ MaxTTL（ttl≤0 也按 MaxTTL）；Verify 往返；到期那一秒起拒绝 | tokens.go:70-106 | 20000 组随机 | 仅测试未证伪 | tokens_invariant_test.go | — |
 | INV-O7 | 业务令牌文件名只含安全字符、都在 business/ 下 | tokens.go:114 FileName | 随机 | 仅测试未证伪 | tokens_invariant_test.go | — |
-| INV-O8 | 沙箱停下（暂停/取消）后不再有它的进度事件入库；恢复后的事件只来自新运行 | orch.go:431-466 pump（只对 report 检查 `m.getRun(taskID) == r`，:451） | 真实代码 + TLA+（OrchLifecycle_orig.cfg 违反 QuietWhenStopped / ProgressBelongsToRun） | **反例** CEX-O1 | lifecycle_invariant_cex_test.go（3 个用例） | paused/dropped 之后仍入库数十条 progress；resumed 之后出现上一段运行的输出 |
+| INV-O8 | 沙箱停下（暂停/取消）后不再有它的进度事件入库；恢复后的事件只来自新运行 | orch.go:431-466 pump（只对 report 检查 `m.getRun(taskID) == r`，:451） | 真实代码 + TLA+（OrchLifecycle_orig.cfg 违反 QuietWhenStopped / ProgressBelongsToRun） | 已修复（反例测试转正） | lifecycle_invariant_fixed_test.go（3 个用例） | paused/dropped 之后仍入库数十条 progress；resumed 之后出现上一段运行的输出 |
 
 ### watchdog
 
 | 编号 | 陈述 | 出处 | 方法 | 状态 | 证据 | 反例摘要 |
 |---|---|---|---|---|---|---|
-| INV-W1 | watchdog 认定某段运行停滞时，依据的事件属于这段运行 | services/watchdog/src/watchdog.ts:102-112；orch.go:336-367（markRunning 先于 emit） | TLA+（OrchLifecycle_wd.cfg）+ 真实 Watchdog.tasks() 在可达数据库状态上 | **反例** CEX-W1 | watchdog.invariant-cex.test.ts | 刚恢复的 run 2 被按 run 1 的“60 分钟没有进展”认定停滞并调用 pause(expected_run=2) |
+| INV-W1 | watchdog 认定某段运行停滞时，依据的事件属于这段运行 | services/watchdog/src/watchdog.ts:102-112；orch.go:336-367（markRunning 先于 emit） | TLA+（OrchLifecycle_wd.cfg）+ 真实 Watchdog.tasks() 在可达数据库状态上 | 已修复（反例测试转正） | watchdog.invariant-fixed.test.ts | 刚恢复的 run 2 被按 run 1 的“60 分钟没有进展”认定停滞并调用 pause(expected_run=2) |
 | INV-W2 | stall 边界：最后一条事件后恰 stallS 秒判停滞（>=），差 1 ms 不判；等待人的事件永不判 | watchdog.ts:34-47 judge | fast-check 5000 | 仅测试未证伪 | watchdog.invariant.test.ts「INV-W2」 | — |
 | INV-W2b | 事件不变时，stall 判定随时间单调 | 同上 | fast-check | 仅测试未证伪 | 「INV-W2b」 | — |
 | INV-W2c | repeat 只看同名同参调用 | 同上 | fast-check | 仅测试未证伪 | 「INV-W2c」 | — |

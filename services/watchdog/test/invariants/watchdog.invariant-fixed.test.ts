@@ -1,11 +1,13 @@
-// 反例 CEX-W1：watchdog 把上一段运行的旧事件算到刚恢复的新运行头上，暂停了刚恢复的任务。
+// 已修复的反例 CEX-W1（原 watchdog.invariant-cex.test.ts，修复后转正）：watchdog 把上一段运行的旧事件算到刚恢复的新运行头上，暂停了刚恢复的任务。
 //
 // 可达性（真实编排器代码，services/orchestrator/internal/orch/orch.go start()）：
 //   markRunning() 先 PutTask（state=running，run 已 +1），之后才 m.emit("resumed"/"started")；项目任务的 markRunning 在
 //   executor.Run 的 BeforeStart 里、容器起来之前就执行，窗口是整个容器启动时间。窗口内 tasks 行是新运行，
 //   task_events 最新的却还是上一段运行的事件（例如很久以前的 paused）。
 // 这里把数据库摆成这个窗口里的样子，跑真实的 Watchdog.tasks()（对编排器/bothost 用假 HTTP 服务记录调用）。
-// 运行：node --test services/watchdog/test/invariants/watchdog.invariant-cex.test.ts   （期望失败 = 复现）
+// 修复：Watchdog.tasks() 在最新事件是上一段运行的结束事件（paused/finished/failed/dropped）时不判——新运行的开始事件还没写；
+// 带 run 的事件只看当前 run 的。依赖编排器一侧 CEX-O1 的修复（停下的运行之后不再有它的事件）。
+// 运行（应通过）：node --test services/watchdog/test/invariants/watchdog.invariant-fixed.test.ts
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { after, before, describe, test } from 'node:test'
