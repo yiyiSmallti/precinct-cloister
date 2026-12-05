@@ -1,5 +1,7 @@
 name: e2e
 on:
+  # release.yml calls this as its gate before a tag is published.
+  workflow_call:
   pull_request:
     paths: ['services/**', 'e2e/**', 'invariants/**', 'deploy/xjr-cloister/**', '.github/workflows/cloister-release-reconcile.yml', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
 concurrency:
@@ -180,7 +182,7 @@ jobs:
   # A pull request from a fork or from Dependabot gets no secrets, so the checkout could only fail there, for a reason
   # that has nothing to do with the change: the job runs for branches of this repository and shows as skipped otherwise.
   c6-engine:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     services:
       postgres:

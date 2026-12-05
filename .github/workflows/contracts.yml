@@ -1,5 +1,7 @@
 name: contracts
 on:
+  # release.yml calls this as its gate before a tag is published.
+  workflow_call:
   pull_request:
     paths: ['contracts/**', 'fake/**', 'services/bothost/src/**', 'package.json', 'package-lock.json', '.github/workflows/contracts.yml', '!**/*.md']
 concurrency:
