@@ -5,7 +5,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import { audit } from '@precinct/cloister-access/audit'
-import { HttpError } from './errors.ts'
+import { HttpError } from '@precinct/cloister-access/http-error'
 
 const valid = (x: unknown, max = 128): x is string => typeof x === 'string' && x.length > 0 && x.length <= max
 const error = (message: string) => new HttpError(400, 'invalid_request', message)
