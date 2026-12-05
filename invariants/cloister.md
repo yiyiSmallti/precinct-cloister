@@ -76,8 +76,8 @@ CI 只显式运行 `services/bothost/test/rrule.test.ts` 和 contracts 检查，
 |---|---|---|---|---|---|---|
 | INV-B1 | 多副本并发发送、随机失败与应答丢失下：每条消息恰好送达一次（卡片应答丢失后重发得 42014 视为已发，不补发文本——precinct-cloister#30）；同一成员按入队顺序送达；全部落到 sent；卡片 prompt 为 card 模式；同一消息重复入队不重复 | services/bothost/src/wecom.ts:348-436 | 真实 WecomChannel × 3 副本 + 真实 Postgres + 假企微，fast-check 12 组 | 仅测试未证伪 | wecom.invariant.test.ts「INV-B1」 | — |
 | INV-B2 | inHours：合法窗口（时<24、分<60、起止不同）恰在 [起,止) 分钟为真，跨午夜同理 | wecom.ts:190 | fast-check 20000 | 仅测试未证伪 | 「INV-B2」 | — |
-| INV-B3 | 发送超时被别的副本接手后，原发送者迟到的结果不覆盖新一次领取的结果 | wecom.ts:351-353（放回队列）、:411/:426/:430（结果只按 seq 写、删 prompt） | 真实代码（两副本、假企微延迟） | **反例** CEX-B1 | wecom.invariant-cex.test.ts「CEX-B1」 | 已 sent 的行被改回 pending、已送达卡片的 prompt 被删、文本重发 |
-| INV-B4 | 契约允许的推送时段都有能推送的时刻 | contracts/v1/policy.schema.json（proactive_push_hours 模式）、wecom.ts:190/:363 | 穷举一天 1440 分钟 | **反例** CEX-B4（意图不明） | 「CEX-B4」 | `09:00-09:00`、`24:00-24:00` 一分钟也不开，主动推送永远 held |
+| INV-B3 | 发送超时被别的副本接手后，原发送者迟到的结果不覆盖新一次领取的结果 | wecom.ts:351-353（放回队列）、:411/:426/:430（结果只按 seq 写、删 prompt） | 真实代码（两副本、假企微延迟） | 已修复（反例测试转正） | wecom.invariant-fixed.test.ts「CEX-B1」 | 已 sent 的行被改回 pending、已送达卡片的 prompt 被删、文本重发 |
+| INV-B4 | 契约允许的推送时段都有能推送的时刻 | contracts/v1/policy.schema.json（proactive_push_hours 模式）、wecom.ts:190/:363 | 穷举一天 1440 分钟 | 已修复（反例测试转正） | wecom.invariant-fixed.test.ts「CEX-B4」 | `09:00-09:00`、`24:00-24:00` 一分钟也不开，主动推送永远 held |
 | INV-B5 | 每个成员至多一个 active bot 实例 | services/bothost/migrations/301_bot.sql:17 部分唯一索引 | 约束论证 | 已证明（由数据库约束保证） | — | — |
 
 ### 契约、迁移、跨服务

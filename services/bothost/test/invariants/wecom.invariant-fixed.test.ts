@@ -1,4 +1,4 @@
-// 反例 CEX-B1：发送超时被别的副本接手后，原副本迟到的失败结果覆盖了新一次的成功。
+// 已修复的反例 CEX-B1（原 wecom.invariant-cex.test.ts，修复后转正）：发送超时被别的副本接手后，原副本迟到的失败结果覆盖了新一次的成功。
 //
 // wecom.ts claim()：state='sending' 且 claimed_at 早于 sendTimeoutS 的行被放回队列（注释：企微发送没有幂等键，
 // 停掉的发送者那次可能已经发出，宁可重复也不丢）。但 sendOne() 结束时 finish()/退避的 UPDATE 只按 seq，不检查这一行
@@ -7,7 +7,8 @@
 //   A 的请求最后失败 → A 把这行改回 pending（attempts 用 A 手里的旧值）并删掉 prompt → 再发一次。
 // 结果：A 那次根本没送达，成员却收到两次；已 sent 的行被改回 pending（attempts 用尽时甚至改成 dropped）；
 // 卡片的情况下，成员手里那张已送达卡片的 prompt 被删，点按钮在重发之前不被理解（cardEvent 找不到 prompt 就忽略）。
-// 运行（期望失败 = 复现）：node --test services/bothost/test/invariants/wecom.invariant-cex.test.ts
+// 修复：claim() 记下这次领取（seq、attempts、claimed_at），发送结果与删 prompt 只在这一行仍是这次领取时才写。
+// 运行（应通过）：node --test services/bothost/test/invariants/wecom.invariant-fixed.test.ts
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { WecomChannel } from '../../src/wecom.ts'
@@ -50,10 +51,11 @@ describe('CEX-B1 迟到的失败覆盖新的成功', { skip: !(await pgAvailable
   })
 })
 
-// 反例 CEX-B4：policy.schema 的 daily_bot.proactive_push_hours 模式 ^\d{2}:\d{2}-\d{2}:\d{2}$ 接受起止相同（09:00-09:00）
+// 已修复的反例 CEX-B4：policy.schema 的 daily_bot.proactive_push_hours 模式 ^\d{2}:\d{2}-\d{2}:\d{2}$ 接受起止相同（09:00-09:00）
 // 或越界（24:00-24:00、30:00-08:00）的窗口；inHours 对这类窗口一天 1440 分钟里没有一分钟为真，claim() 把这类主动推送
 // 永远标成 held、每 heldRecheckS 重查一次，既不发也不丢。（意图不明：起止相同也可能想表示“全天”或“从不”；
-// 至少应在策略校验时拒绝，或明确语义。）这里穷举一天的每一分钟。
+// 至少应在策略校验时拒绝，或明确语义。）修复：inHours 把起止相同解释为全天、越界的窗口视为不限（与不合模式的窗口一致），
+// schema 的 description 写明。这里穷举一天的每一分钟。
 test('CEX-B4 契约允许的推送时段都应有能推送的时刻', async () => {
   const { loadContracts } = await import('@precinct/cloister-contracts')
   const { inHours } = await import('../../src/wecom.ts')
