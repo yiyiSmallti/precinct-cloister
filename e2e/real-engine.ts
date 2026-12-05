@@ -34,10 +34,19 @@ export function prepareEngine(work: string): EngineKit {
     execFileSync(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 64 << 20 })
   let tgz = process.env.CLOISTER_E2E_DAILY_TGZ
   if (!tgz) {
-    sh(join(dovetail, 'plugins/alcove/daily/build.sh'), [])
-    sh('go', ['build', '-o', join(work, 'dovetail'), './registry/cli'], { cwd: dovetail })
-    sh(join(work, 'dovetail'), ['pack', join(dovetail, 'plugins/alcove/daily'), '-o', join(work, 'out')])
-    tgz = join(work, 'out', readdirSync(join(work, 'out')).find(f => /^precinct-daily-.*\.tgz$/.test(f))!)
+    const out = join(work, 'out')
+    sh(join(dovetail, 'plugins/alcove/daily/build.sh'), [out])
+    // Since precinct-dovetail #56 (ADR 0009 phase 4), plugins/alcove/daily is the standalone Alcove package (no dsh
+    // bundle); build.sh emits the cloud dsh bundle separately as precinct-daily-dsh-*.tgz. Fall back to dovetail pack
+    // only for older checkouts that predate the split.
+    const dshTgz = existsSync(out) ? readdirSync(out).find(f => /^precinct-daily-dsh-.*\.tgz$/.test(f)) : undefined
+    if (dshTgz) {
+      tgz = join(out, dshTgz)
+    } else {
+      sh('go', ['build', '-o', join(work, 'dovetail'), './registry/cli'], { cwd: dovetail })
+      sh(join(work, 'dovetail'), ['pack', join(dovetail, 'plugins/alcove/daily'), '-o', out])
+      tgz = join(out, readdirSync(out).find(f => /^precinct-daily-.*\.tgz$/.test(f))!)
+    }
   }
   let modules = process.env.DSH_NODE_MODULES
   if (!modules) {
@@ -52,6 +61,10 @@ export function prepareEngine(work: string): EngineKit {
   const env = { ...process.env, DSH_HOME: home }
   sh(process.execPath, [dsh, '--profile', 'daily', '--from-default-profile', 'sdk', '--dump-config'], { env })
   sh(process.execPath, [dsh, 'plugin', '--profile', 'daily', 'add', tgz], { env })
+  const dumped = sh(process.execPath, [dsh, '--profile', 'daily', '--dump-config'], { env })
+  if (!dumped.includes('@precinct/daily-tools')) {
+    throw new Error(`daily profile did not activate @precinct/daily-tools after adding ${tgz} (pass precinct-daily-dsh-*.tgz, not the standalone Alcove package)`)
+  }
   const conversationLog = readFileSync(join(dovetail, 'bundles/daily-tools/protocol/types.ts'), 'utf8').includes("'replica.log.push'")
   return { dsh, home, dovetail: sh('git', ['-c', 'safe.directory=*', 'rev-parse', '--short', 'HEAD'], { cwd: dovetail }).trim(), version: pkg.version, conversationLog }
 }
