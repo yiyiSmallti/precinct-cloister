@@ -10,12 +10,12 @@
 
 | 内容 | 命令（仓库根目录） |
 |---|---|
-| 全部常规不变量测试（应全绿） | `node --test services/access/test/invariants/access.invariant.test.ts services/access/test/invariants/migrations.invariant.test.ts services/sync/test/invariants/leases.invariant.test.ts services/watchdog/test/invariants/watchdog.invariant.test.ts services/bothost/test/invariants/wecom.invariant.test.ts services/orchestrator/test/invariants/conformance.invariant.test.ts services/cloister-mcp/test/invariants/redirect.invariant.test.mjs` |
-| Go 常规不变量测试（应全绿） | `cd services/orchestrator && go test -race -run Invariant -count=1 ./internal/...` |
-| 反例（期望失败 = 复现） | `node --test services/access/test/invariants/gateway-runner.invariant-cex.test.ts`；`node --test services/access/test/invariants/identity-case.invariant-cex.test.ts`；`node --test services/sync/test/invariants/leases.invariant-cex.test.ts`；`node --test services/watchdog/test/invariants/watchdog.invariant-cex.test.ts`；`node --test services/bothost/test/invariants/wecom.invariant-cex.test.ts`；`cd services/orchestrator && go test -race -tags invariants_cex -run CEX -count=1 -v ./internal/orch/` |
+| 全部常规不变量测试 + 已修复反例（应全绿） | `npm run test:invariants`（即 `node --test services/*/test/invariants/*.invariant.test.ts services/*/test/invariants/*.invariant-fixed.test.ts services/*/test/invariants/*.invariant.test.mjs`） |
+| Go 不变量测试（含已修复反例，应全绿） | `cd services/orchestrator && go test -race -count=1 ./...` |
+| 反例（期望失败 = 复现） | 本区域的反例都已修复，没有剩余的 cex 文件；新的反例按 `*.invariant-cex.test.ts` / `//go:build invariants_cex` 放，不进上面两条命令 |
 | 形式化（TLC + Z3） | `bash invariants/proofs/cloister/run.sh`（每个配置标明期望 pass / violate） |
 
-CI 只显式运行 `services/bothost/test/rrule.test.ts` 和 contracts 检查，不会自动收进这些文件；Go 反例文件带 `//go:build invariants_cex`，`go test ./...` 不编译它们。
+CI：`.github/workflows/e2e.yml` 的 `invariants` 作业（Postgres 16 + Go）以 root 运行上面前两条命令（编排器的测试要 chown 运行目录）。已修复反例的测试文件名为 `*.invariant-fixed.test.ts` / `*_invariant_fixed_test.go`，不带构建标签，都被收进去。
 
 ## 清单
 
