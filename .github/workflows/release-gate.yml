@@ -1,0 +1,60 @@
+name: release gate
+
+# A v<version> tag on main runs the contracts and e2e suites before the
+# version is released. Unlike the other Precinct repositories, CI does not
+# publish the release: a published release is a production deployment
+# (cloister-release-reconcile.yml), which only follows releases the owner
+# created. Once this passes, the owner publishes it:
+#
+#   gh release create v<version> --verify-tag --generate-notes
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag is on main and not yet released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME already has a release"; exit 1
+          fi
+
+  contracts:
+    needs: tag
+    uses: ./.github/workflows/contracts.yml
+
+  e2e:
+    needs: tag
+    uses: ./.github/workflows/e2e.yml
+    secrets: inherit
+
+  ready:
+    needs: [contracts, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Say how to publish
+        run: |
+          {
+            echo "## $GITHUB_REF_NAME passed the release gate"
+            echo
+            echo 'Publishing deploys it. The owner runs:'
+            echo
+            echo '```sh'
+            echo "gh release create $GITHUB_REF_NAME --repo $GITHUB_REPOSITORY --verify-tag --generate-notes"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

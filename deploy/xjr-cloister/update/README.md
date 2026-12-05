@@ -5,8 +5,9 @@
 ## 发布
 
 1. 通过 GitHub PR 将改动合入 `main`，复制合并结果的完整 SHA。
-2. 对该 SHA 发布递增版本号的 GitHub Release。服务器检查发布者、Release ID、标签对象、合并 PR、主分支历史及当前上线版本。
-3. 在 Actions 的 **Cloister release reconciliation** 查看签名清单的发送结果。服务器约每分钟检查一次清单。若发布通知漏送，GitHub Actions 每六小时重新核对仓库。
+2. 在该 SHA 上打递增版本号的标签并推送（`git tag vX.Y.Z <SHA> && git push origin vX.Y.Z`）。Actions 的 **release gate** 核对标签在 `main` 上，再跑 contracts 与全部 e2e；推标签本身不会上线。
+3. release gate 通过后，用所有者账号发布：`gh release create vX.Y.Z --verify-tag --generate-notes`。服务器检查发布者、Release ID、标签对象、合并 PR、主分支历史及当前上线版本。
+4. 在 Actions 的 **Cloister release reconciliation** 查看签名清单的发送结果。服务器约每分钟检查一次清单。若发布通知漏送，GitHub Actions 每六小时重新核对仓库。
 
 一次更新包括 Access、Sync、Bothost、Project、成员 MCP、对应站点文件和看板上的 Agent 收件端下载包。已接入自动更新的桌面收件端使用原成员授权读取签名清单和安装包，在原会话内切换收件代码。旧安装的一次接入步骤见[桌面收件端说明](../../../services/agent-inbox/README.md)。
 
