@@ -163,6 +163,11 @@ const QUICK = new Set(['confirm', 'reject', 'later'])
 interface Claim { seq: string; attempts: number; claimedAt: string }
 /** The row is still in the take `$1..$3` (seq, attempts, claimed_at) describe. */
 const CURRENT_CLAIM = "seq = $1 AND state = 'sending' AND attempts = $2 AND claimed_at = $3::timestamptz"
+/**
+ * A send that went out may still record itself after it outlived sendTimeoutS and was put back in the queue, as
+ * long as no later take has claimed the row (claimed_at unchanged): otherwise the message would go out again.
+ */
+const SENT_CLAIM = "seq = $1 AND claimed_at = $3::timestamptz AND ((state = 'sending' AND attempts = $2) OR (state = 'pending' AND attempts = $2 + 1))"
 const taskIdOf = (user: string, messageId: string) => `m_${sha256(`${user}|${messageId}`).slice(0, 40)}`
 
 interface Option { n: number; action_id: string; kind: string; label: string }
@@ -468,7 +473,7 @@ export class WecomChannel {
   /** Records the end of a message. With `claim`, only while that take of the row is still current; returns whether it was recorded. */
   private async finish(c: pg.PoolClient, row: any, state: 'sent' | 'dropped', error?: string, claim?: Claim) {
     const r = claim
-      ? await c.query(`UPDATE bot_wecom_out SET state = $4, last_error = $5, sent_at = now() WHERE ${CURRENT_CLAIM}`, [claim.seq, claim.attempts, claim.claimedAt, state, error ?? null])
+      ? await c.query(`UPDATE bot_wecom_out SET state = $4, last_error = $5, sent_at = now() WHERE ${state === 'sent' ? SENT_CLAIM : CURRENT_CLAIM}`, [claim.seq, claim.attempts, claim.claimedAt, state, error ?? null])
       : await c.query('UPDATE bot_wecom_out SET state = $2, last_error = $3, sent_at = now() WHERE seq = $1', [row.seq, state, error ?? null])
     if (!r.rowCount) return false
     if (state === 'dropped') this.log(`wecom: dropped ${row.message_id} for ${row.touser}: ${error}`)
