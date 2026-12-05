@@ -11,9 +11,18 @@
 //       device turn, so the device never got it: the acknowledgement must be fenced against device turns
 //   B37 a reply the cloud engine sent after the member switched the bot to a device still went out
 //   B53 a local task a device accepted and finished within one poll was not reported to the engine as accepted
+//   B54 whether the engine may launch local tasks (task.local) was decided after delivery had been scheduled, so with a
+//       slow device lookup the host's first requests went out before the hello result
 //   B76 after the member left, writes the engine had queued (schedules, local tasks) were still stored
 //   B80 the org bot's hello carried no observedSources, so a real engine ignored every group message
 //   B82 a button click the engine asked to hear of went to a cloud engine that no longer ran the bot
+//   B88 a hand-over to a device did not wait for an engine to hear the reminders fired while none was attached, so the
+//       device found them still due and sent them again
+//   B135 a queued project plan.update reached the cloud engine with the control's own params (expectedTicketId, ...)
+//        where the engine's plan.update takes { id, change }: the start/return of an assignee never applied
+//   B113 (1) a project task update was taken as delivered when the engine had stored it but not yet replicated it, and
+//        (2) the rows the change stream refused from the cloud engine (a device runs the bot) were only logged: the
+//        engine was not told to restore them from the stream's version
 //   B87 when the bot came back to the cloud while its engine stayed attached, the replay never ended the catch-up, so
 //       reminders were held back for good
 //   B96 a local task running as a cloud task was recorded as ended even when cancelling the cloud task failed
@@ -36,6 +45,8 @@ const hostToken = (u: string, r: string) => {
 }
 class FakeSocket extends EventEmitter {
   out: any[] = []
+  /** Every frame the host wrote, in wire order (requests to the engine included). */
+  wire: any[] = []
   private buf = ''
   closed = false
   /** Answers the host's own requests to the engine (replica.apply, source.deliver, ...). */
@@ -45,8 +56,11 @@ class FakeSocket extends EventEmitter {
     this.buf += s
     for (let i; (i = this.buf.indexOf('\n')) >= 0;) {
       const m = JSON.parse(this.buf.slice(0, i)); this.buf = this.buf.slice(i + 1)
+      this.wire.push(m)
       if (m.method && m.id !== undefined && this.onRequest) {
-        void this.onRequest(m.method, m.params).then(result => this.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\n')))
+        // An answer `{ rpcError: { code, message } }` goes back as a JSON-RPC error.
+        void this.onRequest(m.method, m.params).then((result: any) => this.emit('data', Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: m.id,
+          ...(result?.rpcError ? { error: result.rpcError } : { result }) }) + '\n')))
       } else this.out.push(m)
     }
     return true
@@ -59,7 +73,13 @@ let t: TestDb, hosts: any[] = []
 /** What the bot host sent out for members (fanOut), the devices online for the hello, and the orchestrator stand-in. */
 const sent: string[] = []
 let online: string[] = []
+/** How long the device presence lookup takes (the bot API's onlineDevices). */
+let onlineDelayMs = 0
 let orch: (method: string, path: string) => Promise<any> = async () => ({})
+/** The sync service stand-in (the host's syncAs) and the cloud lease the bot API holds (renew: taken again). */
+const syncDefault = async (): Promise<any> => ({ changes: [], last_seq: 0, events: [], length: 0 })
+let sync: (user: string, method: string, path: string, body?: any) => Promise<any> = syncDefault
+let lease: (user: string, renew: boolean) => Promise<string | undefined> = async () => undefined
 const logs: string[] = []
 before(async () => {
   if (skipWithoutPg) return
@@ -69,12 +89,17 @@ before(async () => {
   await ensureEdition(t.db)
   const bot = {
     lockUser: (c: any, u: string) => c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [727006, u]),
-    onlineDevices: async () => online, fanOut: async (_c: any, user: string, msgs: any[]) => { for (const m of msgs) sent.push(`${user}|${m.id}`) },
-    route: async () => false, toUser: async () => {}, toDevice: async () => {}
+    onlineDevices: async () => { if (onlineDelayMs) await new Promise(r => setTimeout(r, onlineDelayMs)); return online }, fanOut: async (_c: any, user: string, msgs: any[]) => { for (const m of msgs) sent.push(`${user}|${m.id}`) },
+    route: async () => false, toUser: async () => {}, toDevice: async () => {}, cloudLease: (u: string, renew = false) => lease(u, renew)
   }
-  const mk = () => new DailyHost({ cfg: { serviceToken: KEY, orgId: 'org1', localTasks: 'off', presenceWindowS: 90, dailyIdleS: 600, localTaskAnswerS: 600, databaseUrl: t.url } as any,
-    db: t.db, bot: bot as any, orch: (m: string, path: string) => orch(m, path), syncAs: async () => ({ changes: [], last_seq: 0, events: [], length: 0 }), log: m => logs.push(m) })
-  hosts = [mk(), mk()]
+  // A third replica that also runs the member bots' project bridge (project.ts registerProject, on its own Fastify app).
+  const { default: Fastify } = await import('fastify')
+  const { registerProject } = await import('../src/project.ts')
+  const project = registerProject(Fastify(), { cfg: {} as any, db: t.db, bot: bot as any, orch: (m: string, path: string) => orch(m, path), body: (() => { throw new Error('unused') }) as any,
+    deviceAuth: (() => { throw new Error('unused') }) as any, serviceAuth: () => {}, validateTask: () => ({ ok: true }) } as any)
+  const mk = (extra: object = {}) => new DailyHost({ ...extra, cfg: { serviceToken: KEY, orgId: 'org1', localTasks: 'off', presenceWindowS: 90, dailyIdleS: 600, localTaskAnswerS: 600, databaseUrl: t.url } as any,
+    db: t.db, bot: bot as any, orch: (m: string, path: string) => orch(m, path), syncAs: (u: string, m: string, path: string, b?: unknown) => sync(u, m, path, b), log: m => logs.push(m) } as any)
+  hosts = [mk(), mk(), mk({ project })]
 })
 after(async () => { if (!skipWithoutPg) await t?.drop() })
 
@@ -328,4 +353,163 @@ test('a local task a device accepted is reported accepted, also when it ended be
       assert.equal(a.result?.accepted, outcome === 'accepted' || outcome === 'ended-ran', JSON.stringify(a.result))
     } finally { cfg.localTasks = 'off'; online = []; await hangUpAll([e.sock]) }
   }), { numRuns: 8 })
+})
+
+test('the hello result goes out before any request of the host, and offers task.local exactly when a device is online (B54)', { skip: skipWithoutPg }, async () => {
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 0, max: 40 }), fc.boolean(), fc.boolean(), async (delay, localOnline, deviceOnline) => {
+    const cfg = (hosts[0] as any).d.cfg
+    cfg.localTasks = localOnline ? 'online' : 'off'; online = deviceOnline ? ['dev_x'] : []; onlineDelayMs = delay
+    const u = await member()
+    await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`bi_cloud_${u}`, u])
+    const e = engine(0, u)
+    e.sock.onRequest = async m => m === 'replica.apply' ? { applied: 0 } : {}
+    try {
+      const a = await e.answer
+      assert.ok(ok(a), JSON.stringify(a?.error))
+      await settle(0, u)
+      const helloAt = e.sock.wire.findIndex(f => f.id === a.id && f.result)
+      const firstRequest = e.sock.wire.findIndex(f => f.method)
+      assert.ok(firstRequest < 0 || helloAt < firstRequest, `wire order: ${JSON.stringify(e.sock.wire.map(f => f.method ?? 'hello result'))}`)
+      assert.equal(a.result.capabilities.includes('task.local'), localOnline && deviceOnline)
+    } finally { cfg.localTasks = 'off'; online = []; onlineDelayMs = 0; await hangUpAll([e.sock]) }
+  }), { numRuns: 20 })
+})
+
+test('a hand-over to a device first has an engine hear every reminder fired without one, starting one if none is attached (B88)', { skip: skipWithoutPg }, async () => {
+  // fired: reminders the host fired while no engine heard them; attachedFirst: the engine is already attached (and has
+  // replayed) when they are fired, else none is and the orchestrator starts one startDelay ms after it is asked.
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 3 }), fc.boolean(), fc.integer({ min: 0, max: 300 }), async (fired, attachedFirst, startDelay) => {
+    const heard: string[] = []
+    let idleAt = -1
+    const onRequest = async (m: string, p: any) => {
+      if (m === 'schedule.fired') heard.push(`${p.id}@${p.at}`)
+      if (m === 'engine.idle') { idleAt = heard.length; return { quiescent: true } }
+      return m === 'replica.apply' ? { applied: 0 } : {}
+    }
+    const socks: FakeSocket[] = []
+    let u: string
+    let started = 0
+    if (attachedFirst) {
+      const a = await attached(0, onRequest)
+      u = a.u; socks.push(a.e.sock)
+    } else {
+      u = await member()
+      await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`bi_cloud_${u}`, u])
+    }
+    orch = async (m, path) => {
+      if (m === 'POST' && path === `/internal/v1/daily/${u}`) {
+        started++
+        setTimeout(() => { const e = engine(0, u); e.sock.onRequest = onRequest; socks.push(e.sock) }, startDelay)
+        return { runner_id: `run_${u}`, started: true }
+      }
+      return {}
+    }
+    const want: string[] = []
+    for (let i = 0; i < fired; i++) {
+      const at = new Date(Date.UTC(2026, 0, 1, 8, i))
+      await t.db.query('INSERT INTO bot_schedule_fired(org_user_id, schedule_id, at) VALUES ($1, $2, $3)', [u, `sch_${i}`, at])
+      want.push(`sch_${i}@${at.toISOString()}`)
+    }
+    try {
+      await hosts[0].handOver(u)
+      assert.deepEqual(heard, want, `attached first ${attachedFirst}, runners started ${started}: the engine heard every fired reminder, in order, before the hand-over ended`)
+      assert.equal((await t.db.query('SELECT 1 FROM bot_schedule_fired WHERE org_user_id = $1 AND NOT acked', [u])).rowCount, 0)
+      assert.equal(started, attachedFirst ? 0 : 1, 'a runner is started only when no engine is attached')
+      assert.equal(idleAt, want.length, 'the engine is asked to go idle only after hearing them')
+    } finally { orch = async () => ({}); await hangUpAll(socks) }
+  }), { numRuns: 15 })
+})
+
+test('a project task update is taken as delivered only once the engine says it replicated it; the rest stay queued, in order (B113)', { skip: skipWithoutPg }, async () => {
+  // How the engine answers each queued update: stored and replicated, stored but not yet replicated, or retry later.
+  await fc.assert(fc.asyncProperty(fc.array(fc.constantFrom('replicated', 'unreplicated', 'retry'), { minLength: 1, maxLength: 4 }), async plan => {
+    const u = await member()
+    await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`bi_cloud_${u}`, u])
+    await t.db.query("INSERT INTO bot_project_dispatches(project_id, issue_id, generation, org_user_id, trigger_id, after_seq, assignment) VALUES ('p1', $1, 1, $2, $3, 0, '{}')", [`iss_${u}`, u, `trg_${u}`])
+    await t.db.query("INSERT INTO bot_project_tasks(org_user_id, assignment_id, ticket_id, trigger_id, task_id, spec) VALUES ($1, 'asg_1', $2, $3, $4, '{}')", [u, `tkt_${u}`, `trg_${u}`, `task_${u}`])
+    const ids = plan.map((_, i) => `task_${u}:${i + 1}`)
+    for (const id of ids) await t.db.query('INSERT INTO bot_project_task_updates(org_user_id, task_id, event_id, event) VALUES ($1, $2, $3, $4)',
+      [u, `task_${u}`, id, { id, kind: 'report', state: 'working', final: false, text: id }])
+    const heard: any[] = []
+    const e = engine(2, u)
+    e.sock.onRequest = async (m, p) => {
+      if (m === 'replica.apply') return { applied: 0 }
+      if (m !== 'task.update') return {}
+      heard.push(p)
+      const answer = plan[heard.length - 1] ?? 'retry'
+      if (answer === 'retry') return { rpcError: { code: -32020, message: 'replication is not up yet' } }
+      return { ok: true, replicated: answer === 'replicated' }
+    }
+    try {
+      assert.ok(ok(await e.answer), 'attached')
+      await settle(2, u)
+      const acked = (await t.db.query('SELECT event_id FROM bot_project_task_updates WHERE org_user_id = $1 AND acked ORDER BY seq', [u])).rows.map(r => r.event_id)
+      const firstNot = plan.findIndex(a => a !== 'replicated'), through = firstNot < 0 ? plan.length : firstNot
+      assert.deepEqual(acked, ids.slice(0, through), `answers ${JSON.stringify(plan)}: only updates the engine replicated are taken, up to the first it did not`)
+      assert.ok(heard.length >= Math.min(plan.length, through + 1), 'the first update not replicated was sent')
+      assert.deepEqual(heard.slice(0, through + 1).map(h => h.event?.id), ids.slice(0, through + 1), 'sent in queue order')
+      assert.ok(heard.every(h => h.requireReplica === true), 'every update asks the engine to replicate it first')
+    } finally { await hangUpAll([e.sock]) }
+  }), { numRuns: 25 })
+})
+
+test('the rows the change stream refused from the cloud engine go back to it with the stream\'s version, after one fresh lease (B113)', { skip: skipWithoutPg }, async () => {
+  // n changes; refused: those the stream refuses under the cloud's lease; renewed: a fresh lease could be taken;
+  // still: of the refused, those it refuses again under the fresh lease.
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 4 }).chain(n => fc.tuple(fc.constant(n), fc.subarray([...Array(n).keys()]))).chain(([n, refused]) =>
+    fc.tuple(fc.constant(n), fc.constant(refused), fc.boolean(), fc.subarray(refused))), async ([n, refused, renewed, still]) => {
+    const { u, e } = await attached()
+    const changes = Array.from({ length: n }, (_, i) => ({ table: 'note', pk: `k${i}`, op: 'upsert', row: { v: i }, at: '2026-01-01T00:00:00Z' }))
+    const posts: string[] = []
+    lease = async (_u, renew) => renew ? (renewed ? 'lease2' : undefined) : 'lease1'
+    sync = async (_u, _m, path, b) => {
+      if (path !== '/v1/sync/bot/changes') return syncDefault()
+      posts.push(b.lease_token)
+      const no = b.lease_token === 'lease1' ? refused : still
+      const keys = b.changes.map((c: any) => Number(c.pk.slice(1)))
+      return { changes: keys.filter((k: number) => !no.includes(k)).map((k: number) => ({ seq: k })),
+        conflicts: keys.filter((k: number) => no.includes(k)).map((k: number) => ({ table: 'note', pk: `k${k}`, current: { v: `stream${k}` } })) }
+    }
+    try {
+      const a = await call(e, 'replica.push', { changes })
+      assert.equal(a.result?.ok, true, JSON.stringify(a))
+      const left = !refused.length ? [] : renewed ? still : refused
+      const want = left.map(k => ({ table: 'note', pk: `k${k}`, current: { v: `stream${k}` } }))
+      assert.deepEqual(a.result.restore ?? [], want, `refused ${JSON.stringify(refused)}, fresh lease ${renewed}, refused again ${JSON.stringify(still)}`)
+      assert.deepEqual(posts, refused.length && renewed ? ['lease1', 'lease2'] : ['lease1'])
+    } finally { sync = syncDefault; lease = async () => undefined; await hangUpAll([e.sock]) }
+  }), { numRuns: 30 })
+})
+
+test('a queued project plan.update reaches the cloud engine as { id, change } of the dispatch Ticket; lifecycle commands keep their params (B135)', { skip: skipWithoutPg }, async () => {
+  const control = fc.record({
+    method: fc.constantFrom('plan.update', 'plan.update', 'thread.stop', 'thread.closed'),
+    ticket: fc.constantFrom('tkt_a', 'tkt_b'),
+    change: fc.oneof(fc.constant({ kind: 'start' }), fc.record({ kind: fc.constant('return'), reason: fc.constantFrom('blocked', 'wrong owner') })),
+    applied: fc.boolean()
+  })
+  await fc.assert(fc.asyncProperty(fc.array(control, { minLength: 1, maxLength: 4 }), async drawn => {
+    const controls: any[] = JSON.parse(JSON.stringify(drawn)) // plain objects, as they come back from the database
+    const heard: { method: string, params: any }[] = []
+    const { u, e } = await attached(0, async (m, p) => {
+      if (m === 'replica.apply') return { applied: 0 }
+      heard.push({ method: m, params: p })
+      if (m === 'plan.update') { const c = controls[heard.length - 1]; return c.applied ? { applied: true } : { applied: false, reason: 'stale' } }
+      return { ended: [] }
+    })
+    try {
+      // Queued as the bot host's projectControl stores a project command (one bot_triggers row per command, in order).
+      const queued = controls.map((c, i) => ({ event_id: `pe_${u}_${i}`, method: c.method, params: {
+        thread: { source: 'org', id: `project:${u}` }, eventId: `pe_${u}_${i}`, expectedTriggerId: `trg_${u}`, expectedTicketId: c.ticket,
+        generation: 1, at: '2026-01-01T00:00:00Z', ...(c.method === 'plan.update' ? { change: c.change } : c.method === 'thread.stop' ? { reason: 'stopped' } : { outcome: 'closed' }) } }))
+      for (const q of queued) await t.db.query("INSERT INTO bot_triggers(org_user_id, trigger_id, trigger, project_control) VALUES ($1, $2, '{}', $3)", [u, `ctl_${q.event_id}`, q])
+      hosts[0].flush(u); await settle(0, u)
+      const what = JSON.stringify(controls)
+      assert.deepEqual(heard.map(h => h.method), controls.map(c => c.method), `${what}: every control reaches the engine, in order`)
+      heard.forEach((h, i) => assert.deepEqual(h.params, controls[i].method === 'plan.update' ? { id: controls[i].ticket, change: controls[i].change } : queued[i].params,
+        `${what}: control ${i} (${h.method})`))
+      const done = (await t.db.query("SELECT count(*)::int AS n FROM bot_triggers WHERE org_user_id = $1 AND project_control IS NOT NULL AND done", [u])).rows[0].n
+      assert.equal(done, controls.length, `${what}: an answer, applied or not, settles the control`)
+    } finally { await hangUpAll([e.sock]) }
+  }), { numRuns: 25 })
 })

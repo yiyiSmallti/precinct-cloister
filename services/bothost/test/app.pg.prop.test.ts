@@ -6,8 +6,18 @@
 //       callback), so an old card could take the bot away from a device the member chose afterwards
 //   B30 the active device could post the outbox of a turn that a switch had cancelled (and requeued), or of a turn
 //       given to another instance: only an open (or already closed) turn of this instance is answered
+//   B28 a transaction that published to the active device and then to all of the member's devices (a turn, then the
+//       offline notice) took the per-device publish locks out of device order, so it deadlocked with a concurrent
+//       publish to all devices: every publisher now takes all of the member's device locks in device order first
+//   B29 while a turn was already out to the active device, a new message produced no offline notice for a device that
+//       had gone offline meanwhile
 //   B65 a business token outlives its sandbox by up to an hour and still launched tasks and posted deliveries for a
 //       member who had left; and a task created while the departure was committing kept running
+//   B114 resuming a member's project task from its public task card took the device-lease path; it must resume the
+//        recorded run through the orchestrator's project endpoint, and only while the dispatch is still current
+//   B135 (1) a dispatch for a project Issue moved the workspace lease to the task before checking the Issue, so a
+//        refused dispatch left the device without its lease; (2) a member whose cloud bot was active and had already
+//        run lost it to the first device they registered (it became primary)
 // Sync and the orchestrator are one in-test HTTP stub server: it confirms the revision, hands over the lease, creates
 // the task and records cancels. The departure "commits while the task is being created" by setting left_at from the
 // stub while bothost waits on the revision check.
@@ -18,13 +28,13 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
 import fc from 'fast-check'
-import { freshDb, orgSigner, skipWithoutPg, type TestDb } from '../../access/test/pg-harness.ts'
+import { freshDb, orgSigner, skipWithoutPg, waitForLockWaiters, type TestDb } from '../../access/test/pg-harness.ts'
 
 let t: TestDb, app: any, bot: any, server: Server
 const org = orgSigner()
 const biz = generateKeyPairSync('ed25519')
 let leases = 0
-const stub = { cancels: [] as string[], created: [] as string[], duringRevision: async (_user: string) => {} }
+const stub = { cancels: [] as string[], created: [] as string[], calls: [] as { method: string; url: string; body: any }[], duringRevision: async (_user: string) => {} }
 
 function bizToken(sub: string, scope: string) {
   const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
@@ -35,13 +45,14 @@ function bizToken(sub: string, scope: string) {
 
 before(async () => {
   if (skipWithoutPg) return
-  t = await freshDb(['sync', 'orchestrator', 'bothost'])
+  t = await freshDb(['sync', 'orchestrator', 'bothost', 'project'])
   server = createServer((req, res) => {
     let raw = ''
     req.on('data', c => { raw += c })
     req.on('end', async () => {
       const send = (code: number, body?: unknown) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.end(body === undefined ? '' : JSON.stringify(body)) }
       const url = req.url ?? ''
+      stub.calls.push({ method: req.method ?? '', url, body: raw ? JSON.parse(raw) : undefined })
       if (/\/revisions\/\d+$/.test(url)) { await stub.duringRevision(String(req.headers['x-cloister-on-behalf-of'])); return send(200, { revision: 1 }) }
       if (url.endsWith('/transfer') || url.endsWith('/reclaim')) return send(200, { lease_token: `lt_${++leases}`, generation: leases, state: 'held' })
       if (url.startsWith('/v1/leases/')) return send(404, { error: 'not_found' })
@@ -61,6 +72,8 @@ before(async () => {
     orchestratorUrl: base, syncUrl: base, dshVersion: '1.0.0', businessTokenTtlS: 600, presenceWindowS: 90, dailyHostPort: 0,
     dailyIdleS: 600, handOverS: 1, scheduleTickMs: 60_000, scheduleLateS: 600, localTasks: 'off', localTaskAnswerS: 600, timezone: 'Asia/Shanghai'
   }
+  const { ensureEdition } = await import('@precinct/cloister-access/policy')
+  await ensureEdition(t.db)
   ;({ app, bot } = buildApp({ cfg: cfg as any, db: t.db, events: new EventHub(t.db, t.url) }))
   await app.ready()
 })
@@ -172,4 +185,171 @@ test('each offline notice switches the bot back to the cloud once; a repeated or
       assert.equal(active, model, `after ${o.op} ${o.op === 'press' ? notices[o.i % notices.length] : ''}`)
     }
   }), { numRuns: 30 })
+})
+
+// ---------- device publishes and the offline notice (B28, B29) ----------
+const PUBLISH_LOCK = 727003
+async function withDevices(count: number, active: number) {
+  const u = await user(false)
+  const devs = Array.from({ length: count }, (_, i) => `${u}-d${i}`)
+  for (const d of devs) await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [d, u])
+  await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, device_id, state) VALUES ($1, $2, 'device', $3, 'active')", [`bi_${devs[active]}`, u, devs[active]])
+  return { u, devs }
+}
+const delivered = async (dev: string) => (await t.db.query('SELECT event FROM device_events WHERE device_id = $1 ORDER BY id', [dev])).rows.map(r => r.event)
+const trig = (u: string, k: number) => ({ id: `trg_${u}_${k}`, source: 'client', threads: [{ source: 'client', id: 'main' }], actor: { source: 'client', id: u }, human: true, at: new Date().toISOString(), text: `m${k}` })
+
+test('publishes to a member\'s devices never deadlock, and every device gets every event, however a turn and broadcasts interleave (B28)', { skip: skipWithoutPg }, async () => {
+  const { tx } = await import('@precinct/cloister-access/db')
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 4 }), fc.nat(), fc.integer({ min: 1, max: 2 }), async (count, a, casts) => {
+    const active = 1 + (a % (count - 1)) // not the first device in device order
+    const { u, devs } = await withDevices(count, active)
+    // Hold the first device's publish lock so every publisher queues on it, broadcasts first, then the turn.
+    const holder = await t.db.connect()
+    await holder.query('BEGIN')
+    await holder.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, devs[0]])
+    const runs: Promise<unknown>[] = []
+    try {
+      for (let i = 0; i < casts; i++) {
+        runs.push(tx(t.db, c => bot.toUser(c, u, { type: 'outbox.message', message: { id: `cast_${u}_${i}` } })))
+        await waitForLockWaiters(t.db, i + 1)
+      }
+      // A message for the member: a turn to the active (offline) device, then the offline notice to all devices.
+      runs.push(tx(t.db, c => bot.route(c, u, trig(u, 0))))
+      await waitForLockWaiters(t.db, casts + 1)
+    } finally { await holder.query('COMMIT'); holder.release() }
+    const results = await Promise.allSettled(runs)
+    assert.deepEqual(results.map(r => r.status === 'rejected' ? String((r.reason as Error).message) : 'ok'), runs.map(() => 'ok'), 'no publisher failed')
+    for (const [i, d] of devs.entries()) {
+      const evs = await delivered(d)
+      const casted = evs.filter(e => e.type === 'outbox.message' && String(e.message?.id).startsWith('cast_')).map(e => e.message.id).sort()
+      assert.deepEqual(casted, Array.from({ length: casts }, (_, k) => `cast_${u}_${k}`), `device ${i} got every broadcast`)
+      assert.equal(evs.filter(e => e.type === 'outbox.message' && String(e.message?.id).startsWith('out_offline')).length, 1, `device ${i} got the offline notice`)
+      assert.equal(evs.filter(e => e.type === 'bot.turn').length, i === active ? 1 : 0, 'the turn went to the active device only')
+    }
+  }), { numRuns: 15 })
+})
+
+test('every offline spell of the active device gets one notice when messages wait on it, whether or not a turn is already out (B29)', { skip: skipWithoutPg }, async () => {
+  const { tx } = await import('@precinct/cloister-access/db')
+  const op = fc.constantFrom('message', 'offline', 'online', 'answer')
+  await fc.assert(fc.asyncProperty(fc.array(op, { minLength: 1, maxLength: 8 }), async ops => {
+    const { u, devs: [dev] } = await withDevices(1, 0)
+    const now = Math.floor(Date.now() / 1000)
+    const auth = { authorization: `Bearer ${org.signer.sign({ iss: 'cloister', sub: u, org_id: 'org1', device_id: dev, policy_version: 1, iat: now, exp: now + 600, jti: `j${u}` })}` }
+    await t.db.query('INSERT INTO device_presence(device_id, seen_at) VALUES ($1, now())', [dev])
+    // The model: one notice per offline spell in which a message waits; the device answering ends the spell.
+    let online = true, noticed = false, expected = 0, k = 0
+    for (const o of ops) {
+      if (o === 'offline' || o === 'online') {
+        online = o === 'online'
+        await t.db.query(`UPDATE device_presence SET seen_at = now() - interval '${online ? 0 : 1} hour' WHERE device_id = $1`, [dev])
+      } else if (o === 'message') {
+        await tx(t.db, c => bot.route(c, u, trig(u, ++k)))
+        if (!online && !noticed) { noticed = true; expected++ }
+      } else {
+        const turn = (await t.db.query("SELECT turn_id FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [u])).rows[0]?.turn_id
+        if (!turn) continue
+        const r = await app.inject({ method: 'POST', url: '/v1/bot/outbox', headers: auth,
+          payload: { turn_id: turn, messages: [{ id: `ans_${u}_${k}_${turn}`, channel: { source: 'client', thread: 'main', address: {} }, text: 'done', kind: 'acknowledgement', at: new Date().toISOString() }] } })
+        assert.equal(r.statusCode, 200, r.body)
+        // The answer ends the spell; the next turn (if messages wait) goes out in the same request.
+        noticed = false
+        const waiting = (await t.db.query('SELECT count(*)::int AS n FROM bot_triggers WHERE org_user_id = $1 AND NOT done', [u])).rows[0].n
+        if (!online && waiting) { noticed = true; expected++ }
+      }
+    }
+    const notices = (await t.db.query("SELECT count(*)::int AS n FROM bot_outbox WHERE org_user_id = $1 AND message_id LIKE 'out_offline%'", [u])).rows[0].n
+    assert.equal(notices, expected, `ops ${JSON.stringify(ops)}`)
+  }), { numRuns: 60, examples: [[['message', 'offline', 'message']]] })
+})
+
+const orgAuth = (u: string, dev: string) => {
+  const now = Math.floor(Date.now() / 1000)
+  return { authorization: `Bearer ${org.signer.sign({ iss: 'cloister', sub: u, org_id: 'org1', device_id: dev, policy_version: 1, iat: now, exp: now + 600, jti: `j${u}${++n}` })}` }
+}
+
+/** A dispatch through POST /v1/tasks for an Issue of the caller (own) or of someone else, in the given state. */
+async function dispatchFor(state: string, own: boolean) {
+  stub.duringRevision = async () => {}
+  const u = await user(false), other = await user(false)
+  const issue = `iss_${n}`
+  await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2) ON CONFLICT DO NOTHING', [`pj_${u}`, u])
+  await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation)
+    VALUES ($1, $2, $3, $4, 't', 'b', 'file', true, $5, 1)`, [issue, `pj_${u}`, u, own ? u : other, state])
+  const from = stub.calls.length
+  const r = await app.inject({ method: 'POST', url: '/v1/tasks', headers: { authorization: `Bearer ${bizToken(u, 'task.launch')}` },
+    payload: { ...taskBody(`ws${n}`), ticket_id: `tkt_${n}`, issue_id: issue } })
+  return { r, moved: stub.calls.slice(from).filter(c => c.url.endsWith('/transfer')).length }
+}
+
+test('a dispatch for a project Issue that is refused leaves the workspace lease with the device: the Issue is checked before the lease moves (B135)', { skip: skipWithoutPg }, async () => {
+  const refusedCase = fc.oneof(
+    fc.tuple(fc.constantFrom('pending', 'awaiting', 'assigned', 'closed', 'completed'), fc.boolean()),
+    fc.tuple(fc.constantFrom('running', 'waiting', 'blocked', 'review'), fc.constant(false)))
+  await fc.assert(fc.asyncProperty(refusedCase, async ([state, own]) => {
+    const { r, moved } = await dispatchFor(state, own)
+    const what = `issue ${state}, ${own ? 'own' : 'someone else\'s'}: ${r.statusCode} ${r.body}`
+    assert.equal(r.statusCode, own ? 409 : 403, what)
+    assert.equal(moved, 0, `${what}: the lease moved`)
+  }), { numRuns: 30 })
+})
+
+test('a dispatch for a started Issue of the caller launches its cloud task', { skip: 'NEW BUG: POST /v1/tasks with issue_id for a started Issue always answers 400 after moving the lease and giving it back: the task-spec schema requires lease_token "" for a task with project, and this path puts the transferred lease token in; counterexample: ["running",true] -> 400 task-spec: /lease_token must be equal to constant' }, async () => {
+  await fc.assert(fc.asyncProperty(fc.constantFrom('running', 'waiting', 'blocked', 'review'), async state => {
+    const { r, moved } = await dispatchFor(state, true)
+    assert.equal(r.statusCode, 201, `issue ${state}: ${r.body}`)
+    assert.equal(moved, 1)
+  }), { numRuns: 8 })
+})
+
+test('a member\'s first device becomes primary only when their cloud bot has not run yet (B135)', { skip: skipWithoutPg }, async () => {
+  await fc.assert(fc.asyncProperty(fc.constantFrom('none', 'unused', 'runner', 'turn'), async cloud => {
+    const u = await user(false), dev = `${u}-d1`
+    await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [dev, u])
+    if (cloud !== 'none') await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`bi_cloud_${u}`, u])
+    if (cloud === 'runner') await t.db.query("INSERT INTO bot_daily_runners(org_user_id, runner_id) VALUES ($1, 'run_1')", [u])
+    if (cloud === 'turn') await t.db.query("INSERT INTO bot_turns(turn_id, org_user_id, instance_id, state, closed_at) VALUES ($1, $2, $3, 'done', now())", [`turn_${u}`, u, `bi_cloud_${u}`])
+    const r = await app.inject({ method: 'POST', url: '/v1/bot/instances', headers: orgAuth(u, dev), payload: { device_id: dev, display_name: 'pc' } })
+    assert.equal(r.statusCode, 201, r.body)
+    const active = (await t.db.query("SELECT kind FROM bot_instances WHERE org_user_id = $1 AND state = 'active'", [u])).rows.map(x => x.kind)
+    assert.deepEqual(active, [cloud === 'runner' || cloud === 'turn' ? 'cloud' : 'device'], `cloud bot ${cloud}`)
+  }), { numRuns: 12 })
+})
+
+test('a project task resumes from its task card through the project endpoint, and only while its dispatch is current (B114)', { skip: skipWithoutPg }, async () => {
+  // What changed since the task paused: nothing, or one thing that makes its dispatch no longer current.
+  const change = fc.constantFrom('none', 'cancelled', 'stopped', 'reassigned', 'closed', 'not a member', 'offer withdrawn')
+  await fc.assert(fc.asyncProperty(change, async what => {
+    const u = await user(false), dev = `${u}-d1`, pj = `pj_${u}`, issue = `iss_${u}`, tkt = `tkt_${u}`, trg = `trg_${u}`, task = `task_${u}`
+    await t.db.query("INSERT INTO devices(device_id, org_user_id, name, platform, state) VALUES ($1, $2, 'pc', 'linux', 'approved')", [dev, u])
+    await t.db.query('INSERT INTO projects(id, name, owner_id) VALUES ($1, $1, $2)', [pj, u])
+    if (what !== 'not a member') await t.db.query("INSERT INTO project_members(project_id, user_id, role) VALUES ($1, $2, 'owner')", [pj, u])
+    await t.db.query(`INSERT INTO issues(id, project_id, creator, assignee, title, body, kind, review, state, generation, ticket_id, trigger_id)
+      VALUES ($1, $2, $3, $3, 't', 'b', 'file', true, $4, 1, $5, $6)`, [issue, pj, u, what === 'closed' ? 'closed' : 'running', tkt, trg])
+    // The cloud offer the assignee accepted (a project task runs in the cloud for an accepted cloud offer).
+    await t.db.query("INSERT INTO project_assignment_offers(issue_id, generation, assignee, status, mode) VALUES ($1, 1, $2, $3, 'cloud')", [issue, u, what === 'offer withdrawn' ? 'cancelled' : 'running'])
+    await t.db.query('INSERT INTO bot_change_heads(org_user_id, last_seq) VALUES ($1, 1)', [u])
+    await t.db.query('INSERT INTO bot_changes(org_user_id, seq, change) VALUES ($1, 1, $2)', [u,
+      { table: 'ticket', op: 'upsert', pk: tkt, row: { value: JSON.stringify({ id: tkt, origin: { triggerId: trg }, assignments: [{ id: 'asg_1' }, ...(what === 'reassigned' ? [{ id: 'asg_2' }] : [])] }) } }])
+    await t.db.query(`INSERT INTO bot_project_dispatches(project_id, issue_id, generation, org_user_id, trigger_id, after_seq, ticket_id, terminal_event_id, assignment)
+      VALUES ($1, $2, 1, $3, $4, 0, $5, $6, '{}')`, [pj, issue, u, trg, tkt, what === 'stopped' ? 'evt_stop' : null])
+    await t.db.query(`INSERT INTO bot_project_tasks(org_user_id, assignment_id, ticket_id, trigger_id, task_id, spec, launched, cancel_requested)
+      VALUES ($1, 'asg_1', $2, $3, $4, '{}', true, $5)`, [u, tkt, trg, task, what === 'cancelled'])
+    const spec = { task_id: task, org_id: 'org1', org_user_id: u, workspace_id: pj, ticket_id: tkt, executor: { kind: 'cloud', tier: 'standard' },
+      project: { project_id: pj, issue_id: issue, generation: 1, kind: 'file', assignment_id: 'asg_1' } }
+    await t.db.query("INSERT INTO tasks(task_id, org_user_id, workspace_id, spec, state, session_id, run, snapshot_id) VALUES ($1, $2, $3, $4, 'paused', 's', 2, 'snap_1')", [task, u, pj, spec])
+    const from = stub.calls.length
+    const r = await app.inject({ method: 'POST', url: `/v1/tasks/${task}/resume`, headers: orgAuth(u, dev), payload: {} })
+    const calls = stub.calls.slice(from)
+    const resumed = calls.filter(c => c.url === `/internal/v1/tasks/${task}/project/resume`)
+    if (what === 'none') {
+      assert.ok(r.statusCode < 300, r.body)
+      assert.deepEqual(resumed.map(c => c.body), [{ project_id: pj, issue_id: issue, assignment_id: 'asg_1', expected_run: 2 }], 'the recorded run resumes through the project endpoint')
+    } else {
+      assert.equal(r.statusCode, 404, `${what}: ${r.body}`)
+      assert.equal(resumed.length, 0, what)
+    }
+    assert.deepEqual(calls.filter(c => c.url.startsWith('/v1/leases/')).map(c => c.url), [], `${what}: no workspace lease is touched`)
+  }), { numRuns: 18 })
 })

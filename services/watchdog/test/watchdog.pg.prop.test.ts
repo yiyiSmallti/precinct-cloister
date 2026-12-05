@@ -10,14 +10,21 @@
 //       retry's 409 skipped it): never audited, the owner never told
 //   B67 (watchdog part) a failed attempt's backoff was counted from when its transaction began
 //   B92 a quiet-ticket notice the bot host could not take at once went out later even when the ticket had moved on
+//   B93 the ticket projection took a member's stream head from before its lock and set the cursor to it whatever it
+//       read: a stream purged meanwhile (a member who left and joined again starts over at seq 1) had its new rows
+//       skipped up to the old head. The purge is sync's own DELETE /v1/sync/bot (its buildApp, through inject).
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
 import fc from 'fast-check'
-import { freshDb, skipWithoutPg, type TestDb } from '../../access/test/pg-harness.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { freshDb, orgSigner, skipWithoutPg, type TestDb } from '../../access/test/pg-harness.ts'
 
-let t: TestDb, server: Server, wd: any
+let t: TestDb, server: Server, wd: any, sync: any, blobDir: string
+const SYNC_TOKEN = 'svc-sync-for-tests'
 type PausePlan = 'ok' | 'fail' | 'lost'
 type TellPlan = 'ok' | 'fail' | number
 /** Per task (or ticket): what the next calls do, and what was asked. */
@@ -62,8 +69,15 @@ before(async () => {
   const { Watchdog } = await import('../src/watchdog.ts')
   wd = new Watchdog({ databaseUrl: t.url, serviceToken: 'k', orchestratorUrl: base, bothostUrl: base, tickMs: 1000, repeatN: 5, stallS: 60,
     ticketSilentS: 60, ticketTurnsN: 8, presenceWindowS: 60, healthMs: 1000, healthFails: 3, targets: {} } as any, t.db, () => {})
+  blobDir = mkdtempSync(join(tmpdir(), 'wd-prop-'))
+  const { buildApp } = await import('../../sync/src/app.ts')
+  const { BlobStore } = await import('../../sync/src/blobs.ts')
+  const { EventHub } = await import('@precinct/cloister-access/events')
+  sync = buildApp({ cfg: { port: 0, host: '127.0.0.1', databaseUrl: t.url, orgId: 'org1', tokenKeyPem: orgSigner().publicPem, blobDir, blobMaxBytes: 1 << 20, leaseTtlS: 600, serviceToken: SYNC_TOKEN } as any,
+    db: t.db, events: new EventHub(t.db, t.url), blobs: new BlobStore(blobDir) })
+  await sync.ready()
 })
-after(async () => { if (skipWithoutPg) return; server?.close(); await t?.drop() })
+after(async () => { if (skipWithoutPg) return; server?.close(); await sync?.close(); await t?.drop(); if (blobDir) rmSync(blobDir, { recursive: true, force: true }) })
 
 let n = 0
 /** A cloud task running in `run` that has been silent for an hour: a stall finding. */
@@ -172,5 +186,48 @@ test('a quiet-ticket notice the bot host could not take goes out later only whil
     assert.equal(notices.length, since === 'nothing' ? 1 : 0, `ticket ${since} while the bot host was away: ${JSON.stringify(notices)}`)
     const states = (await t.db.query('SELECT state FROM watchdog_ticket_actions WHERE org_user_id = $1', [user])).rows.map(r => r.state)
     assert.deepEqual(states, [since === 'nothing' ? 'done' : 'dropped'])
+  }), { numRuns: 25 })
+})
+
+test('a member\'s stream purged while the watchdog projects others is projected from its new start: no new row is skipped (B93)', { skip: skipWithoutPg }, async () => {
+  // old: the changes each member's stream had before the purge; fresh: the changes of the victim's new stream written
+  // before its projection runs; later: the ones written after it.
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 5 }), fc.integer({ min: 0, max: 3 }), async (old, fresh, later) => {
+    const users = [`p${++n}`, `p${++n}`]
+    for (const u of users) await change(u, `${u}_t0`, ticket('as1', '2026-01-01T00:00:00Z'))
+    await wd.tickets()
+    for (const u of users) {
+      await change(u, `${u}_t0`, ticket('as1', '2026-01-01T01:00:00Z'))
+      for (let i = 1; i < old; i++) await change(u, `${u}_t${i}`, ticket('as1', '2026-01-01T00:00:00Z'))
+    }
+    // The watchdog projects the members in the order its own query lists them: the first one is held up on its ticket
+    // row, the second is purged and starts a new stream meanwhile.
+    const order = (await t.db.query(`SELECT h.org_user_id FROM bot_change_heads h LEFT JOIN watchdog_bot_cursor c USING (org_user_id)
+      WHERE h.last_seq > COALESCE(c.last_seq, 0)`)).rows.map(r => r.org_user_id).filter(u => users.includes(u))
+    assert.equal(order.length, 2)
+    const [held, victim] = order
+    const holder = await t.db.connect()
+    let tick: Promise<void> | undefined
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT 1 FROM watchdog_bot_tickets WHERE org_user_id = $1 AND ticket_id = $2 FOR UPDATE', [held, `${held}_t0`])
+      tick = wd.tickets()
+      for (const end = Date.now() + 5000; ; await new Promise(r => setTimeout(r, 5))) {
+        const w = (await t.db.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%watchdog_bot_tickets%' AND pid <> pg_backend_pid()")).rowCount
+        if (w) break
+        assert.ok(Date.now() < end, 'the projection of the first member waits on its ticket row')
+      }
+      const r = await sync.inject({ method: 'DELETE', url: '/v1/sync/bot', headers: { authorization: `Bearer ${SYNC_TOKEN}`, 'x-cloister-on-behalf-of': victim } })
+      assert.equal(r.statusCode, 200, r.body)
+      for (let i = 0; i < fresh; i++) await change(victim, `${victim}_n${i}`, ticket('as1', '2026-01-01T00:00:00Z'))
+    } finally { await holder.query('COMMIT'); holder.release() }
+    await tick
+    for (let i = fresh; i < fresh + later; i++) await change(victim, `${victim}_n${i}`, ticket('as1', '2026-01-01T00:00:00Z'))
+    await wd.tickets(); await wd.tickets()
+    const projected = (await t.db.query('SELECT ticket_id FROM watchdog_bot_tickets WHERE org_user_id = $1 ORDER BY ticket_id', [victim])).rows.map(r => r.ticket_id)
+    const want = Array.from({ length: fresh + later }, (_, i) => `${victim}_n${i}`).sort()
+    assert.deepEqual(projected, want, `old ${old}, fresh ${fresh}, later ${later}: every ticket of the new stream is projected`)
+    const cursor = (await t.db.query('SELECT last_seq FROM watchdog_bot_cursor WHERE org_user_id = $1', [victim])).rows[0]?.last_seq
+    assert.equal(Number(cursor), fresh + later, 'the cursor is where the new stream ends')
   }), { numRuns: 25 })
 })
