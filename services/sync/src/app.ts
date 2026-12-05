@@ -312,7 +312,7 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const ws = workspaceParam(req)
     const n = params(req).n
     const r = n === 'latest'
-      ? await db.query(`SELECT ${REV_COLS} FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1`, [a.user, ws])
+      ? await db.query(`SELECT ${REV_COLS} FROM (SELECT * FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 ORDER BY revision DESC LIMIT 1) r`, [a.user, ws])
       : await db.query(`SELECT ${REV_COLS} FROM revisions WHERE org_user_id = $1 AND workspace_id = $2 AND revision = $3`, [a.user, ws, int(n, 'revision')])
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'revision not found')
     return reply.type(JSON_TYPE).send(revisionJson(r.rows[0]))
@@ -421,7 +421,9 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const limit = Math.min(Math.max(int(query(req).limit, 'limit', 500), 1), PAGE_MAX)
     // The changes go out as the database's JSON text of them (a page is up to a thousand records), not parsed and written
     // again. The seq in a change is the server's, the row's (bigint, as text here).
-    const r = await db.query('SELECT change::text AS change, seq FROM bot_changes WHERE org_user_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [a.user, after, limit])
+    // The limit first, then the text: a sort before the limit would otherwise turn every matching row into text.
+    const r = await db.query(`SELECT change::text AS change, seq FROM (SELECT change, seq FROM bot_changes WHERE org_user_id = $1 AND seq > $2
+      ORDER BY seq LIMIT $3) c ORDER BY seq`, [a.user, after, limit])
     const last = r.rows.length ? r.rows.at(-1).seq : String(after)
     return reply.type(JSON_TYPE).send(`{"changes":[${r.rows.map(x => x.change).join(',')}],"last_seq":${last}}`)
   })
