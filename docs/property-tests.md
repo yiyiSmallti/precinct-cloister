@@ -1,0 +1,182 @@
+# 属性测试清单（precinct-cloister）
+
+本文件列出 origin/main 上修过的每一个缺陷，以及覆盖它的属性测试，或不写的原因。
+
+## 约定
+
+- 编号 B01–B146 按 origin/main 上的提交时间排序。来源是提交短哈希和 PR 号。
+- **不在 main 上的修复：无。** 远端各分支都已 squash 合入 main；对它们改过的文件，分支头与 squash 提交内容一致。
+- JS/TS 属性测试用 fast-check（devDependency）+ node:test，文件名 `*.prop.test.*`，放在被测代码旁的 `test/` 目录。
+- 运行方式：`node --test <file>`（Node 22 直接跑 .ts）。每个性质都用固定次数，几秒内跑完；失败时 fast-check 打印种子与收缩后的反例。
+- 回退验证（“已回退验证”一列）：把该修复撤回（`git apply -R` 或手工撤回该处），确认属性失败并记下收缩后的反例；再恢复代码，确认属性通过。
+  - 撤回只在工作区临时做，没有提交。
+- **测试专用的替身。** 有的依赖在本环境装不上（`ws`、cloister-mcp 依赖的 `@modelcontextprotocol/sdk`、`express`：registry.npmmirror.com 被代理拒绝），测试里用模块解析钩子替代，只在测试里生效：
+  - `services/bothost/test/ws-fallback.ts` 替代 `ws`。
+  - `services/gitea-mcp/test/sdk-errors-fallback.mjs` 替代 SDK 的错误类。
+- **auth.mjs 的两个特殊处理。** `services/cloister-mcp/auth.mjs` 导入时要 express 与 SDK，因此：
+  - redirect-policy 测试从源文件中截取 `loopbackRedirect` 到 `clientRedirect` 之间的函数源码来执行，测的仍是产品代码原文。
+  - B123 测试直接调用 `services/gitea-mcp/oauth-store.mjs`（修复所在），交换流程按 auth.mjs `exchangeRefreshToken` 的步骤在测试里重写。
+- 本次未发现新缺陷（没有在未改动的 main 上失败的属性）。
+
+## 运行
+
+```sh
+node --test contracts/test/*.prop.test.ts fake/test/*.prop.test.ts services/bothost/test/*.prop.test.ts \
+  services/project/test/*.prop.test.ts services/watchdog/test/*.prop.test.ts \
+  services/cloister-mcp/test/*.prop.test.mjs services/gitea-mcp/test/*.prop.test.mjs
+```
+
+共 12 个文件、25 个测试，约 4 秒。fast-check 作为 devDependency 加在根和 contracts、fake、bothost、project、watchdog 的 package.json 里；cloister-mcp/gitea-mcp 没有自己的 package.json，用根的。
+
+统计：main 上的修复 146 条（不在 main 上 0 条）；有属性测试且回退验证过的 31 条；排除（e2e/CI/部署/样式/检查工具）22 条；其余 93 条不可属性测试，原因见表。
+
+## 清单
+
+| 编号 | 来源 | 缺陷 | 属性测试（文件 :: 测试名）或不写的原因 | 已回退验证 |
+|---|---|---|---|---|
+| B01 | d28d0a6 (#1) | 假端点 bot 变更推送里客户端给的 seq/kind/bot_user_id 盖过了服务端分配的值（fake/server.ts） | `fake/test/fake.prop.test.ts` :: bot changes: the server numbers and attributes every accepted change; non-holders only insert history rows（只覆盖假端点一侧；services/sync 一侧在 Postgres 的 SQL 里，未写） | 是（假端点一侧）：手工回退（...ch 放到最后）失败：非持有方插入 memory 行带 bot_user_id:"u1"，被客户端值盖过 |
+| B02 | d28d0a6 (#1) | 假端点追加会话流时只在读请求体之前查租约，读完请求体后租约可能已换人（fake/server.ts） | `fake/test/fake.prop.test.ts` :: a stream append is checked against the lease as it is once the body has arrived | 是：手工回退（先查租约再读请求体）失败：[true,1]，上传中途租约转走后仍 200 |
+| B03 | d28d0a6 (#1) | bot_changes_push 的 insert/update 可以不带 row（contracts/v1 + fake/server.ts） | `contracts/test/schemas.prop.test.ts` :: bot_changes_push: insert and update need their row, delete does not | 是：手工回退（删 if/then）失败：op=insert 无 row 被接受 |
+| B04 | d28d0a6 (#1) | 客户端 Trigger、按钮 Trigger、Outbox 的幂等键不分用户，别人的同名键会撞上（fake/server.ts） | `fake/test/fake.prop.test.ts` :: client messages: one Trigger per user and client_msg_id, with a bounded id | 是：手工回退（id 与去重都不含用户）失败：另一用户先发过同一 client_msg_id，本用户的消息被吞 |
+| B05 | d28d0a6 (#1) | Trigger id 由客户端输入拼成，长度无界（fake/server.ts） | `fake/test/fake.prop.test.ts` :: client messages: one Trigger per user and client_msg_id, with a bounded id | 是：手工回退（id 直接拼 client_msg_id）失败：128 字符 client_msg_id 生成的 id 超出契约（响应校验 500） |
+| B06 | d28d0a6 (#1) | biz:task.launch 的回送设备没有固定为持有租约的设备（fake/server.ts） | `fake/test/fake.prop.test.ts` :: a task launched with a business token gives the lease back to the device that held it | 是：手工回退（device: a.device）失败：["biz","finished"]，租约留在任务上 |
+| B07 | d28d0a6 (#1) | 登记 bot 实例不要求调用方自己的已批准设备（fake/server.ts） | `fake/test/fake.prop.test.ts` :: bot instances: only an approved device of the caller can be registered | 是：手工回退（去掉设备检查）失败：["unknown","own"]，未知设备也能登记 |
+| B08 | 0cecb10 (#2) | 被吊销设备的事件流先断开、wipe 帧没送到（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B09 | 0cecb10 (#2) | 被拒绝的设备登记的审计记录随回滚丢失（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B10 | 0cecb10 (#2) | 策略版本号分配与写策略层不串行（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B11 | 0cecb10 (#2) | 策略更新可写到不是当前版本的版本层（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B12 | 0cecb10 (#2) | HTTP 关闭前没有结束 SSE 流（services/access） | 不可属性测试：进程关闭时的 SSE 流收尾，需要起完整 access 服务（Postgres + 事件流），只有 e2e 覆盖 | — |
+| B13 | 0cecb10 (#2) | 假企微绑定地址写死（compose 里连不上）（e2e/fake-wecom） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B14 | 0cecb10 (#2) | access 进程提前退出时 c1 挂住（e2e/c1） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B15 | 0cecb10 (#2) | 策略规则与版本号分两次读，可能不一致（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B16 | 0cecb10 (#2) | 回放期间关闭的 SSE 流没有清理（services/access） | 不可属性测试：进程关闭时的 SSE 流收尾，需要起完整 access 服务（Postgres + 事件流），只有 e2e 覆盖 | — |
+| B17 | 0cecb10 (#2) | 刷新令牌轮换非原子：签发失败时旧令牌已被消耗（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B18 | 0cecb10 (#2) | SSE 回放与实时事件交错，可能乱序或重复（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B19 | 0cecb10 (#2) | 同一设备的事件 id 提交顺序不定，迟到/乱序通知会丢事件（如 wipe）（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B20 | 0cecb10 (#2) | 设备登记和首个授权不在同一事务（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B21 | 0cecb10 (#2) | 连接池/LISTEN 后台错误使进程崩溃，LISTEN 断开后不追赶（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B22 | 0cecb10 (#2) | 批准/拒绝/吊销的状态、审计、事件不在同一事务（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B23 | 0cecb10 (#2) | 回放读取失败的流一直挂在加载状态（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B24 | 0cecb10 (#2) | 策略更新与审计、事件不在同一事务（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B25 | 1b7ae86 (#3) | 并发首次获取租约可能两方都成功（services/sync） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B26 | 1b7ae86 (#3) | 非租约持有方可以更新或删除不可变的 bot 表行（services/sync + fake） | `fake/test/fake.prop.test.ts` :: bot changes: the server numbers and attributes every accepted change; non-holders only insert history rows | 是：手工回退（去掉 op === 'insert'）失败：非持有方 delete memory 行被接受 |
+| B27 | 1b7ae86 (#3) | 长工作区 id/流路径超过路由参数长度上限（services/sync） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B28 | 5a5e051 (#6) | 设备发布事件没有加锁（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B29 | 5a5e051 (#6) | 有未完成回合时离线提示被清掉（services/bothost） | 不可属性测试：离线提示与未完成回合的状态在 Postgres 里，判断写在 SQL 中 | — |
+| B30 | 5a5e051 (#6) | 过期回合的 Outbox 被接受（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B31 | 5a5e051 (#6) | 事件流关闭后设备在线状态丢失（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B32 | bce2da9 (#7) | 首次时间带毫秒时，重复的各次丢掉毫秒（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: daily occurrences: the first is `at` itself, every later one is the wall-clock time (DST gaps move forward) | 是：手工回退（去掉 emit 的 + ms）失败：{"tz":"America/New_York","t0":1772953200001,"interval":1} |
+| B33 | bce2da9 (#7) | 落在夏令时跳过时段的本地时间没有向后移（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: daily occurrences: the first is `at` itself, every later one is the wall-clock time (DST gaps move forward) | 是：手工回退（gap 取 Math.min）失败：{"tz":"America/New_York","t0":1772866800000,"interval":1} |
+| B34 | bce2da9 (#7) | 引擎帧的 UTF-8 字符跨数据块时被拆坏（services/bothost/src/daily.ts） | `services/bothost/test/engine-wire.prop.test.ts` :: every frame arrives whole and is answered in wire order, however the bytes are cut | 是：手工回退（chunk.toString 逐块解码）失败：[[{"kind":"early","id":"请a"}],[1]] |
+| B35 | bce2da9 (#7) | 跨副本接管引擎连接没有认领（services/bothost/src/daily.ts） | 不可属性测试：跨副本接管引擎连接靠 Postgres 认领行，需要两个 bot host 副本和真实数据库 | — |
+| B36 | bce2da9 (#7) | 停 runner 不等正在启动的 runner（services/bothost/src/daily.ts） | 不可属性测试：runner 生命周期依赖编排器 HTTP 与定时器，没有纯函数入口 | — |
+| B37 | bce2da9 (#7) | 切到设备后云端 Outbox 仍被发送（services/bothost/src/daily.ts） | 不可属性测试：发送路径依赖 Postgres 中的 bot 位置状态 | — |
+| B38 | bce2da9 (#7) | 引擎在 hello 期间挂断时认领不释放（services/bothost/src/daily.ts） | 不可属性测试：跨副本接管引擎连接靠 Postgres 认领行，需要两个 bot host 副本和真实数据库 | — |
+| B39 | bce2da9 (#7) | 引擎帧未按到达顺序处理（services/bothost/src/daily.ts） | `services/bothost/test/engine-wire.prop.test.ts` :: every frame arrives whole and is answered in wire order, however the bytes are cut | 是：手工回退（不排队，直接 handle）失败：hello（库查询 1ms）之后的请求先被回答 |
+| B40 | bce2da9 (#7) | runner 套接字路径过长（超过 sun_path 上限）（services/orchestrator） | 不可属性测试：Go 编排器里套接字路径在 Manager.start 内联拼接（需要 executor、网关、文件系统），没有可调用的纯函数 | — |
+| B41 | bce2da9 (#7) | Trigger 回执未对设备回合加围栏（services/bothost/src/daily.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B42 | bce2da9 (#7) | 夏令时重叠时段里显式给出的首个时刻被改成较早的那次（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: the first occurrence of any rule is exactly the instant given, also next to a clock change | 是：手工回退（去掉 dayNo === day0 时返回 first）失败：[{"tz":"Pacific/Auckland","t0":1775311200000},"FREQ=DAILY"] |
+| B43 | bce2da9 (#7) | INTERVAL/COUNT 无上界，坏日程拖住调度（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: INTERVAL and COUNT are bounded integers; anything else is refused | 是：手工回退（去掉 INTERVAL 上界）失败：["INTERVAL","99990"] |
+| B44 | bce2da9 (#7) | 解析失败的日程每次扫描都重试（应停放）（services/bothost/src/schedule） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B45 | bce2da9 (#7) | 本机接管槽位在认领之后才预留（services/bothost/src/daily.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B46 | 8ac93d1 (#8) | client/delivery 等来源直接交给引擎，真实引擎拒收；回复通道要还原原来源（services/bothost/src/daily.ts） | `services/bothost/test/engine-sources.prop.test.ts` :: every source the engine sees is one it knows; the reply channel maps back to the original | 是：手工回退（toEngine 原样返回）失败：[{"id":" ","source":"client","threads":[],"text":"","human":false}] |
+| B47 | 8ac93d1 (#8) | Trigger 自身来源保留（schedule、wecom）时，通道/线程的未知来源没有映射（services/bothost/src/daily.ts） | `services/bothost/test/engine-sources.prop.test.ts` :: every source the engine sees is one it knows; the reply channel maps back to the original | 是：手工回退（保留来源时直接 return t）失败：[{"id":" ","source":"schedule","threads":[],...}] |
+| B48 | 8ac93d1 (#8) | 定时 Trigger 任务在客户端主线程回答，而不是在发起它的会话（services/bothost/src/schedule） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B49 | 65e7897 (#9) | data_class_routing 没有收窄允许的组（services/access） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B50 | 65e7897 (#9) | 工作区登记有竞态（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B51 | 65e7897 (#9) | 假端点撤销设备时不撤销 gateway token（fake/server.ts） | `fake/test/fake.prop.test.ts` :: gateway tokens: a grant names FAKE_GATEWAY_URL when set, and stops resolving when its device is revoked | 是：手工回退（去掉设备状态检查）失败：[undefined,[true]]，吊销后 resolve 仍 200 |
+| B52 | 65e7897 (#9) | resolve 没读工作区当前分级、没套用本机执行策略（services/access） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B53 | 460ff60 (#10) | 很快结束的本机任务没被报告为 accepted（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B54 | 460ff60 (#10) | task.local 在投递开始后才决定（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B55 | 7a571f3 (#11) | 假端点的 gateway-token 授权里没有 gateway_url（fake/server.ts） | `fake/test/fake.prop.test.ts` :: gateway tokens: a grant names FAKE_GATEWAY_URL when set, and stops resolving when its device is revoked | 是：手工回退（bot-gateway-token 去掉 gateway_url）失败：["https://gw.example",[false]] |
+| B56 | bf3eab8 (#12) | watchdog 只看工具名不看参数摘要，读五个不同文件被当成原地打转（services/watchdog/src/watchdog.ts） | `services/watchdog/test/judge.prop.test.ts` :: a task is paused for repeating only when the same call (same arguments) came repeatN times in a row | 是：手工回退（key 只看工具名）失败：两条 progress，tool {"name":"read"} 无 args_hash，summary 不同，repeatN=2 |
+| B57 | bf3eab8 (#12) | watchdog 暂停不指明 run，任务继续后旧发现会停掉新 run（services/orchestrator + watchdog） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B58 | bf3eab8 (#12) | watchdog 动作失败后从头重试，应答丢失的暂停不被认出、不审计不通知（services/watchdog） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B59 | bf3eab8 (#12) | 企微重发回调时同一数字回复落到下一个未答的编号问题（services/bothost/src/wecom.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B60 | bf3eab8 (#12) | 销毁离职成员数据时没删设备事件日志里的 bot 消息副本（services/bothost/src/leave.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B61 | bf3eab8 (#12) | join 在查待清理任务前没拿成员行锁，可越过正在提交的离职（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B62 | bf3eab8 (#12) | 离职导出的访问控制：被离职吊销的设备取不到、管理员可随意读（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B63 | bf3eab8 (#12) | e2e 端口与系统临时端口冲突（EADDRINUSE）（e2e） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B64 | bf3eab8 (#12) | 替身编排器分步改状态，C7 读到中间态（e2e） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B65 | 106ab19 (#12) | 业务令牌仍可替已离职成员派任务、投递（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B66 | 106ab19 (#12) | 离线提示的切回云端按钮可重复生效，旧卡片能把 bot 从之后选的设备抢走（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B67 | 106ab19 (#12) | 重试退避从事务开始时间算，而不是从失败时刻（clock_timestamp）（watchdog / leave / wecom 发送） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B68 | d9bef3f (#12) | wecom 通道消息可发给 bot 主人以外的企微用户（services/bothost/src/wecom.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B69 | d9bef3f (#12) | 离职前已认证的请求仍可往 bot 变更流写回记录（services/sync） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B70 | 1c59cf7 (#12) | 按钮/编号的含义在发送之后才落库，发送期间的点击落不了账（services/bothost/src/wecom.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B71 | 1c59cf7 (#12) | 按钮卡片丢掉消息里的深链（纯文本渲染保留）（services/bothost/src/wecom.ts） | `services/bothost/test/wecom-render.prop.test.ts` :: cards and numbered text show every deeplink and exactly the settleable choices | 是：手工回退（sub_title_text 去掉 links）失败：消息 {"text":"","actions":[{"kind":"deeplink","label":" ","url":"http://a.aa"}]} |
+| B72 | 1c59cf7 (#12) | 在 Alcove 里已答的编号问题仍被当成当前未答的问题（services/bothost/src/wecom.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B73 | 21d7fdb (#12) | 企微发送期间持锁，与离职清理跨连接互等；中断的发送不重新排队（services/bothost/src/wecom.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B74 | 21d7fdb (#12) | 超过九个选项的编号问题无法回答（只认一位数）（services/bothost/src/wecom.ts） | 不可属性测试：两位数编号解析是 WecomChannel 类内（wecom.ts:496）的内联正则，类需要 Postgres 与企微连接，不改产品代码无法单独调用 | — |
+| B75 | 0f1a232 (#13) | 卡片退化为编号文本时提示仍是 card 模式，期间回的数字进了引擎（services/bothost/src/wecom.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B76 | 0f1a232 (#13) | 成员离职后引擎排队的写入（日程、本机任务）仍会落库（services/bothost/src/daily.ts + leave.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B77 | cf2d1a2 (#13) | 日程 tick 先锁日程行再要成员锁，与 schedule.set 死锁（services/bothost/src/schedule） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B78 | f252922 (#14) | serve.ts 启动期间收到 SIGTERM 不清理（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B79 | 91a9a90 (#14) | serve.ts 写变量文件失败时不停环境（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B80 | 4b8ab4b (#15) | 总 bot 握手没有 observedSources，真实引擎忽略所有群消息（services/bothost/src/daily.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B81 | d4d173c (#15) | fork/Dependabot PR 上 c6-engine 必然失败（.github/workflows） | 排除：CI 工作流修复 | — |
+| B82 | 39d7979 (#17) | 按钮回报发给已不在跑这个 bot 的云端引擎（services/bothost/src/daily.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B83 | 39d7979 (#17) | confirm-engine 测试辅助函数在轮询条件里自增计数（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B84 | cd0fb40 (#17) | confirm-engine 假定工具返回值与卡片同时到达（CI 偶发）（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B85 | 1307e0e (#18) | serve.ts 网关地址写死（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B86 | 94a9f55 (#18) | C7 未去掉推送时段，夜间必然失败（e2e/c7.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B87 | aeb7856 (#21) | 引擎一直连着时 bot 切回云端，回放完不结束追赶，提醒一直不发（services/bothost/src/daily.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B88 | 7a5e90e (#22) | 在线切换后对方把同一条一次性提醒再发一遍（handOver 未补交）（services/bothost/src/daily.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B89 | f3d2364 (#23) | 离职导出含 NUL 的会话事件写不进 jsonb，退出任务一直失败（services/bothost/src/leave.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B90 | f3d2364 (#23) | 清除 bot 工作区后 watchdog 旧游标跳过重新加入成员的新流（services/sync） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B91 | f3d2364 (#23) | confirm-engine 在旧引擎上把会话日志一步记为失败（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B92 | f3d2364 (#23) | bothost 恢复后补发过时的 Ticket 提醒（services/watchdog） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B93 | f3d2364 (#23) | watchdog 投影锁外读流 head，游标可能越过没读到的行（services/watchdog） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B94 | f3d2364 (#23) | sync 读会话日志时先把整页读进内存再截断（services/sync） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B95 | 458233c (#24) | 引擎退出时写 stdin 的 EPIPE 让 serve.ts 崩溃（e2e/real-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B96 | d0265f7 (#25) | 取消云端任务失败时本机任务也已记为结束（services/bothost/src/daily.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B97 | ed2ac2e (#25) | 云端任务从快照继续后本机任务仍是 ended，task.stop 停不了沙盒（services/bothost/src/cloudtask.ts） | `services/bothost/test/cloudtask.prop.test.ts` :: the local task follows the cloud task's last end or resume; an engine stop is final | 是：git show ed2ac2e -- cloudtask.ts \| git apply -R 失败：[{"kind":"batch","types":["finished"]},{"kind":"batch","types":["resumed","started"]}] |
+| B98 | d0265f7 (#25) | e2e 假模型把同一状态的两条 worker 报告当成一件事（e2e） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B99 | 27720b7 (#26) | e2e 假模型报完结果后不解开 Ticket 跟随的线程（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B100 | d16926f (#28) | 邀请码列表先取 500 条再按状态过滤，更早的可用码列不出来（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B101 | d16926f (#28) | 设备数上限拒绝时事务提交（邀请码被用掉）（services/access） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B102 | 4472f04 (#29) | 企微长连接对方不回关闭帧时连接卡在 CLOSING 并占着锁（services/bothost/src/aibot.ts） | 不可属性测试：需要真实 ws WebSocket 的关闭握手超时；ws 包在本环境无法安装（registry.npmmirror.com 被代理拒绝） | — |
+| B103 | 4472f04 (#29) | 关闭超时后底层 TCP 连接泄漏（services/bothost/src/aibot.ts） | 不可属性测试：需要真实 ws WebSocket 的关闭握手超时；ws 包在本环境无法安装（registry.npmmirror.com 被代理拒绝） | — |
+| B104 | 57c5e59 (#30) | 卡片重发遇 42014 被当成不支持卡片，又发一遍文字（services/bothost/src/wecom.ts） | 不可属性测试：42014 处理在 WecomChannel 的发送重试里，依赖 Postgres 发送队列与企微 API | — |
+| B105 | 57c5e59 (#30) | 42014 时提示被改成文字模式（services/bothost/src/wecom.ts） | 不可属性测试：42014 处理在 WecomChannel 的发送重试里，依赖 Postgres 发送队列与企微 API | — |
+| B106 | e80c7b1 (#31) | e2e 读真实机器人凭据前已建库，失败时遗留；日志里 BotID/Secret 未打码（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B107 | 7feda6f (#34) | 等待评审或人工输入的项目 Worker 被 watchdog 判为停滞（services/watchdog/src/watchdog.ts） | `services/watchdog/test/judge.prop.test.ts` :: a task is paused for stalling only when nobody but the task is to move next ... | 是：git show 7feda6f -- watchdog.ts \| git apply -R 失败：最后一条 report state=ready，60 秒前，stallS=60 |
+| B108 | 28e1a61 (#34) | 改派丢失已有交付轮次，排队的冲突检查点错误（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B109 | 23581fa (#34) | 升级后不再关联本代已落库的文件版本（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B110 | 78e0175 (#34) | 暂停/恢复项目代码任务时丢失私有 Git 工作树（services/orchestrator） | 不可属性测试：Go 编排器暂停/恢复要真实 executor 与 Git 工作树 | — |
+| B111 | b45b9c9 (#34) | 改派时旧 PR 不退役，交付轮次不按分支头变更记录（services/project/src/gitea-sync.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B112 | d1f6ea5 (#34) | 旧运行的待处理检查点不退役，最新文件报告不恢复（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B113 | 1824798 (#34) | 云端项目报告不等真实副本确认，Sync 冲突不回传（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B114 | 6ca9a68 (#34) | 从公开任务卡恢复项目快照时不校验当前派工（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B115 | fbe4c77 (#34) | 撤回不持久化，上游自动合并不取消、关联 PR 不关闭（services/project/src/gitea-sync.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B116 | 8894d34 (#34) | 同一提交的 CI 恢复后看板不按当前评审意见更新（services/project/src/gitea-sync.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B117 | 459e9c3 (#35) | 看板登录票据可在别的浏览器兑换（转发的链接可登录）（services/access + project） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B118 | 459e9c3 (#35) | 吊销最后一台设备后再批准新设备，旧网页会话复活（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B119 | 459e9c3 (#35) | 没配 CLOISTER_WEB_BOARD_URL 时仍接受会话 Cookie（services/project） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B120 | 459e9c3 (#35) | 看板页面竞态：迟到的加载/差异结果覆盖当前页，草稿丢失等（services/project/web） | 不可属性测试：前端看板页面竞态（浏览器端异步加载），没有前端测试运行器 | — |
+| B121 | f258491 (#36) | 发布在构建与备份后不再核验，撤回时丢现网版本（deploy/） | 排除：部署脚本/反代配置修复 | — |
+| B122 | d016cbb (#37) | 公网验收仍期望停用的代码授权回调返回 400（deploy/ 验收脚本） | 排除：部署脚本/反代配置修复 | — |
+| B123 | 9c88b8d (#41) | 发布切换时上游短暂不可用被当成无效授权，合法刷新令牌被撤销（services/cloister-mcp/auth.mjs + services/gitea-mcp/oauth-store.mjs） | `services/gitea-mcp/test/oauth-refresh.prop.test.mjs` :: a refresh token stays usable until a rotation commits; spent tokens and races end the grant | 是：手工回退（readRefresh 改回先消费、rotate 改回直接签发，即旧的 take→finish）失败：[{"kind":"refresh","outcome":"unavailable"}] |
+| B124 | 23f0862 (#45) | 人工 PR 改了目标分支后仍被认作交付（services/project/src/gitea-sync.ts） | `services/project/test/gitea-pr.prop.test.ts` :: a PR is the delivery only on the recorded branch pair; a human PR keeps the base it was discovered with | 是：手工回退（human 行不核对 base）失败：人工行 base=release/1.0，PR base 改成 main 仍被认作交付 |
+| B125 | a8c10d6 (#45) | task.launch 带 executor/worktree 被契约 additionalProperties:false 整条拒掉（contracts/v1 + bothost） | `contracts/test/schemas.prop.test.ts` :: task.launch: the Router's executor, worktree and project block are accepted, other fields still refused | 是：手工回退（删 executor/worktree 属性）失败：带 worktree {"name":"A"} 的 launch 被拒 |
+| B126 | a1ed47a (#45) | task.launch 带 project 字段被拒（contracts/v1 + bothost） | `contracts/test/schemas.prop.test.ts` :: task.launch: the Router's executor, worktree and project block are accepted, other fields still refused | 是：手工回退（删 project 属性）失败：带 project {projectId,issueId,generation:1} 的 launch 被拒 |
+| B127 | a89af22 (#45) | 契约 project_command 的 issue.assigned 不认 primary，设备派单被拒收（contracts/v1） | `contracts/test/schemas.prop.test.ts` :: issue.assigned: a dispatch to the device or the cloud (primary) is accepted | 是：手工回退（删 primary）失败：primary="device" 的 issue.assigned 被拒 |
+| B128 | a89af22 (#45) | 派到设备的代（dispatch_device，无 offer）被判 superseded 丢弃（services/project + bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B129 | a89af22 (#45) | 新部署策略取契约示例的 default_primary: cloud，首台设备不成为主力（contracts/v1/examples） | 不可属性测试：契约示例 JSON 里的一个静态取值（default_primary），不是一类输入，没有可泛化的性质 | — |
+| B130 | 3f3bce4 (#45) | 人工 PR 发现时预填 head，首次同步不发 opened、不登记交付单（services/project/src/gitea-sync.ts） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B131 | 9d2e32a (#45) | 没配服务令牌时 buildApp 启动即崩溃（services/project/src/app.ts） | `services/project/test/service-token.prop.test.ts` :: a request is a service call exactly when it carries the configured, non-empty service token | 是：git show 9d2e32a -- app.ts \| git apply -R 失败：[undefined,["Bearer "]]（buildApp 抛异常） |
+| B132 | 696dffb (#45) | 设备文件交付缺 proposal 身份不能晋升；迟到的 return 决定作用于新 Ticket（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B133 | 4962491 (#45) | 子 Issue 不带仓库、创建者不是确认人；依赖未完成时被解除阻塞；CI 视图分页键错（services/project） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B134 | de2071c (#45) | PR 的必需 CI 一律取 main 的保护规则，不按目标分支（services/project/src/gitea-client.ts） | `services/project/test/gitea-pr.prop.test.ts` :: the required CI is the protection of the branch the PR targets | 是：手工回退（一律取 /branches/main）失败：base=release/1.0 |
+| B135 | 947dcb0 (#45) | 派工先交接租约再校验 Issue；云端在用时首台设备抢主力；plan.update 形状不对（services/bothost） | 不可属性测试（未改产品代码的前提下）：需要真实 Postgres 的多连接/事务/锁竞态（LISTEN/NOTIFY、行锁、同一事务提交），只有 e2e 覆盖；没有可单独调用的纯函数 | — |
+| B136 | 51adef8 (#45) | 项目变更 Source 没有接到总 bot（services/bothost） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B137 | 973dc89 (#45) | 公网反代不转发 /v1/org/knowledge（deploy/） | 排除：部署脚本/反代配置修复 | — |
+| B138 | e1b12ea (#45) | C9 未去掉推送时段，夜间失败（e2e/c9.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
+| B139 | 1f5e190 (#46) | 成员云端引擎握手缺 primary: cloud，项目 Issue 不过开工关（services/bothost/src/daily.ts） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B140 | 149d5ca (#47) | 独立看板登录回跳不核对；并发切换无重试提示（services/cloister-mcp / project） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B141 | 248a405 (#49) | 桌面 MCP 的 HTTPS 回环、[::1]/localhost 回环和精确登记的应用回调被拒（services/cloister-mcp/auth.mjs） | `services/cloister-mcp/test/redirect-policy.prop.test.mjs` :: loopback callbacks over HTTP or HTTPS and exactly registered app callbacks are accepted; nothing else is | 是：两处手工回退均失败：回环只认 http → "https://localhost/" 被拒；不读 native 登记 → 已登记的 "a-:/~" 被拒 |
+| B142 | df3000a (#49) | DCR 回调不合规时只回 invalid_client_metadata，WorkBuddy 不会改用回环重试（services/cloister-mcp/auth.mjs） | `services/cloister-mcp/test/redirect-policy.prop.test.mjs` :: a refused callback is invalid_redirect_uri; missing, empty or too many callbacks are invalid_client_metadata | 是：git apply -R 不再干净；手工回退（回调不合规也回 InvalidClientMetadataError）失败：["http://localhost//../x","http://localhost/"] |
+| B143 | 248a405 (#49) | 成员确认页私有协议来源显示错、form-action 未放行回调（services/cloister-mcp） | 不可属性测试：规则写在 SQL 语句/路由处理里，只能连 Postgres 跑 HTTP 流程验证，没有导出的纯函数 | — |
+| B144 | 8efaef7/06a0353 (#50) | 契约检查不强制 $id/SemVer/新对象向前兼容，unevaluatedProperties 闭包漏查（contracts/check） | 排除：契约检查工具（contracts/check）本身的修复，属于 CI 检查 | — |
+| B145 | f8af864 (#51) | 云端 daily 回合进程的 gateway.token 被 resolve 一律 401（services/access） | 不可属性测试：/v1/gateway/resolve 需要 Postgres（users/bot_instances 连接查询）；新增的 verifyRunnerToken 在回退后整体不存在，单测它不能做回退验证 | — |
+| B146 | 668d4cd (#52) | MCP 授权页样式（纯样式）（services/cloister-mcp） | 排除：纯样式 | — |
