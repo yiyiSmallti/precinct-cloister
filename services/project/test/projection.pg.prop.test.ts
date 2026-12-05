@@ -106,14 +106,27 @@ test('a device file delivery takes its proposal onto the delivery\'s round with 
   }), { numRuns: 30 })
 })
 
-test('a device may submit its manifest again before the first one was delivered', { skip: 'NEW BUG: a second POST /v1/projects/:project/issues/:id/file-delivery for the same dispatch before a ready report delivered the first answers 500 (unique violation 23505 on project_revision_proposals (project, workspace, issue, task device:<ticket>, assignment, run 1, round 0)); a device retrying after a lost reply gets an internal error instead of an answer; counterexample: [2] -> second submit 500 {"error":"internal"}' }, async () => {
-  await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 3 }), async times => {
+test('a device may submit its manifest again before the first one was delivered', { skip: skipWithoutPg }, async () => {
+  // times: submissions for one dispatch before any ready report; same: each is the same manifest again (a retry
+  // after a lost reply) or a different one. A retry answers the first revision; a different manifest is refused
+  // with 409 while the first waits. Never a server error.
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 2, max: 3 }), fc.boolean(), async (times, same) => {
     const i = await issue('running', true, 1)
+    let first: string | undefined
     for (let k = 0; k < times; k++) {
-      const s = await submit(i, `out/${k}.txt`)
+      const s = await submit(i, same ? 'out/0.txt' : `out/${k}.txt`)
       assert.ok(s.statusCode < 500, `submit ${k + 1} of ${times}: ${s.statusCode} ${s.body}`)
+      if (k === 0) {
+        assert.equal(s.statusCode, 201, s.body)
+        first = JSON.parse(s.body).revision
+      } else if (same) {
+        assert.equal(s.statusCode, 201, s.body)
+        assert.equal(JSON.parse(s.body).revision, first, 'a retried manifest answers the revision it already got')
+      } else {
+        assert.equal(s.statusCode, 409, s.body)
+      }
     }
-  }), { numRuns: 5 })
+  }), { numRuns: 8 })
 })
 
 test('a late return decision unassigns the Issue only for the Ticket and Trigger it was made for (B132)', { skip: skipWithoutPg }, async () => {

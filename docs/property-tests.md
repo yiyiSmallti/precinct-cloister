@@ -12,7 +12,7 @@
 - 回退验证（“已回退验证”一列）：把该修复撤回（`git apply -R` 或手工撤回该处），确认属性失败并记下收缩后的反例；再恢复代码，确认属性通过。
   - 撤回只在工作区临时做，没有提交。
   - 并发类性质的收缩反例每次可能不同，表里记的是验证时那一次。
-- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。第 1 个（access 关停挂起）已修，另 2 个等决定。
+- 发现 3 个新缺陷（在未改动的 main 上失败的属性），见下一节。access 关停挂起与 project 重复提交 500 已修；bothost 带 issue_id 派任务 400 牵涉契约设计，等决定。
 
 ## 新发现的缺陷
 
@@ -33,7 +33,8 @@
   - 位置：`services/project/src/app.ts` 的 `POST /v1/projects/:project/issues/:id/file-delivery`。
   - 现象：设备提交的 proposal 固定是 `task_id=device:<ticket>`、`assignment_id=<ticket>`、`run=1`、`round=0`。在 ready 报告把第一份变成交付（改到交付轮次）之前再提交一次，撞上表的 UNIQUE(project, workspace, issue, task_id, assignment_id, run, round)，错误 23505 被当成内部错误。设备在应答丢失后重试，会一直得到 500。
   - 反例：`[2]`（同一派工提交两次）→ 第二次 500 `{"error":"internal"}`。
-  - 测试：`services/project/test/projection.pg.prop.test.ts` :: a device may submit its manifest again before the first one was delivered。这不是任何已修缺陷的回归，是写 B132 时发现的。
+  - 修复：提交前先查这个派工有没有还在等 ready 报告的清单（round 0）。同样的清单（重试）答原来的 revision；不同的清单答 409，等前一份交付后再交。是否应改成“新清单替换旧清单”属于产品决定，这里没做。
+  - 测试：`services/project/test/projection.pg.prop.test.ts` :: a device may submit its manifest again before the first one was delivered，已去掉 skip，并加了“重试答同一个 revision、不同清单答 409”的检查。修复前在 main 上失败（第二次 500）。这不是任何已修缺陷的回归，是写 B132 时发现的。
 
 ## Postgres 属性测试
 

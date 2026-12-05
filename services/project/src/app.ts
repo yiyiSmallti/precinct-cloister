@@ -101,6 +101,22 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       if (i.kind !== 'file') throw new Problem(409, 'issue is not a file delivery')
       if (!['running', 'waiting', 'blocked', 'review'].includes(i.state)) throw new Problem(409, 'issue not started')
       if (!i.ticket_id) throw new Problem(409, 'issue has no dispatch ticket')
+      // One manifest per dispatch waits for its ready report (round 0 until delivered). The same manifest
+      // again is a retry after a lost reply and gets the same revision; a different one is refused until
+      // the waiting one is delivered, instead of failing on the table's unique key.
+      const waiting = (
+        await c.query(
+          `SELECT proposal_id,parent,entries FROM project_revision_proposals WHERE project_id=$1 AND workspace_id=$1
+          AND issue_id=$2 AND task_id=$3 AND assignment_id=$4 AND run=1 AND round=0`,
+          [project, id, 'device:' + i.ticket_id, i.ticket_id]
+        )
+      ).rows[0]
+      if (waiting) {
+        const key = (es: any[], parent: unknown) =>
+          JSON.stringify([Number(parent), es.map((e: any) => [e.path, e.sha256, e.size, e.mode ?? null])])
+        if (key(waiting.entries, waiting.parent) === key(entries, b.parent ?? 0)) return { revision: waiting.proposal_id }
+        throw new Problem(409, 'another manifest of this dispatch waits for its ready report: deliver it first')
+      }
       const ns = 'project:' + project
       const shas = [...new Set(entries.map((e: any) => e.sha256))] as string[]
       // The member must own every blob ref; they are mirrored into the project namespace for the proposal.
