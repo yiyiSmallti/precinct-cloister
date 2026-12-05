@@ -195,6 +195,8 @@ export function renderCard(user: string, m: any, opts: Option[]) {
   }
 }
 
+/** One formatter per time zone: making an Intl.DateTimeFormat costs far more than using one. */
+const hourFormats = new Map<string, Intl.DateTimeFormat>()
 /**
  * Whether the local time in `tz` is inside a "HH:MM-HH:MM" window (which may wrap past midnight). A window that
  * starts where it ends goes round the whole day, 24:00 is midnight, and a window that names no time of day (an hour
@@ -207,7 +209,9 @@ export function inHours(window: string | undefined, tz: string, now = Date.now()
   const [h1, m1, h2, m2] = [m[1], m[2], m[3], m[4]].map(Number)
   const clock = (h: number, min: number) => min < 60 && (h < 24 || (h === 24 && min === 0))
   if (!clock(h1, m1) || !clock(h2, m2)) return true
-  const p = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now)
+  let f = hourFormats.get(tz)
+  if (!f) hourFormats.set(tz, f = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }))
+  const p = f.formatToParts(now)
   const cur = Number(p.find(x => x.type === 'hour')!.value) * 60 + Number(p.find(x => x.type === 'minute')!.value)
   const from = (h1 * 60 + m1) % 1440, to = h2 * 60 + m2
   if (from === to % 1440) return true

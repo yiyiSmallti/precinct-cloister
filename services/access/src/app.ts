@@ -413,22 +413,48 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     if (!t || x.length !== y.length || !timingSafeEqual(x, y)) throw new HttpError(401, 'unauthorized', 'gateway service secret required')
   }
   const bizKey = cfg.bizPublicKeyPem ? createPublicKey(cfg.bizPublicKeyPem) : undefined
-  // A member's cloud daily runner holds a gateway.token the orchestrator signed for it (scope gateway, task_id dr_*):
-  // it runs as the member's active cloud BotInstance, not on a device, so device state and the local switch do not apply.
+  // A cloud daily runner (task_id dr_*) or cloud sandbox task (any other task_id) holds a gateway.token signed by the
+  // orchestrator (scope gateway, TTL <= 1h). Neither runs on a device, so device state and executors.local.enabled=false
+  // do not apply. Daily runners resolve as the member's active cloud BotInstance; cloud tasks resolve to instance_id=task_id
+  // with the task's workspace_id and current workspace data_class (falling back to spec.data_class).
   async function cloudRunnerToken(token: string) {
     const c = bizKey ? verifyRunnerToken(bizKey, token) : null
-    if (!c || c.scope !== 'gateway' || c.org_id !== cfg.orgId || !c.task_id?.startsWith('dr_')) return null
+    if (!c || c.scope !== 'gateway' || c.org_id !== cfg.orgId || !c.task_id) return null
     // A token belongs to the membership it was issued in: one issued before the member's latest departure (in the
     // same second counts as before: iat has whole seconds) stays dead when they join again, as device gateway tokens
     // do, which the departure deletes.
-    const iat = (c as any).iat
+    const iat = c.iat
     if (typeof iat !== 'number' || !Number.isFinite(iat)) throw new HttpError(401, 'unauthorized', 'gateway_token without an issue time')
-    const r = await db.query(`SELECT u.org_user_id, u.department, b.instance_id FROM users u
-      JOIN bot_instances b ON b.org_user_id = u.org_user_id AND b.kind = 'cloud' AND b.state = 'active'
-      WHERE u.org_user_id = $1 AND u.left_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM leave_jobs l WHERE l.org_user_id = u.org_user_id AND l.created_at >= to_timestamp($2))`, [c.sub, iat])
-    if (!r.rows[0]) throw new HttpError(401, 'unauthorized', 'no active cloud bot instance for this gateway_token')
-    return { ...r.rows[0], data_class: BOT_DATA_CLASS, expires_at: new Date((c as any).exp * 1000), cloud: true }
+    const expires_at = new Date(Math.min(c.exp * 1000, Date.now() + 3600_000))
+    if (c.task_id.startsWith('dr_')) {
+      const r = await db.query(`SELECT u.org_user_id, u.department, b.instance_id FROM users u
+        JOIN bot_instances b ON b.org_user_id = u.org_user_id AND b.kind = 'cloud' AND b.state = 'active'
+        WHERE u.org_user_id = $1 AND u.left_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM leave_jobs l WHERE l.org_user_id = u.org_user_id AND l.created_at >= to_timestamp($2))`, [c.sub, iat])
+      if (!r.rows[0]) throw new HttpError(401, 'unauthorized', 'no active cloud bot instance for this gateway_token')
+      return { ...r.rows[0], data_class: BOT_DATA_CLASS, expires_at, cloud: true }
+    }
+    const r = await db.query(`SELECT t.task_id, t.org_user_id, t.workspace_id, t.state AS task_state,
+      COALESCE(w.data_class, t.spec->>'data_class') AS data_class, u.department
+      FROM tasks t
+      JOIN users u ON u.org_user_id = t.org_user_id AND u.left_at IS NULL
+      LEFT JOIN org_workspaces w ON w.org_user_id = t.org_user_id AND w.workspace_id = t.workspace_id
+      WHERE t.task_id = $1 AND t.org_user_id = $2
+      AND NOT EXISTS (SELECT 1 FROM leave_jobs l WHERE l.org_user_id = u.org_user_id AND l.created_at >= to_timestamp($3))`, [c.task_id, c.sub, iat])
+    const row = r.rows[0]
+    if (!row || (row.task_state !== 'pending' && row.task_state !== 'running')) {
+      throw new HttpError(401, 'unauthorized', 'unknown or ended cloud task for this gateway_token')
+    }
+    if (!row.data_class) throw new HttpError(401, 'unauthorized', 'cloud task has no data_class')
+    return {
+      org_user_id: row.org_user_id,
+      department: row.department,
+      instance_id: row.task_id,
+      ...(row.workspace_id ? { workspace_id: row.workspace_id } : {}),
+      data_class: row.data_class,
+      expires_at,
+      cloud: true,
+    }
   }
 
   app.post('/v1/gateway/resolve', async req => {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/spec"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/syncclient"
@@ -105,20 +106,105 @@ func MaterializeEntries(ctx context.Context, c *syncclient.Client, user string, 
 		return err
 	}
 	defer done()
+	// Paths first: the downloads that would run before a bad path are the ones before it in the manifest.
+	dests := make([]string, 0, len(entries))
+	var pathErr error
 	for _, e := range entries {
 		dest, err := safeJoin(dir, e.Path)
 		if err != nil {
-			return err
+			pathErr = err
+			break
 		}
+		dests = append(dests, dest)
+	}
+	err = transfer(len(dests), independent(dests), func(i int) error {
+		e := entries[i]
 		mode := os.FileMode(0o644)
 		if e.Mode != nil {
 			mode = os.FileMode(*e.Mode) & 0o777
 		}
-		if err := fetch(ctx, c, user, e.Sha256, dest, sd, mode); err != nil {
+		if err := fetch(ctx, c, user, e.Sha256, dests[i], sd, mode); err != nil {
 			return fmt.Errorf("%s: %w", e.Path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return pathErr
+}
+
+// transferers is how many blobs move to or from sync at once. Each one is a request to sync, which answers it from its
+// database and blob store: a workspace of thousands of files is mostly waiting on round trips, one after another.
+const transferers = 8
+
+// transfer runs do(0..n-1), several at a time when parallel, and returns the error of the lowest index that failed: the
+// one a loop that stops at the first failure returns. Once one fails, the ones after it that have not started are not.
+func transfer(n int, parallel bool, do func(i int) error) error {
+	if !parallel || n < 2 {
+		for i := 0; i < n; i++ {
+			if err := do(i); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	errs := make([]error, n)
+	var (
+		mu     sync.Mutex
+		next   int
+		failed = n // lowest index that failed so far
+		wg     sync.WaitGroup
+	)
+	for w := 0; w < min(transferers, n); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				i := next
+				next++
+				stop := i >= n || i > failed
+				mu.Unlock()
+				if stop {
+					return
+				}
+				if err := do(i); err != nil {
+					mu.Lock()
+					errs[i] = err
+					failed = min(failed, i)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// independent reports whether files can be written in any order with the same result: no path twice, and no path
+// inside another one's file (a directory that one entry needs where another puts a file). Otherwise they go in order.
+func independent(dests []string) bool {
+	files := make(map[string]bool, len(dests))
+	for _, d := range dests {
+		if files[d] {
+			return false
+		}
+		files[d] = true
+	}
+	for _, d := range dests {
+		for p := filepath.Dir(d); p != filepath.Dir(p); p = filepath.Dir(p) {
+			if files[p] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type localFile struct {
@@ -184,10 +270,16 @@ func upload(ctx context.Context, c *syncclient.Client, user string, files []loca
 			missing[s] = true
 		}
 	}
+	// Each missing blob once, from the first file that has it.
+	var send []localFile
 	for _, f := range files {
-		if !missing[f.sha] {
-			continue
+		if missing[f.sha] {
+			send = append(send, f)
+			delete(missing, f.sha)
 		}
+	}
+	return transfer(len(send), true, func(i int) error {
+		f := send[i]
 		fh, err := open(f.abs)
 		if err != nil {
 			return err
@@ -197,9 +289,8 @@ func upload(ctx context.Context, c *syncclient.Client, user string, files []loca
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.rel, err)
 		}
-		delete(missing, f.sha)
-	}
-	return nil
+		return nil
+	})
 }
 
 // Commit writes dir back as the revision after parent, holding leaseToken. Unchanged content is not re-sent.

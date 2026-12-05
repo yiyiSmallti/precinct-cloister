@@ -92,20 +92,21 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       ON CONFLICT (instance_id) DO NOTHING`, [cloudId(user), user])
   }
   const instances = async (q: Queryable, user: string) => (await q.query('SELECT * FROM bot_instances WHERE org_user_id = $1 ORDER BY kind, instance_id', [user])).rows as InstanceRow[]
-  const approvedDevices = async (q: Queryable, user: string) =>
-    (await q.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [user])).rows.map(r => r.device_id as string)
   /**
    * Takes the publish locks of all the user's devices, in device order, before this transaction publishes anything.
    * Publishing to one device and then to others in a different order could deadlock with other publishers (task
    * events, lease changes), which take them in device order too. Re-entrant within the transaction. Not held across
    * calls to sync, whose lease.changed takes the same locks.
    */
-  async function lockDevices(c: pg.PoolClient, user: string) {
-    for (const dev of await approvedDevices(c, user)) await c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [PUBLISH_LOCK, dev])
+  async function lockDevices(c: pg.PoolClient, user: string): Promise<string[]> {
+    // One statement: the output expressions of a sorted query are evaluated after the sort, so the locks are taken in
+    // device order. Returns the devices locked.
+    return (await c.query(`SELECT device_id, pg_advisory_xact_lock($1, hashtext(device_id)) FROM devices
+      WHERE org_user_id = $2 AND state = 'approved' ORDER BY device_id`, [PUBLISH_LOCK, user])).rows.map(r => r.device_id as string)
   }
   async function toUser(c: pg.PoolClient, user: string, ev: Record<string, unknown>) {
-    await lockDevices(c, user)
-    for (const dev of await approvedDevices(c, user)) await events.publish(dev, ev, c)
+    const devs = await lockDevices(c, user)
+    await events.publishMany(devs.map(deviceId => ({ deviceId, ev })), c, { locked: true })
   }
   /** Stores and fans out outbox messages (client channel: every approved device of the user). Returns how many were new. */
   async function fanOut(c: pg.PoolClient, user: string, messages: any[], turnId?: string) {
@@ -142,17 +143,23 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     if (active?.kind === 'cloud') {
       // Delivered on commit; the cloud runner side takes it from there. So is a click the engine asked to hear of and
       // could not be told while the bot was on a device.
-      if ((await c.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
-        OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)`, [user])).rowCount) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
+      await c.query(`SELECT pg_notify('cloister_bot_wake', $1) WHERE EXISTS (SELECT 1 FROM bot_triggers WHERE org_user_id = $1 AND NOT done)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND report AND NOT acked)`, [user])
       return
     }
     if (!active || active.kind !== 'device') return
-    const open = (await c.query("SELECT project_stop FROM bot_turns WHERE org_user_id = $1 AND state = 'open'", [user])).rows
-    const stop = open.some(t => t.project_stop) ? undefined : (await c.query(
-      `SELECT trigger_id, project_control FROM bot_triggers
-       WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL AND project_control->>'method' = 'thread.stop'
-       ORDER BY seq LIMIT 1`, [user])).rows[0]
-    const pending = (await c.query('SELECT trigger_id, trigger, project_control FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50', [user])).rows
+    // In one query: the open turns, the first waiting stop (it counts only while no open turn is a stop) and what waits.
+    // The Triggers themselves are read only for the turn that is made (with a turn already open there is none).
+    const q = (await c.query(`SELECT
+        (SELECT COALESCE(json_agg(project_stop), '[]') FROM bot_turns WHERE org_user_id = $1 AND state = 'open') AS open,
+        (SELECT row_to_json(s) FROM (SELECT trigger_id, project_control FROM bot_triggers
+          WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL AND project_control->>'method' = 'thread.stop' ORDER BY seq LIMIT 1) s) AS stop,
+        (SELECT COALESCE(json_agg(json_build_object('trigger_id', p.trigger_id, 'project_control', p.project_control) ORDER BY p.seq), '[]') FROM (
+          SELECT seq, trigger_id, project_control FROM bot_triggers WHERE org_user_id = $1 AND NOT done AND turn_id IS NULL ORDER BY seq LIMIT 50) p) AS pending`,
+    [user])).rows[0]
+    const open = (q.open as boolean[]).map(project_stop => ({ project_stop }))
+    const stop = open.some(t => t.project_stop) ? undefined : (q.stop ?? undefined) as { trigger_id: string; project_control: any } | undefined
+    const pending = q.pending as { trigger_id: string; project_control: any }[]
     if (!pending.length) return
     await lockDevices(c, user)
     if (stop || !open.length) {
@@ -162,9 +169,10 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
       const control = stop?.project_control ?? pending[0].project_control
       const nextControl = pending.findIndex(p => p.project_control)
       const group = stop ? [stop] : control ? pending.slice(0, 1) : nextControl < 0 ? pending : pending.slice(0, nextControl)
-      await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2)', [user, group.map(p => p.trigger_id), turnId])
+      const taken = new Map((await c.query('UPDATE bot_triggers SET turn_id = $3 WHERE org_user_id = $1 AND trigger_id = ANY($2) RETURNING trigger_id, trigger',
+        [user, group.map(p => p.trigger_id), turnId])).rows.map(r => [r.trigger_id as string, r.trigger]))
       const event = control ? { type: 'bot.project.command', project_command: { turn_id: turnId, ...control } }
-        : { type: 'bot.turn', turn: { turn_id: turnId, triggers: group.map(p => p.trigger) } }
+        : { type: 'bot.turn', turn: { turn_id: turnId, triggers: group.map(p => taken.get(p.trigger_id)) } }
       await events.publish(active.device_id!, event, c)
     }
     // Messages are waiting on an offline device, whether or not a turn is already out to it.
@@ -494,9 +502,9 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
   }
   /** The user's approved devices whose event stream is live. */
   async function onlineDevices(q: Queryable, user: string) {
-    const out: string[] = []
-    for (const dev of await approvedDevices(q, user)) if (await online(q, dev)) out.push(dev)
-    return out
+    return (await q.query(`SELECT d.device_id FROM devices d JOIN device_presence p USING (device_id)
+      WHERE d.org_user_id = $1 AND d.state = 'approved' AND p.seen_at > now() - make_interval(secs => $2) ORDER BY d.device_id`,
+    [user, d.cfg.presenceWindowS])).rows.map(r => r.device_id as string)
   }
   const localTask = async (c: pg.PoolClient, user: string, taskId: string) =>
     (await c.query('SELECT * FROM bot_local_tasks WHERE org_user_id = $1 AND task_id = $2 FOR UPDATE', [user, taskId])).rows[0]

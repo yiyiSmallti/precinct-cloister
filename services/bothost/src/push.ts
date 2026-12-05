@@ -85,7 +85,7 @@ export class TaskEventPusher {
         const evs = (await c.query('SELECT seq, event FROM task_events WHERE task_id = $1 AND seq > $2 ORDER BY seq LIMIT $3', [taskId, cur, PAGE])).rows
         if (!evs.length) return false
         const devs = (await c.query("SELECT device_id FROM devices WHERE org_user_id = $1 AND state = 'approved' ORDER BY device_id", [task.org_user_id])).rows
-        for (const e of evs) for (const d of devs) await this.events.publish(d.device_id, { type: 'task.event', event: e.event }, c)
+        await this.events.publishMany(evs.flatMap(e => devs.map(d => ({ deviceId: d.device_id as string, ev: { type: 'task.event', event: e.event } }))), c)
         // A task the user dispatched for one of the bot's local task cards also reports to the engine (cloudtask.ts).
         const link = (await c.query('SELECT task_id FROM bot_local_tasks WHERE org_user_id = $1 AND cloud_task_id = $2', [task.org_user_id, taskId])).rows[0]
         const events = evs.map(e => e.event)
