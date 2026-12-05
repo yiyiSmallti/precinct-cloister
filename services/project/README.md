@@ -27,4 +27,4 @@
 
 外部接收端的开始链接位于 `/board/dispatch/<offer>/<receiver>`。GET 只展示，POST 校验同源、会话、会话绑定的 CSRF、当前受理人和代次。开始后，仅选定的接收端可领取正文。外部接收端和云端执行互斥；撤回、改派、过期的邀请不能领取。已经进入执行的旧任务在迁移时保留。外部答复按 Issue 的评审设置进入完成或评审；需要文件写回或代码合并的交付仍需对应产物。
 
-看板左侧栏的“接入 Agent”（`/board/#/agents`，旧地址 `/board/agents` 会跳转过去）按 Claude Code、Codex 和其他 MCP 客户端分别给出可以复制的提示词。成员把提示词发给自己的 Agent，Agent 会注册远程 MCP，浏览器登录仍由成员本人确认。MCP 地址取自 `CLOISTER_MCP_PUBLIC_URL`，不设置时页面会提示未提供。部署了接收器下载（`CLOISTER_RECEIVER_ARCHIVE`）的实例还会在同一页面提供收件端安装提示词。提示词里带有安装包的 SHA-256（来自 `GET /v1/project/web/receiver`），复制给已接入的 Agent，由它获取短时链接、下载到本机并校验。成员在自己的设备上登录并绑定具体对话，运行接收端即可补收有效派单。当前 xjrckj 使用外部 Agent 执行，云端执行入口关闭。
+看板左侧栏的“接入 Agent”（`/board/#/agents`，旧地址 `/board/agents` 会跳转过去）按 Claude Code、Codex 和其他 MCP 客户端分别给出可以复制的提示词。成员把提示词发给自己的 Agent，Agent 会注册远程 MCP，浏览器登录仍由成员本人确认。MCP 地址取自 `CLOISTER_MCP_PUBLIC_URL`，不设置时页面会提示未提供。部署了接收器下载（`CLOISTER_RECEIVER_ARCHIVE`）的实例还会在同一页面提供收件端安装提示词。提示词里带有安装包的 SHA-256（来自 `GET /v1/project/receivers/installation`），复制给已接入的 Agent，由它获取短时链接、下载到本机并校验。成员在自己的设备上登录并绑定具体对话，运行接收端即可补收有效派单。当前 xjrckj 使用外部 Agent 执行，云端执行入口关闭。

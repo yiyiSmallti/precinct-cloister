@@ -71,6 +71,8 @@ function parseManifest(bytes: Buffer) {
 export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: string, origin: string, serviceToken: Buffer) {
   if (basename(archive) !== archiveName) return
   const manifest = join(dirname(archive), 'release.json')
+  const downloadUrl = new URL(path + '/download', origin)
+  const localHttp = downloadUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(downloadUrl.hostname)
 
   async function readRelease(requested?: string) {
     const before = await readBounded(manifest, maxManifest)
@@ -80,7 +82,7 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
     const data = await readBounded(archive, size)
     if (data.length !== size || createHash('sha256').update(data).digest('hex') !== sha256 ||
         !before.equals(await readBounded(manifest, maxManifest))) throw unavailable()
-    return { envelope, data }
+    return { envelope, data, sha256 }
   }
 
   app.register(async area => {
@@ -89,7 +91,7 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
         .header('referrer-policy', 'no-referrer')
     })
     // A dedicated key keeps these download tickets separate from the Project service's other credentials.
-    const linkKey = serviceToken.length
+    const linkKey = serviceToken.length && (downloadUrl.protocol === 'https:' || localHttp)
       ? createHmac('sha256', serviceToken).update('cloister/receiver-download/v1').digest()
       : undefined
     area.register(async memberArea => {
@@ -99,6 +101,16 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
         await requireProjectsEnabled(db)
       })
       memberArea.get(path + '/release', async () => (await readRelease()).envelope)
+      memberArea.get(path + '/installation', async () => {
+        if (!linkKey) return null
+        try {
+          const { sha256, data } = await readRelease()
+          return { sha256, size: data.length, filename: archiveName }
+        } catch (error) {
+          if (error instanceof Problem && error.statusCode === 503) return null
+          throw error
+        }
+      })
       memberArea.get<{ Params: { sha256: string } }>(path + '/package/:sha256', async req => {
         const { sha256 } = req.params
         if (!isSha256(sha256)) throw new Problem(400, 'invalid receiver archive digest')
@@ -113,15 +125,16 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
         const ticket = seal(linkKey, Buffer.from(JSON.stringify({
           sessionHash: hashSession(sessionToken(req)!), sha256, expiresAt
         })))
-        const url = new URL(path + '/download', origin)
-        url.searchParams.set('ticket', Buffer.from(ticket, 'ascii').toString('base64url'))
-        return { url: url.href, filename: archiveName, sha256, size: data.length, expires_at: new Date(expiresAt).toISOString() }
+        // The ticket travels in Authorization so a proxy logging the request URL cannot capture it.
+        const download_token = Buffer.from(ticket, 'ascii').toString('base64url')
+        return { url: downloadUrl.href, download_token, filename: archiveName, sha256, size: data.length,
+          expires_at: new Date(expiresAt).toISOString() }
       })
     })
-    area.get<{ Querystring: { ticket?: string } }>(path + '/download', async (req, reply) => {
+    area.get(path + '/download', async (req, reply) => {
       const invalid = () => new Problem(404, 'receiver download link is invalid or expired')
-      const { ticket } = req.query
-      if (!linkKey || typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{1,512}$/.test(ticket)) throw invalid()
+      const ticket = /^Bearer ([A-Za-z0-9_-]{1,512})$/i.exec(req.headers.authorization ?? '')?.[1]
+      if (!linkKey || !ticket || req.url.includes('?')) throw invalid()
       let claims
       try {
         const bytes = Buffer.from(ticket, 'base64url')

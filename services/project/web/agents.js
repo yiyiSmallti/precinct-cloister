@@ -62,7 +62,7 @@ function receiverPrompt(host, receiver, url, me) {
     `1. 使用已登录的连廊 MCP（${url}），调用 \`whoami\` 确认成员 ID 是 \`${me.user_id}\`。如果工具还不可用，请先按上方「连接连廊 MCP」的提示词完成连接。`,
     '2. 调用 `cloister_receiver_download_link`，参数 `sha256` 使用下面的完整摘要。',
     `   ${receiver.sha256}`,
-    `   在本机创建临时目录，用返回的同源 HTTPS 短时链接直接下载到该目录的 \`${receiver.filename}\`，禁止自动跳转。下载后计算 SHA-256，完全匹配上述摘要后才能解压。不要把链接贴进对话。若提示安装包已更新，请让我刷新接入页再复制提示词。`,
+    `   在本机创建临时目录，确认返回的 url 与连廊 MCP 同源且使用 HTTPS。下载到该目录的 \`${receiver.filename}\`，只在这次请求的 \`Authorization: Bearer <download_token>\` 请求头里使用返回的 download_token，禁止自动跳转。下载后计算 SHA-256，完全匹配上述摘要后才能解压。若提示安装包已更新，请让我刷新接入页再复制提示词。`,
     '3. 先确认是否已有收件端和绑定。将已校验的新包解压到一个新的安装目录，保持 `agent-inbox/` 与 `agent-channels/` 并排，保留原安装目录。',
     '4. 已绑定的收件端如果已经支持自动更新，沿用原启动命令即可。v0.1.0 或 v0.1.1 的收件端需要接入一次：等旧收件进程可以停止时，从新解压目录执行 `node ./agent-inbox/adopt.mjs "/原安装根目录" --profile 原名称`。曾用 --state-dir 的，传入同一绝对路径。之后沿用原启动命令。',
     `5. 仅首次接入时：${bind}`,
@@ -100,7 +100,7 @@ export async function showAgents(main, { h, api, icon, me, toast, unauthorized }
   let receiver = null
   if (me.receiver_download) {
     try {
-      receiver = await api('GET', '/v1/project/web/receiver')
+      receiver = await api('GET', '/v1/project/receivers/installation')
     } catch (e) {
       if (unauthorized(e)) return
       receiver = { error: e.message }
