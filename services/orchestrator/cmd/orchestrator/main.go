@@ -84,7 +84,11 @@ func main() {
 	if os.Getenv("CLOISTER_PROJECT_URL") != "" {
 		upstreams["project"] = mustURL("CLOISTER_PROJECT_URL")
 	}
-	sc := &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken}
+	// Blobs move to and from sync several at a time (workspace.transferers): keep that many connections open, not the
+	// default transport's two.
+	syncTransport := http.DefaultTransport.(*http.Transport).Clone()
+	syncTransport.MaxIdleConnsPerHost = 16
+	sc := &syncclient.Client{Base: strings.TrimSuffix(need("CLOISTER_SYNC_URL"), "/"), Token: serviceToken, HTTP: &http.Client{Transport: syncTransport}}
 	m := orch.New(orch.Config{
 		TaskDir:     env("CLOISTER_TASK_DIR", "/var/lib/cloister/tasks"),
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
