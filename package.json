@@ -48,6 +48,6 @@
     "e2e:c12": "npm run c12 -w @precinct/cloister-e2e"
   },
   "devDependencies": {
-    "fast-check": "^3.23.2"
+    "fast-check": "4.11.0"
   }
 }

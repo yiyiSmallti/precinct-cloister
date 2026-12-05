@@ -121,6 +121,15 @@ export class EventHub {
 
   /** Attaches an SSE response; replays events after lastEventId, then stays live, always in id order. */
   async attach(deviceId: string, res: ServerResponse, lastEventId: number) {
+    if (this.stopped) {
+      // Shutting down: stop() already ended the open streams, and app.close() waits for this connection too. A
+      // stream that was still being authenticated then would otherwise stay open and the process never exit, and
+      // so would its connection kept alive after a refusal (app.close() closes only the connections idle when it
+      // starts).
+      res.writeHead(503, { 'content-type': 'text/plain', 'retry-after': '1', connection: 'close' })
+      res.end('shutting down\n')
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' })
     res.write(': connected\n\n')
     const s: Stream = { deviceId, res, last: lastEventId, loading: true, dirty: false }

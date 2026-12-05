@@ -65,6 +65,27 @@ export function toTaskUpdate(e: CloudEvent): TaskUpdate | undefined {
   }
 }
 
+/**
+ * What the engine hears of one event of a project task (spec.project): the worker's structured report goes to the
+ * Assignment as is, a ready one with its deliverable (only one of the Issue's kind); a run that finishes without a ready
+ * report failed; a pause waits. Other events map as for any cloud task.
+ */
+export async function toProjectUpdate(q: Queryable, taskId: string, kind: string, e: any) {
+  if (e.type === 'report') {
+    const r = e.report
+    if (!r || (r.state === 'ready' && r.deliverable?.kind !== kind)) return undefined
+    return { kind: 'report', text: r.summary, state: r.state, final: ['ready', 'failed', 'dropped'].includes(r.state),
+      ...(r.question !== undefined ? { question: r.question } : {}), ...(r.deliverable ? { deliverable: r.deliverable } : {}) }
+  }
+  if (e.type === 'finished') {
+    const ready = (await q.query(`SELECT 1 FROM task_events WHERE task_id = $1 AND seq < $2
+       AND event->>'run' = $3 AND event->'report'->>'state' = 'ready' LIMIT 1`, [taskId, e.seq, e.run])).rowCount
+    return ready ? undefined : { kind: 'failed' as const, reason: 'the project worker exited without reporting a deliverable' }
+  }
+  if (e.type === 'paused') return { kind: 'report', state: 'waiting', final: false, text: e.summary }
+  return toTaskUpdate(e as CloudEvent)
+}
+
 /** Why a local task ended when its cloud task reported the end (not the engine's task.stop). */
 const CLOUD_ENDED = 'the cloud task ended'
 
@@ -79,8 +100,13 @@ const CLOUD_ENDED = 'the cloud task ended'
 export async function relayCloud(q: Queryable, user: string, localTaskId: string, events: CloudEvent[]) {
   let added = 0
   let last: 'ended' | 'resumed' | undefined
+  // A project task (dispatched with issue_id) reports its deliverable in structured reports: relay those as a
+  // project worker's, so the Ticket's assignment gets the deliverable and its source event.
+  const project = events.length
+    ? (await q.query("SELECT spec->'project'->>'kind' AS kind FROM tasks WHERE task_id = $1 AND spec ? 'project'", [events[0].task_id])).rows[0]
+    : undefined
   for (const e of events) {
-    const u = toTaskUpdate(e)
+    const u = project ? await toProjectUpdate(q, e.task_id, project.kind, e) : toTaskUpdate(e)
     if (!u) continue
     const event = { id: `${e.task_id}:${e.seq}`, ...u }
     const ins = await q.query('INSERT INTO bot_local_task_updates(org_user_id, task_id, event_id, event) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING',
