@@ -19,6 +19,7 @@
 - **access 进程收到 SIGTERM 时，正在建立中的设备事件流会让进程永远不退出。**
   - 位置：`services/access/src/main.ts` 的关闭顺序，以及 `services/access/src/events.ts` 的 `attach`。
   - 现象：SIGTERM 到达时，已经过了路由（正在鉴权或回放）的流请求，会在 `events.stop()` 结束已打开的流之后才 attach。`app.close()` 一直等它，进程不退出。
+  - 原因（推测）：`EventHub.stop()` 只 `end()` 当时已登记的流并置 `stopped`；`attach()` 不检查 `stopped`，之后到达的流照常登记并开始 ping 定时器，没有人再结束它。`main.ts` 先 `events.stop()` 再 `app.close()`，后者等所有打开的连接，于是一直等这条流。修法方向：`attach` 在 `stopped` 时直接结束响应，或 `stop()` 之后拒绝新流。
   - 反例：`[1,1]`：一条流，请求刚发出就发 SIGTERM。
   - 测试：`services/access/test/stream.pg.prop.test.ts` :: SIGTERM while a device stream is still connecting ends the process too。用 `skip` 跳过，跳过原因以 `NEW BUG:` 开头。
   - 去掉 skip 在 main 上跑，确认失败（进程超时不退出）；B12 的已连上流的情形单独测试并通过。
@@ -40,15 +41,19 @@
   - LISTEN 连接断开（B21）：用 `pg_terminate_backend` 杀掉事件监听的后端连接。
   - 引擎在认领期间挂断（B38）：另一个连接锁住 `bot_daily_runners`，等 hello 排上队后关掉连接再放锁。
 - 真实 SSE（B08、B12、B16、B18、B21、B23、B31）：服务自己的 `listen()` 监听临时端口，用 node 的 fetch 读流；B12 启动 `src/main.ts` 子进程并发 SIGTERM。
-- 引擎套接字（B35、B38、B41）：两个 `DailyHost` 副本共用一个库；引擎是替身套接字，按 engine-wire 测试用的线格式（每行一条 JSON-RPC）收发。
+- 引擎套接字（B35、B37、B38、B41、B45、B53、B76、B80、B82、B87、B96、B139）：两个 `DailyHost` 副本共用一个库；引擎是替身套接字，按 engine-wire 测试用的线格式（每行一条 JSON-RPC）收发。
 - 外部服务替身：bothost 测试里，sync 与编排器是测试内的一个 HTTP 服务器（B30、B65、B66），离职导出的编排器接口也是（B60、B89）；看板登录（B117–B119）同时跑 access 与 project 的 `buildApp`，企微是传给 access `buildApp` 的替身（`wecom` 参数）。
+  - 宿主向引擎发的请求（replica.apply、action.settled 等）由替身套接字按方法应答；编排器是可替换的函数，B96 用它让取消返回 409、500、502。
+- Gitea 替身（B111、B115、B116、B130）：测试内的 HTTP 服务器，持有仓库、PR、评审、提交状态与分支保护；project 的 `buildApp` 上按 main.ts 的方式 `registerGitea`，回调接真实的 `applyGiteaEvent` + `Flow`。webhook 用集成密钥按 Gitea 的方式签名后经 `inject` 投递；定期对账直接调用 `registerGitea` 返回的 `reconcile`。
+- watchdog（B57、B58、B67、B92）：直接调用 `Watchdog.tasks()`、`.tickets()`。编排器的暂停与 bot 宿主的 watchdog 接口是同一个测试内 HTTP 替身：暂停按编排器契约处理可选的 `expected_run`（不在该 run 时 409），可以先失败、或暂停成功但丢掉应答；退避时间由测试把 `updated_at` 往前拨，不真等。
+- 网关 resolve（B145）：access 的 `buildApp` 配上业务公钥，测试按编排器的格式签 runner 的 gateway.token（EdDSA JWT）。
 - **没有 `DATABASE_URL` 时这些测试显示为 skipped，不失败。** 没有 Postgres 的 CI 不受影响。
 - 运行（需要一个允许 CREATE DATABASE 的用户）：
 
 ```sh
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres node --test \
   services/access/test/*.pg.prop.test.ts services/sync/test/*.pg.prop.test.ts services/bothost/test/*.pg.prop.test.ts \
-  services/project/test/*.pg.prop.test.ts
+  services/project/test/*.pg.prop.test.ts services/watchdog/test/*.pg.prop.test.ts
 ```
 
 ## 测试替身（仍在用）
@@ -79,11 +84,11 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 ## 统计
 
 - main 上的修复：146 条。不在 main 上的：0 条。
-- 有属性测试且回退验证过的：69 条。
+- 有属性测试且回退验证过的：89 条。
 - 另有 1 个新发现的缺陷，测试已写但跳过（见上）。
 - 排除（e2e/CI/部署/样式/检查工具）：22 条。
-- 不可属性测试（含回退不可区分）：8 条。
-- 可在 Postgres 下写但本轮未写：47 条。
+- 不可属性测试（含回退不可区分）：9 条。
+- 可在 Postgres 下写但本轮未写：26 条。
 
 ## 清单
 
@@ -116,37 +121,37 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 | B25 | 1b7ae86 (#3) | 并发首次获取租约可能两方都成功（services/sync） | `services/sync/test/sync.pg.prop.test.ts` :: of concurrent first acquires of one lease, exactly one wins, at generation 1 (B25) | 是：手工回退（去掉 loadLease 里的 pg_advisory_xact_lock）失败：[2,"A"]，两个并发首次 acquire 都返回 200 |
 | B26 | 1b7ae86 (#3) | 非租约持有方可以更新或删除不可变的 bot 表行（services/sync + fake） | `fake/test/fake.prop.test.ts` :: bot changes: the server numbers and attributes every accepted change; non-holders only insert history rows<br>`services/sync/test/sync.pg.prop.test.ts` :: without the bot lease only history inserts are taken; the stream numbers every taken change 1, 2, 3, ... (B26) | 是：手工回退（去掉 op === 'insert'）失败：非持有方 delete memory 行被接受<br>是：手工回退（去掉 op === 'insert'）失败：非持有方对 memory 的 update 被接受 [[{"holder":false,"changes":[{"table":"memory","pk":"0","op":"update",...}]}]] |
 | B27 | 1b7ae86 (#3) | 长工作区 id/流路径超过路由参数长度上限（services/sync） | `services/sync/test/sync.pg.prop.test.ts` :: a lease or stream route takes any valid id, up to 128 characters, and a stream path up to 512 (B27) | 是：手工回退（去掉 routerOptions.maxParamLength）失败：91 个字符的工作区 id（加 workspace: 前缀超过 100）被路由 404 |
-| B28 | 5a5e051 (#6) | 设备发布事件没有加锁（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：设备发布事件加锁，需要 bot 宿主完整依赖（引擎连接、企微） | — |
-| B29 | 5a5e051 (#6) | 有未完成回合时离线提示被清掉（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：未完成回合与离线提示，需要 bot 宿主回合状态与引擎连接 | — |
+| B28 | 5a5e051 (#6) | 设备发布事件没有加锁（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：设备事件发布加锁（access EventHub.publish 的 advisory 锁）：要并发发布与流读取交错，本轮未写 | — |
+| B29 | 5a5e051 (#6) | 有未完成回合时离线提示被清掉（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：未完成回合时保留离线提示：要设备实例离线检测与回合状态一起构造，本轮未写 | — |
 | B30 | 5a5e051 (#6) | 过期回合的 Outbox 被接受（services/bothost） | `services/bothost/test/app.pg.prop.test.ts` :: the active device posts outbox only for an open or closed turn of its own instance, never a cancelled or foreign one (B30) | 是：回退（不检查回合归属与状态）失败：[[{"state":"open","mine":false}],0]，别的实例的回合的 Outbox 被接受 |
 | B31 | 5a5e051 (#6) | 事件流关闭后设备在线状态丢失（services/access） | `services/access/test/stream.pg.prop.test.ts` :: closing one replica's stream leaves the device present while another replica still streams to it (B31) | 是：手工回退（流关闭时删除在线记录）失败：[false,1]，另一副本仍有流时在线状态被删 |
 | B32 | bce2da9 (#7) | 首次时间带毫秒时，重复的各次丢掉毫秒（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: daily occurrences: the first is `at` itself, every later one is the wall-clock time (DST gaps move forward) | 是：手工回退（去掉 emit 的 + ms）失败：{"tz":"America/New_York","t0":1772953200001,"interval":1} |
 | B33 | bce2da9 (#7) | 落在夏令时跳过时段的本地时间没有向后移（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: daily occurrences: the first is `at` itself, every later one is the wall-clock time (DST gaps move forward) | 是：手工回退（gap 取 Math.min）失败：{"tz":"America/New_York","t0":1772866800000,"interval":1} |
 | B34 | bce2da9 (#7) | 引擎帧的 UTF-8 字符跨数据块时被拆坏（services/bothost/src/daily.ts） | `services/bothost/test/engine-wire.prop.test.ts` :: every frame arrives whole and is answered in wire order, however the bytes are cut | 是：手工回退（chunk.toString 逐块解码）失败：[[{"kind":"early","id":"请a"}],[1]] |
-| B35 | bce2da9 (#7) | 跨副本接管引擎连接没有认领（services/bothost/src/daily.ts） | `services/bothost/test/engine-claim.pg.prop.test.ts` :: at most one engine per member is attached across replicas, however their hellos interleave (B35) | 是：回退（认领不看别的副本的有效连接）失败：[[1,0,0]]，两个副本上的 hello 都成功 |
-| B36 | bce2da9 (#7) | 停 runner 不等正在启动的 runner（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：runner 生命周期依赖编排器 HTTP 与定时器 | — |
-| B37 | bce2da9 (#7) | 切到设备后云端 Outbox 仍被发送（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：切到设备后云端 Outbox，需要 bot 宿主完整依赖 | — |
-| B38 | bce2da9 (#7) | 引擎在 hello 期间挂断时认领不释放（services/bothost/src/daily.ts） | `services/bothost/test/engine-claim.pg.prop.test.ts` :: an engine that hangs up while its claim runs leaves no claim behind: the next engine attaches on any replica (B38) | 是：回退（认领后不检查连接已断）失败：[0,1,false]，下一个引擎在另一副本被拒（-32010 already attached） |
+| B35 | bce2da9 (#7) | 跨副本接管引擎连接没有认领（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: at most one engine per member is attached across replicas, however their hellos interleave (B35) | 是：回退（认领不看别的副本的有效连接）失败：[[1,0,0]]，两个副本上的 hello 都成功 |
+| B36 | bce2da9 (#7) | 停 runner 不等正在启动的 runner（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：停 runner 时等待正在启动的 runner：启动在编排器替身里要能挂起并计时，本轮未写 | — |
+| B37 | bce2da9 (#7) | 切到设备后云端 Outbox 仍被发送（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: a reply the cloud engine sends goes out only while the cloud runs the bot (B37) | 是：回退（去掉 channel.send 的 active?.kind 判断）后失败，反例 [[true,false]]：切到设备后回复仍为 sent |
+| B38 | bce2da9 (#7) | 引擎在 hello 期间挂断时认领不释放（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: an engine that hangs up while its claim runs leaves no claim behind: the next engine attaches on any replica (B38) | 是：回退（认领后不检查连接已断）失败：[0,1,false]，下一个引擎在另一副本被拒（-32010 already attached） |
 | B39 | bce2da9 (#7) | 引擎帧未按到达顺序处理（services/bothost/src/daily.ts） | `services/bothost/test/engine-wire.prop.test.ts` :: every frame arrives whole and is answered in wire order, however the bytes are cut | 是：手工回退（不排队，直接 handle）失败：hello（库查询 1ms）之后的请求先被回答 |
 | B40 | bce2da9 (#7) | runner 套接字路径过长（超过 sun_path 上限）（services/orchestrator） | 不可属性测试：Go 编排器里套接字路径在 Manager.start 内联拼接（需要 executor、网关、文件系统），没有可调用的纯函数 | — |
-| B41 | bce2da9 (#7) | Trigger 回执未对设备回合加围栏（services/bothost/src/daily.ts） | `services/bothost/test/engine-claim.pg.prop.test.ts` :: a trigger the cloud engine acknowledges after a switch handed it to a device turn stays with that turn (B41) | 是：回退（引擎回执不看 turn_id）失败：[[1,0],0]，已交给设备回合的 Trigger 被标记为 done |
+| B41 | bce2da9 (#7) | Trigger 回执未对设备回合加围栏（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: a trigger the cloud engine acknowledges after a switch handed it to a device turn stays with that turn (B41) | 是：回退（引擎回执不看 turn_id）失败：[[1,0],0]，已交给设备回合的 Trigger 被标记为 done |
 | B42 | bce2da9 (#7) | 夏令时重叠时段里显式给出的首个时刻被改成较早的那次（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: the first occurrence of any rule is exactly the instant given, also next to a clock change | 是：手工回退（去掉 dayNo === day0 时返回 first）失败：[{"tz":"Pacific/Auckland","t0":1775311200000},"FREQ=DAILY"] |
 | B43 | bce2da9 (#7) | INTERVAL/COUNT 无上界，坏日程拖住调度（services/bothost/src/rrule.ts） | `services/bothost/test/rrule.prop.test.ts` :: INTERVAL and COUNT are bounded integers; anything else is refused | 是：手工回退（去掉 INTERVAL 上界）失败：["INTERVAL","99990"] |
 | B44 | bce2da9 (#7) | 解析失败的日程每次扫描都重试（应停放）（services/bothost/src/schedule） | `services/bothost/test/schedules.pg.prop.test.ts` :: a broken schedule is parked and the others still fire, each once (B44) | 是：手工回退（去掉 tick 里计算失败时停放的 try/catch）失败：[[true,false]]，tick 抛出 “FREQ must be DAILY, WEEKLY or MONTHLY”，后面的日程不触发 |
-| B45 | bce2da9 (#7) | 本机接管槽位在认领之后才预留（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：本机接管槽位预留顺序，需要引擎连接 | — |
+| B45 | bce2da9 (#7) | 本机接管槽位在认领之后才预留（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: at most one engine per member is attached across replicas, however their hellos interleave (B35) | 是：复用 B35 属性；回退（把 conns 预留移到认领之后）后失败，反例 [[1,1]]：同一副本上两个 hello 都 ok |
 | B46 | 8ac93d1 (#8) | client/delivery 等来源直接交给引擎，真实引擎拒收；回复通道要还原原来源（services/bothost/src/daily.ts） | `services/bothost/test/engine-sources.prop.test.ts` :: every source the engine sees is one it knows; the reply channel maps back to the original | 是：手工回退（toEngine 原样返回）失败：[{"id":" ","source":"client","threads":[],"text":"","human":false}] |
 | B47 | 8ac93d1 (#8) | Trigger 自身来源保留（schedule、wecom）时，通道/线程的未知来源没有映射（services/bothost/src/daily.ts） | `services/bothost/test/engine-sources.prop.test.ts` :: every source the engine sees is one it knows; the reply channel maps back to the original | 是：手工回退（保留来源时直接 return t）失败：[{"id":" ","source":"schedule","threads":[],...}] |
-| B48 | 8ac93d1 (#8) | 定时 Trigger 任务在客户端主线程回答，而不是在发起它的会话（services/bothost/src/schedule） | 未写（可在 Postgres 下写，本轮未覆盖）：定时 Trigger 的回答会话，需要引擎连接 | — |
+| B48 | 8ac93d1 (#8) | 定时 Trigger 任务在客户端主线程回答，而不是在发起它的会话（services/bothost/src/schedule） | 未写（可在 Postgres 下写，本轮未覆盖）：定时 Trigger 在发起它的会话里回答：要宿主定时器触发后的引擎回合，本轮未写 | — |
 | B49 | 65e7897 (#9) | data_class_routing 没有收窄允许的组（services/access） | `services/access/test/admin.pg.prop.test.ts` :: resolve answers with the workspace's class now, its routed model groups, and the policy now (B49, B52) | 是：手工回退（allowedGroups 不按 data_class_routing 收窄）失败：[["byo-x"],{"confidential":[]},2,0,false,false] |
 | B50 | 65e7897 (#9) | 工作区登记有竞态（services/access） | `services/sync/test/sync.pg.prop.test.ts` :: concurrent registrations of one workspace: one creates it, and its class ends at the strictest asked for (B50) | 是：手工回退（先无锁 SELECT 再 INSERT … ON CONFLICT DO UPDATE）失败：[["public","public"]]，两个并发登记都返回 201 |
 | B51 | 65e7897 (#9) | 假端点撤销设备时不撤销 gateway token（fake/server.ts） | `fake/test/fake.prop.test.ts` :: gateway tokens: a grant names FAKE_GATEWAY_URL when set, and stops resolving when its device is revoked | 是：手工回退（去掉设备状态检查）失败：[undefined,[true]]，吊销后 resolve 仍 200 |
 | B52 | 65e7897 (#9) | resolve 没读工作区当前分级、没套用本机执行策略（services/access） | `services/access/test/admin.pg.prop.test.ts` :: resolve answers with the workspace's class now, its routed model groups, and the policy now (B49, B52) | 是：手工回退（用签发时的分级、去掉 resolve 时的本机执行检查）失败：[[],{},0,1,false,false]，分级升高后 resolve 仍返回旧分级 |
-| B53 | 460ff60 (#10) | 很快结束的本机任务没被报告为 accepted（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：很快结束的本机任务报告 accepted，需要引擎连接 | — |
-| B54 | 460ff60 (#10) | task.local 在投递开始后才决定（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：task.local 决定时机，需要引擎连接 | — |
+| B53 | 460ff60 (#10) | 很快结束的本机任务没被报告为 accepted（services/bothost） | `services/bothost/test/engine.pg.prop.test.ts` :: a local task a device accepted is reported accepted, also when it ended before the next poll (B53) | 是：回退（去掉轮询中对 ended 的处理）后失败，反例 ["ended-stopped"]：task.launch 一直没有回答 |
+| B54 | 460ff60 (#10) | task.local 在投递开始后才决定（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：task.local 在投递开始前决定：要在 hello 与首次 flush 之间改设备在线状态，本轮未写 | — |
 | B55 | 7a571f3 (#11) | 假端点的 gateway-token 授权里没有 gateway_url（fake/server.ts） | `fake/test/fake.prop.test.ts` :: gateway tokens: a grant names FAKE_GATEWAY_URL when set, and stops resolving when its device is revoked | 是：手工回退（bot-gateway-token 去掉 gateway_url）失败：["https://gw.example",[false]] |
 | B56 | bf3eab8 (#12) | watchdog 只看工具名不看参数摘要，读五个不同文件被当成原地打转（services/watchdog/src/watchdog.ts） | `services/watchdog/test/judge.prop.test.ts` :: a task is paused for repeating only when the same call (same arguments) came repeatN times in a row | 是：手工回退（key 只看工具名）失败：两条 progress，tool {"name":"read"} 无 args_hash，summary 不同，repeatN=2 |
-| B57 | bf3eab8 (#12) | watchdog 暂停不指明 run，任务继续后旧发现会停掉新 run（services/orchestrator + watchdog） | 未写（可在 Postgres 下写，本轮未覆盖）：Go 编排器 + watchdog 的 run 绑定 | — |
-| B58 | bf3eab8 (#12) | watchdog 动作失败后从头重试，应答丢失的暂停不被认出、不审计不通知（services/watchdog） | 未写（可在 Postgres 下写，本轮未覆盖）：watchdog 动作失败重试与应答丢失，需要 bothost 替身 | — |
+| B57 | bf3eab8 (#12) | watchdog 暂停不指明 run，任务继续后旧发现会停掉新 run（services/orchestrator + watchdog） | `services/watchdog/test/watchdog.pg.prop.test.ts` :: the watchdog pauses only the run its finding was about: a task resumed meanwhile runs on (B57) | 是：回退（暂停请求不带 expected_run）后失败，反例 [1,1,true]：恢复后的新 run 被停掉 |
+| B58 | bf3eab8 (#12) | watchdog 动作失败后从头重试，应答丢失的暂停不被认出、不审计不通知（services/watchdog） | `services/watchdog/test/watchdog.pg.prop.test.ts` :: a pause is made once and its owner told once it is made, however pauses and notices fail, a lost answer included (B58) | 是：两处分别回退：409 时不认已做成的暂停 → 反例 [0,true,0]，动作 skipped、无审计无通知；失败后从头重试 → 反例 [0,false,1]，暂停被再次请求 |
 | B59 | bf3eab8 (#12) | 企微重发回调时同一数字回复落到下一个未答的编号问题（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：企微重发回调与编号问题，需要 WecomChannel（Postgres + 企微） | — |
 | B60 | bf3eab8 (#12) | 销毁离职成员数据时没删设备事件日志里的 bot 消息副本（services/bothost/src/leave.ts） | `services/bothost/test/leave.pg.prop.test.ts` :: destroying a departed member removes their bot copies from the device event log, keeps revocation and wipe, and touches no one else (B60) | 是：回退（不删 device_events 中的副本）失败：[[{"device":0,"type":"bot.message","text":""}],[],"destroy"]，成员的 bot 消息副本仍在 |
 | B61 | bf3eab8 (#12) | join 在查待清理任务前没拿成员行锁，可越过正在提交的离职（services/access） | 不可属性测试（回退不可区分）：join 在查待处理离职前拿成员行锁；之后的 lockInviteIdentity 同样把 join 与离职串行化，撤掉这处修复后结果不变 | — |
@@ -155,7 +160,7 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 | B64 | bf3eab8 (#12) | 替身编排器分步改状态，C7 读到中间态（e2e） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B65 | 106ab19 (#12) | 业务令牌仍可替已离职成员派任务、投递（services/bothost） | `services/bothost/test/app.pg.prop.test.ts` :: a business token acts for no one who has left: no task launch, no delivery; a current member is not refused for it (B65)<br>`services/bothost/test/app.pg.prop.test.ts` :: a task created while its member's departure commits is cancelled and refused (B65) | 是：回退（stillMember 不查 left_at）失败：[true,"task"]，已离职成员的令牌在编排器上建了任务<br>是：回退（建任务后不再查 left_at）失败：[true]，离职提交期间建的任务返回 201、没有取消 |
 | B66 | 106ab19 (#12) | 离线提示的切回云端按钮可重复生效，旧卡片能把 bot 从之后选的设备抢走（services/bothost） | `services/bothost/test/app.pg.prop.test.ts` :: each offline notice switches the bot back to the cloud once; a repeated or old press never takes it from a device chosen later (B66) | 是：回退（切回云端不按通知去重）失败：[press 0, device, press 0, …]，旧通知再按一次把 bot 从之后选的设备切走 |
-| B67 | 106ab19 (#12) | 重试退避从事务开始时间算，而不是从失败时刻（clock_timestamp）（watchdog / leave / wecom 发送） | 未写（可在 Postgres 下写，本轮未覆盖）：重试退避用 clock_timestamp | — |
+| B67 | 106ab19 (#12) | 重试退避从事务开始时间算，而不是从失败时刻（clock_timestamp）（watchdog / leave / wecom 发送） | `services/bothost/test/leave.pg.prop.test.ts` :: a leave job whose attempt fails backs off from when it failed, not from when its transaction began (B67)<br>`services/watchdog/test/watchdog.pg.prop.test.ts` :: a watchdog step that fails backs off from when it failed, not from when its transaction began (B67) | 是：回退（leave 的 created_at 用 now()）后失败，反例 [150,0,"destroy"]：退避从事务开始算；watchdog 部分见下一行；企业微信发送的同类改动未覆盖<br>是：watchdog 部分：回退（updated_at 用 now()）后失败，反例 [150] |
 | B68 | d9bef3f (#12) | wecom 通道消息可发给 bot 主人以外的企微用户（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：wecom 通道收件人限定为 bot 主人，需要 WecomChannel | — |
 | B69 | d9bef3f (#12) | 离职前已认证的请求仍可往 bot 变更流写回记录（services/sync） | `services/sync/test/sync.pg.prop.test.ts` :: once a member left and the bot workspace was purged, no push authenticated before can put records back (B69) | 是：手工回退（去掉锁内的 left/device 复查）失败：[[{"table":"memory","pk":"a","op":"insert",...}],1,0]，清除后排队的推送返回 200 并写回记录 |
 | B70 | 1c59cf7 (#12) | 按钮/编号的含义在发送之后才落库，发送期间的点击落不了账（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：按钮含义先落库再发送，需要 WecomChannel | — |
@@ -164,27 +169,27 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 | B73 | 21d7fdb (#12) | 企微发送期间持锁，与离职清理跨连接互等；中断的发送不重新排队（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：企微发送不持锁、中断重排队，需要 WecomChannel | — |
 | B74 | 21d7fdb (#12) | 超过九个选项的编号问题无法回答（只认一位数）（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：两位数编号解析是 WecomChannel 类内（wecom.ts:496）的内联正则，需要 WecomChannel（Postgres + 企微） | — |
 | B75 | 0f1a232 (#13) | 卡片退化为编号文本时提示仍是 card 模式，期间回的数字进了引擎（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：卡片退化为编号文本，需要 WecomChannel | — |
-| B76 | 0f1a232 (#13) | 成员离职后引擎排队的写入（日程、本机任务）仍会落库（services/bothost/src/daily.ts + leave.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：离职后引擎排队写入，需要引擎连接与 LeaveWorker | — |
+| B76 | 0f1a232 (#13) | 成员离职后引擎排队的写入（日程、本机任务）仍会落库（services/bothost/src/daily.ts + leave.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: once a member has left, nothing the engine asks to store for them is stored, however it was queued (B76) | 是：回退（member() 不再检查 left_at）后失败，反例 [0,1]：离开后的 schedule.set 返回 ok |
 | B77 | cf2d1a2 (#13) | 日程 tick 先锁日程行再要成员锁，与 schedule.set 死锁（services/bothost/src/schedule） | `services/bothost/test/schedules.pg.prop.test.ts` :: an owner whose bot lock someone holds is skipped for the pass; everyone else's reminders fire (B77) | 是：手工回退（恢复旧顺序：先 FOR UPDATE SKIP LOCKED 锁日程行，fire 里再要成员锁）失败：[[{"held":true,"count":1}]]，成员锁被别人持有时整个 tick 卡住超过 3 秒 |
 | B78 | f252922 (#14) | serve.ts 启动期间收到 SIGTERM 不清理（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B79 | 91a9a90 (#14) | serve.ts 写变量文件失败时不停环境（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
-| B80 | 4b8ab4b (#15) | 总 bot 握手没有 observedSources，真实引擎忽略所有群消息（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：总 bot 握手的 observedSources，需要引擎连接 | — |
+| B80 | 4b8ab4b (#15) | 总 bot 握手没有 observedSources，真实引擎忽略所有群消息（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: the hello tells an engine what it is: the org bot observes group sources; a member's engine is the cloud primary (B80, B139) | 是：回退（去掉组织机器人 hello 的 observedSources）后失败，反例 [true,0] |
 | B81 | d4d173c (#15) | fork/Dependabot PR 上 c6-engine 必然失败（.github/workflows） | 排除：CI 工作流修复 | — |
-| B82 | 39d7979 (#17) | 按钮回报发给已不在跑这个 bot 的云端引擎（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：按钮回报发给当前引擎，需要引擎连接 | — |
+| B82 | 39d7979 (#17) | 按钮回报发给已不在跑这个 bot 的云端引擎（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: a click the engine asked to hear of reaches the engine only while the cloud runs the bot, and waits until then (B82) | 是：回退（去掉点击循环的 cloudActive 检查）后失败，反例 [false]：机器人在设备上时 action.settled 仍发给云端引擎 |
 | B83 | 39d7979 (#17) | confirm-engine 测试辅助函数在轮询条件里自增计数（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B84 | cd0fb40 (#17) | confirm-engine 假定工具返回值与卡片同时到达（CI 偶发）（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B85 | 1307e0e (#18) | serve.ts 网关地址写死（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B86 | 94a9f55 (#18) | C7 未去掉推送时段，夜间必然失败（e2e/c7.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
-| B87 | aeb7856 (#21) | 引擎一直连着时 bot 切回云端，回放完不结束追赶，提醒一直不发（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：切回云端后的追赶结束，需要引擎连接 | — |
-| B88 | 7a5e90e (#22) | 在线切换后对方把同一条一次性提醒再发一遍（handOver 未补交）（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：在线切换后的一次性提醒（handOver），需要两端引擎 | — |
+| B87 | aeb7856 (#21) | 引擎一直连着时 bot 切回云端，回放完不结束追赶，提醒一直不发（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: when the bot comes back to the cloud while its engine stays attached, the replay ends the catch-up (B87) | 是：回退（去掉 `\|\| back`）后失败，反例 [1]：切回云端后 catch_up 一直为 true |
+| B88 | 7a5e90e (#22) | 在线切换后对方把同一条一次性提醒再发一遍（handOver 未补交）（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：在线切换时补交已发的一次性提醒（handOver）：要云端引擎与设备两端的交接，本轮未写 | — |
 | B89 | f3d2364 (#23) | 离职导出含 NUL 的会话事件写不进 jsonb，退出任务一直失败（services/bothost/src/leave.ts） | `services/bothost/test/leave.pg.prop.test.ts` :: the leave export keeps every conversation event as it was, NUL characters included, and the job finishes (B89) | 是：回退（会话事件原样写入 jsonb）失败：[[{"type":"user","text":"\u0000","n":0}]]，任务报 unsupported Unicode escape sequence 一直未完成 |
 | B90 | f3d2364 (#23) | 清除 bot 工作区后 watchdog 旧游标跳过重新加入成员的新流（services/sync） | `services/sync/test/sync.pg.prop.test.ts` :: a purge starts the bot workspace over: the stream at seq 1 and the watchdog's projection of it gone, others untouched (B90) | 是：手工回退（DELETE /v1/sync/bot 不再清 watchdog 游标/Ticket/提醒）失败：[1,0,0]，清除后旧游标还在（the watchdog will read the new stream from its start） |
 | B91 | f3d2364 (#23) | confirm-engine 在旧引擎上把会话日志一步记为失败（e2e/confirm-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
-| B92 | f3d2364 (#23) | bothost 恢复后补发过时的 Ticket 提醒（services/watchdog） | 未写（可在 Postgres 下写，本轮未覆盖）：bothost 恢复后过时的 Ticket 提醒（watchdog 投影 + bothost 替身） | — |
-| B93 | f3d2364 (#23) | watchdog 投影锁外读流 head，游标可能越过没读到的行（services/watchdog） | 未写（可在 Postgres 下写，本轮未覆盖）：watchdog 投影锁与游标 | — |
+| B92 | f3d2364 (#23) | bothost 恢复后补发过时的 Ticket 提醒（services/watchdog） | `services/watchdog/test/watchdog.pg.prop.test.ts` :: a quiet-ticket notice the bot host could not take goes out later only while the same quiet spell goes on (B92) | 是：回退（去掉 goesOn 检查）后失败，反例 ["deleted",1]：Ticket 已删除仍补发提醒 |
+| B93 | f3d2364 (#23) | watchdog 投影锁外读流 head，游标可能越过没读到的行（services/watchdog） | 未写（可在 Postgres 下写，本轮未覆盖）：watchdog 投影在锁内读流 head：要在 behind 查询与加锁之间插入 sync 的清除，没有可挂的数据库等待点，本轮未写 | — |
 | B94 | f3d2364 (#23) | sync 读会话日志时先把整页读进内存再截断（services/sync） | 未写（可在 Postgres 下写，本轮未覆盖）：sync 读会话日志的内存占用，属性不可观察（返回值相同） | — |
 | B95 | 458233c (#24) | 引擎退出时写 stdin 的 EPIPE 让 serve.ts 崩溃（e2e/real-engine.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
-| B96 | d0265f7 (#25) | 取消云端任务失败时本机任务也已记为结束（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：取消云端任务失败时的本机任务状态，需要编排器替身 | — |
+| B96 | d0265f7 (#25) | 取消云端任务失败时本机任务也已记为结束（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: stopping a local task that runs as a cloud task ends it only once the cloud task is cancelled (B96) | 是：回退（取消云任务前先 end）后失败，反例 [[502]]：取消失败时任务已记为 ended |
 | B97 | ed2ac2e (#25) | 云端任务从快照继续后本机任务仍是 ended，task.stop 停不了沙盒（services/bothost/src/cloudtask.ts） | `services/bothost/test/cloudtask.prop.test.ts` :: the local task follows the cloud task's last end or resume; an engine stop is final | 是：git show ed2ac2e -- cloudtask.ts \| git apply -R 失败：[{"kind":"batch","types":["finished"]},{"kind":"batch","types":["resumed","started"]}] |
 | B98 | d0265f7 (#25) | e2e 假模型把同一状态的两条 worker 报告当成一件事（e2e） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B99 | 27720b7 (#26) | e2e 假模型报完结果后不解开 Ticket 跟随的线程（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
@@ -196,15 +201,15 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 | B105 | 57c5e59 (#30) | 42014 时提示被改成文字模式（services/bothost/src/wecom.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：42014 时提示模式，同上，需要 WecomChannel | — |
 | B106 | e80c7b1 (#31) | e2e 读真实机器人凭据前已建库，失败时遗留；日志里 BotID/Secret 未打码（e2e/serve.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
 | B107 | 7feda6f (#34) | 等待评审或人工输入的项目 Worker 被 watchdog 判为停滞（services/watchdog/src/watchdog.ts） | `services/watchdog/test/judge.prop.test.ts` :: a task is paused for stalling only when nobody but the task is to move next ... | 是：git show 7feda6f -- watchdog.ts \| git apply -R 失败：最后一条 report state=ready，60 秒前，stallS=60 |
-| B108 | 28e1a61 (#34) | 改派丢失已有交付轮次，排队的冲突检查点错误（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：项目改派与交付轮次（project 服务 + Gitea 替身） | — |
-| B109 | 23581fa (#34) | 升级后不再关联本代已落库的文件版本（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：升级后关联文件版本（project 服务） | — |
+| B108 | 28e1a61 (#34) | 改派丢失已有交付轮次，排队的冲突检查点错误（services/project） | `services/project/test/issues.pg.prop.test.ts` :: a file Issue's next round never takes a round an earlier dispatch reserved, and the checkpoint and proposal of one round agree (B108) | 是：回退（nextRound 对 file 不再走 nextFileRound，只数 deliveries）后失败，反例 [{delivered:0,last:checkpoint}×2]：第 2 代拿到第 1 代已预留的第 1 轮；只覆盖分配函数，jobs.ts 中已排队检查点的修复未覆盖 |
+| B109 | 23581fa (#34) | 升级后不再关联本代已落库的文件版本（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：升级后关联本代已落库的文件版本：在 project jobs 的检查点循环里，要 sync 修订与编排器替身，本轮未写 | — |
 | B110 | 78e0175 (#34) | 暂停/恢复项目代码任务时丢失私有 Git 工作树（services/orchestrator） | 不可属性测试：Go 编排器暂停/恢复要真实 executor（沙盒）与 Git 工作树 | — |
-| B111 | b45b9c9 (#34) | 改派时旧 PR 不退役，交付轮次不按分支头变更记录（services/project/src/gitea-sync.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：改派时旧 PR 退役（gitea-sync，需要 Gitea 替身） | — |
-| B112 | d1f6ea5 (#34) | 旧运行的待处理检查点不退役，最新文件报告不恢复（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：旧运行检查点退役（project 服务） | — |
-| B113 | 1824798 (#34) | 云端项目报告不等真实副本确认，Sync 冲突不回传（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：云端项目报告与 Sync 冲突回传（bothost + sync） | — |
-| B114 | 6ca9a68 (#34) | 从公开任务卡恢复项目快照时不校验当前派工（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：从公开任务卡恢复项目快照（bothost） | — |
-| B115 | fbe4c77 (#34) | 撤回不持久化，上游自动合并不取消、关联 PR 不关闭（services/project/src/gitea-sync.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：撤回持久化与上游自动合并（gitea-sync，需要 Gitea 替身） | — |
-| B116 | 8894d34 (#34) | 同一提交的 CI 恢复后看板不按当前评审意见更新（services/project/src/gitea-sync.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：CI 恢复后按当前评审意见更新（gitea-sync） | — |
+| B111 | b45b9c9 (#34) | 改派时旧 PR 不退役，交付轮次不按分支头变更记录（services/project/src/gitea-sync.ts） | `services/project/test/gitea.pg.prop.test.ts` :: every change of the PR head records a new delivery round, also when the head returns to an earlier commit (B111)<br>`services/project/test/gitea.pg.prop.test.ts` :: on reassignment the previous generation's PR is retired once Gitea shows it is no longer open, and none of it reaches the new generation (B111) | 是：回退（交付轮次按 PR+提交去重）失败：[[1,0]]，head 0→1→0 只记了两轮<br>是：回退（不判断旧代已被取代）失败：["merged",false]，旧代 PR 记为 merged 而不是 superseded |
+| B112 | d1f6ea5 (#34) | 旧运行的待处理检查点不退役，最新文件报告不恢复（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：旧运行的待处理检查点退役、最新文件报告恢复：project jobs + projection，本轮未写 | — |
+| B113 | 1824798 (#34) | 云端项目报告不等真实副本确认，Sync 冲突不回传（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：云端项目报告等真实副本确认、回传 Sync 冲突：要引擎的 replica.apply 与项目更新队列，本轮未写 | — |
+| B114 | 6ca9a68 (#34) | 从公开任务卡恢复项目快照时不校验当前派工（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：从公开任务卡恢复项目快照并校验当前派工（bothost app），本轮未写 | — |
+| B115 | fbe4c77 (#34) | 撤回不持久化，上游自动合并不取消、关联 PR 不关闭（services/project/src/gitea-sync.ts） | `services/project/test/gitea.pg.prop.test.ts` :: withdrawing a code Issue persists: its PR waits for Gitea to close it, then retires (a merge that won the race is shown) (B115) | 是：两处分别回退：同步对 closed 的 Issue 直接返回，失败 [0,"closed"]（PR 关闭后仍未退役）；撤回时不标 gitea_retirement_pending，失败 [0,"closed"]（返回 200 而不是 202） |
+| B116 | 8894d34 (#34) | 同一提交的 CI 恢复后看板不按当前评审意见更新（services/project/src/gitea-sync.ts） | `services/project/test/gitea.pg.prop.test.ts` :: when CI on the same commit turns green again, the board returns to review with the state the current reviews give (B116) | 是：回退（去掉 CI 恢复后的 review_ready）失败：[["failure","success"],false]，CI 变绿后 Issue 仍停在返工 |
 | B117 | 459e9c3 (#35) | 看板登录票据可在别的浏览器兑换（转发的链接可登录）（services/access + project） | `services/project/test/web-session.pg.prop.test.ts` :: a sign-in ticket signs in only the browser that started that sign-in; a forwarded link signs in no one (B117) | 是：回退（兑换票据不比对 nonce_hash）失败：[[[0,0],[0,0,0],1]]，浏览器用不属于它当前登录的票据登录成了 m4 |
 | B118 | 459e9c3 (#35) | 吊销最后一台设备后再批准新设备，旧网页会话复活（services/project） | `services/project/test/web-session.pg.prop.test.ts` :: once a member's last approved device is revoked, their web session stays dead, also after a new device is approved (B118) | 是：回退（吊销时只吊销绑定该设备的会话）失败：[1,[revoke,approve,revoke]]，吊销最后一台设备再批准新设备后旧 Cookie 又能用 |
 | B119 | 459e9c3 (#35) | 没配 CLOISTER_WEB_BOARD_URL 时仍接受会话 Cookie（services/project） | `services/project/test/web-session.pg.prop.test.ts` :: without the web board configured, no session cookie authenticates; with it, a live one does (B119) | 是：回退（不看 webBoardUrl 就读会话 Cookie）失败：[false,true]，没配看板时有效 Cookie 仍通过 |
@@ -216,22 +221,22 @@ fast-check 作为 devDependency 加在根和 contracts、fake、bothost、projec
 | B125 | a8c10d6 (#45) | task.launch 带 executor/worktree 被契约 additionalProperties:false 整条拒掉（contracts/v1 + bothost） | `contracts/test/schemas.prop.test.ts` :: task.launch: the Router's executor, worktree and project block are accepted, other fields still refused | 是：手工回退（删 executor/worktree 属性）失败：带 worktree {"name":"A"} 的 launch 被拒 |
 | B126 | a1ed47a (#45) | task.launch 带 project 字段被拒（contracts/v1 + bothost） | `contracts/test/schemas.prop.test.ts` :: task.launch: the Router's executor, worktree and project block are accepted, other fields still refused | 是：手工回退（删 project 属性）失败：带 project {projectId,issueId,generation:1} 的 launch 被拒 |
 | B127 | a89af22 (#45) | 契约 project_command 的 issue.assigned 不认 primary，设备派单被拒收（contracts/v1） | `contracts/test/schemas.prop.test.ts` :: issue.assigned: a dispatch to the device or the cloud (primary) is accepted | 是：手工回退（删 primary）失败：primary="device" 的 issue.assigned 被拒 |
-| B128 | a89af22 (#45) | 派到设备的代（dispatch_device，无 offer）被判 superseded 丢弃（services/project + bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：派到设备的代不判 superseded（project jobs SQL） | — |
+| B128 | a89af22 (#45) | 派到设备的代（dispatch_device，无 offer）被判 superseded 丢弃（services/project + bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：派到设备的代（无 offer）不判 superseded：project jobs SQL + bothost project，本轮未写 | — |
 | B129 | a89af22 (#45) | 新部署策略取契约示例的 default_primary: cloud，首台设备不成为主力（contracts/v1/examples） | 不可属性测试：契约示例 JSON 里的一个静态取值（default_primary），不是一类输入，没有可泛化的性质 | — |
-| B130 | 3f3bce4 (#45) | 人工 PR 发现时预填 head，首次同步不发 opened、不登记交付单（services/project/src/gitea-sync.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：人工 PR 首次同步（gitea-sync） | — |
+| B130 | 3f3bce4 (#45) | 人工 PR 发现时预填 head，首次同步不发 opened、不登记交付单（services/project/src/gitea-sync.ts） | `services/project/test/gitea.pg.prop.test.ts` :: a PR a member opens is discovered and its first sync announces it (opened, once) and records its delivery (B130) | 是：回退（发现时预填 head sha）失败：[0]，没有发出 opened |
 | B131 | 9d2e32a (#45) | 没配服务令牌时 buildApp 启动即崩溃（services/project/src/app.ts） | `services/project/test/service-token.prop.test.ts` :: a request is a service call exactly when it carries the configured, non-empty service token | 是：git show 9d2e32a -- app.ts \| git apply -R 失败：[undefined,["Bearer "]]（buildApp 抛异常） |
-| B132 | 696dffb (#45) | 设备文件交付缺 proposal 身份不能晋升；迟到的 return 决定作用于新 Ticket（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：设备文件交付 proposal 身份（project） | — |
-| B133 | 4962491 (#45) | 子 Issue 不带仓库、创建者不是确认人；依赖未完成时被解除阻塞；CI 视图分页键错（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：子 Issue 仓库/确认人、依赖阻塞、CI 视图分页（project） | — |
+| B132 | 696dffb (#45) | 设备文件交付缺 proposal 身份不能晋升；迟到的 return 决定作用于新 Ticket（services/project） | 未写（可在 Postgres 下写，本轮未覆盖）：设备文件交付带 proposal 身份并能晋升；迟到的 return 只作用于当前 Ticket：project projection + sync 迁移函数，本轮未写 | — |
+| B133 | 4962491 (#45) | 子 Issue 不带仓库、创建者不是确认人；依赖未完成时被解除阻塞；CI 视图分页键错（services/project） | `services/project/test/issues.pg.prop.test.ts` :: the CI board view pages through every PR record exactly once, by issue and generation (B133)<br>`services/project/test/issues.pg.prop.test.ts` :: a sub-Issue an engine proposes keeps the dispatch's repository, and whoever confirms it becomes its creator (B133)<br>`services/project/test/issues.pg.prop.test.ts` :: confirming or reassigning an Issue whose blockers are unfinished keeps it blocked and offers it to no one (B133) | 是：(1) 回退为按不存在的 id 分页后失败，反例 [[],1,false]：视图返回 500<br>是：(2) 两处分别回退：提议不带 repo → 反例 ["code","owner"]，代码类子 Issue 提议 500；确认时不改 creator → 同反例，creator 仍是引擎<br>是：(3) 回退（去掉 confirm/assign 的 holdBlocked）后失败，反例 [["blocked","completed"],"confirm"]：前置未完成仍被 offer |
 | B134 | de2071c (#45) | PR 的必需 CI 一律取 main 的保护规则，不按目标分支（services/project/src/gitea-client.ts） | `services/project/test/gitea-pr.prop.test.ts` :: the required CI is the protection of the branch the PR targets | 是：手工回退（一律取 /branches/main）失败：base=release/1.0 |
-| B135 | 947dcb0 (#45) | 派工先交接租约再校验 Issue；云端在用时首台设备抢主力；plan.update 形状不对（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：派工顺序与首台设备主力（bothost project） | — |
-| B136 | 51adef8 (#45) | 项目变更 Source 没有接到总 bot（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：项目变更 Source 接到总 bot（bothost） | — |
+| B135 | 947dcb0 (#45) | 派工先交接租约再校验 Issue；云端在用时首台设备抢主力；plan.update 形状不对（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：派工先校验 Issue 再交接租约、首台设备不抢主力、plan.update 形状：bothost app/bot/daily 三处，本轮未写 | — |
+| B136 | 51adef8 (#45) | 项目变更 Source 没有接到总 bot（services/bothost） | 未写（可在 Postgres 下写，本轮未覆盖）：项目变更作为 human:false 的 Trigger 交给总 bot：命令路径要 project 表、project_outbox 与当前派工一起构造，本轮未写 | — |
 | B137 | 973dc89 (#45) | 公网反代不转发 /v1/org/knowledge（deploy/） | 排除：部署脚本/反代配置修复 | — |
 | B138 | e1b12ea (#45) | C9 未去掉推送时段，夜间失败（e2e/c9.ts） | 排除：e2e/测试脚手架修复，不是产品代码的缺陷 | — |
-| B139 | 1f5e190 (#46) | 成员云端引擎握手缺 primary: cloud，项目 Issue 不过开工关（services/bothost/src/daily.ts） | 未写（可在 Postgres 下写，本轮未覆盖）：成员云端引擎握手 primary: cloud，需要引擎连接 | — |
-| B140 | 149d5ca (#47) | 独立看板登录回跳不核对；并发切换无重试提示（services/cloister-mcp / project） | 未写（可在 Postgres 下写，本轮未覆盖）：独立看板登录回跳与并发切换重试（cloister-mcp/project） | — |
+| B139 | 1f5e190 (#46) | 成员云端引擎握手缺 primary: cloud，项目 Issue 不过开工关（services/bothost/src/daily.ts） | `services/bothost/test/engine.pg.prop.test.ts` :: the hello tells an engine what it is: the org bot observes group sources; a member's engine is the cloud primary (B80, B139) | 是：回退（去掉成员 hello 的 primary: 'cloud'）后失败，反例 [false,0] |
+| B140 | 149d5ca (#47) | 独立看板登录回跳不核对；并发切换无重试提示（services/cloister-mcp / project） | 未写（可在 Postgres 下写，本轮未覆盖）：独立看板登录回跳与并发切换重试：cloister-mcp 一侧依赖（express、SDK）未安装，见“测试替身” | — |
 | B141 | 248a405 (#49) | 桌面 MCP 的 HTTPS 回环、[::1]/localhost 回环和精确登记的应用回调被拒（services/cloister-mcp/auth.mjs） | `services/cloister-mcp/test/redirect-policy.prop.test.mjs` :: loopback callbacks over HTTP or HTTPS and exactly registered app callbacks are accepted; nothing else is | 是：两处手工回退均失败：回环只认 http → "https://localhost/" 被拒；不读 native 登记 → 已登记的 "a-:/~" 被拒 |
 | B142 | df3000a (#49) | DCR 回调不合规时只回 invalid_client_metadata，WorkBuddy 不会改用回环重试（services/cloister-mcp/auth.mjs） | `services/cloister-mcp/test/redirect-policy.prop.test.mjs` :: a refused callback is invalid_redirect_uri; missing, empty or too many callbacks are invalid_client_metadata | 是：git apply -R 不再干净；手工回退（回调不合规也回 InvalidClientMetadataError）失败：["http://localhost//../x","http://localhost/"] |
-| B143 | 248a405 (#49) | 成员确认页私有协议来源显示错、form-action 未放行回调（services/cloister-mcp） | 未写（可在 Postgres 下写，本轮未覆盖）：成员确认页来源显示与 form-action（cloister-mcp，依赖未安装） | — |
+| B143 | 248a405 (#49) | 成员确认页私有协议来源显示错、form-action 未放行回调（services/cloister-mcp） | 不可属性测试（本环境）：修复在 cloister-mcp 的 auth.mjs，导入时要 express 与 SDK，其锁文件地址被代理拒绝，未安装（见“测试替身”） | — |
 | B144 | 8efaef7/06a0353 (#50) | 契约检查不强制 $id/SemVer/新对象向前兼容，unevaluatedProperties 闭包漏查（contracts/check） | 排除：契约检查工具（contracts/check）本身的修复，属于 CI 检查 | — |
-| B145 | f8af864 (#51) | 云端 daily 回合进程的 gateway.token 被 resolve 一律 401（services/access） | 未写（可在 Postgres 下写，本轮未覆盖）：/v1/gateway/resolve 认云端 runner 的 gateway.token（需要编排器签的 token 与 cloud BotInstance 数据）；新增的 verifyRunnerToken 回退后整体不存在，单测它做不了回退验证 | — |
+| B145 | f8af864 (#51) | 云端 daily 回合进程的 gateway.token 被 resolve 一律 401（services/access） | `services/access/test/gateway.pg.prop.test.ts` :: a cloud daily runner's gateway.token resolves to the member's active cloud bot, and nothing else does (B145) | 是：两处分别回退：resolve 不认云端 runner 令牌 → 反例 [{}]，合法令牌 401；本机开关也拦云端 → 反例 [{localOff:true}]，403（该输入作为显式 example 固定跑，随机生成命中率低） |
 | B146 | 668d4cd (#52) | MCP 授权页样式（纯样式）（services/cloister-mcp） | 排除：纯样式 | — |

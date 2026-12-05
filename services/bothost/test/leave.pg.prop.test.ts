@@ -3,6 +3,8 @@
 // Fixes covered (docs/property-tests.md):
 //   B60 destroying a departed member's data left the copies of their bot's messages in the device event log; only the
 //       revocation and the wipe may stay, and nobody else's events go
+//   B67 a failed attempt's backoff was counted from when its transaction began (now()), so a step that ran into its
+//       timeout left the job due again at once; it is counted from the failure (clock_timestamp())
 //   B89 a conversation event holding a NUL character cannot go into the jsonb export, so the job failed on every try
 //       and the data was never destroyed; the export must keep every event as it was and the job must finish
 // The worker runs as the service runs it (one job per call of its own job loop). Sync, the orchestrator and the daily
@@ -30,7 +32,7 @@ before(async () => {
 })
 after(async () => { if (skipWithoutPg) return; server?.close(); await t?.drop() })
 
-function worker() {
+function worker(orch: (method: string, path: string) => Promise<unknown> = async () => ({})) {
   const bot = { lockUser: (c: any, u: string) => c.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [BOT_LOCK, u]) }
   const syncAs = async (_u: string, method: string, path: string) => {
     if (method !== 'GET') return {}
@@ -40,7 +42,7 @@ function worker() {
     return { events: conversation.slice(off, off + lim), length: conversation.length }
   }
   return new LeaveWorker({ cfg: { orgId: 'org1', orchestratorUrl: orchUrl, serviceToken: 'k', databaseUrl: t.url } as any,
-    db: t.db, bot: bot as any, daily: { kick() {} } as any, orch: async () => ({}), syncAs, log: () => {} })
+    db: t.db, bot: bot as any, daily: { kick() {} } as any, orch, syncAs, log: () => {} })
 }
 
 let n = 0
@@ -103,4 +105,19 @@ test('the leave export keeps every conversation event as it was, NUL characters 
       assert.deepEqual(typeof kept === 'string' && kept === JSON.stringify(e) ? JSON.parse(kept) : kept, e, `event ${i} comes back as it was`)
     })
   }), { numRuns: 60 })
+})
+
+test('a leave job whose attempt fails backs off from when it failed, not from when its transaction began (B67)', { skip: skipWithoutPg }, async () => {
+  await fc.assert(fc.asyncProperty(fc.integer({ min: 150, max: 400 }), fc.nat(3), fc.constantFrom('destroy', 'export_then_destroy'), async (slowMs, attempts, mode) => {
+    const { user } = await member(1)
+    const j = await job(user, mode)
+    await t.db.query('UPDATE leave_jobs SET attempts = $2 WHERE job_id = $1', [j, attempts])
+    // The orchestrator takes its time and then fails (a request that ran into its timeout).
+    const slow = async () => { await new Promise(r => setTimeout(r, slowMs)); throw Object.assign(new Error('HTTP 504'), { status: 504 }) }
+    const before = Date.now()
+    assert.equal(await worker(slow).one(), true, 'a job was taken')
+    const r = (await t.db.query('SELECT state, attempts, created_at FROM leave_jobs WHERE job_id = $1', [j])).rows[0]
+    assert.deepEqual([r.state, r.attempts], ['pending', attempts + 1])
+    assert.ok(r.created_at.getTime() >= before + slowMs - 25, `backoff counted from ${r.created_at.getTime() - before} ms into an attempt that failed after ${slowMs} ms`)
+  }), { numRuns: 12 })
 })
