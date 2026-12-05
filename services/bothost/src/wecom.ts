@@ -159,6 +159,15 @@ export const purposeOf = (m: any): Purpose => m.purpose ?? ({ acknowledgement: '
 /** Id of the host's own action that switches the bot back to the cloud; on WeCom it is a button the host settles. */
 export const SWITCH_ACTION = 'switch_to_cloud'
 const QUICK = new Set(['confirm', 'reject', 'later'])
+/** One take of an outbound row by a sender: the row, its attempts when taken, and when it was taken. */
+interface Claim { seq: string; attempts: number; claimedAt: string }
+/** The row is still in the take `$1..$3` (seq, attempts, claimed_at) describe. */
+const CURRENT_CLAIM = "seq = $1 AND state = 'sending' AND attempts = $2 AND claimed_at = $3::timestamptz"
+/**
+ * A send that went out may still record itself after it outlived sendTimeoutS and was put back in the queue, as
+ * long as no later take has claimed the row (claimed_at unchanged): otherwise the message would go out again.
+ */
+const SENT_CLAIM = "seq = $1 AND claimed_at = $3::timestamptz AND ((state = 'sending' AND attempts = $2) OR (state = 'pending' AND attempts = $2 + 1))"
 const taskIdOf = (user: string, messageId: string) => `m_${sha256(`${user}|${messageId}`).slice(0, 40)}`
 
 interface Option { n: number; action_id: string; kind: string; label: string }
@@ -186,13 +195,22 @@ export function renderCard(user: string, m: any, opts: Option[]) {
   }
 }
 
-/** Whether the local time in `tz` is inside a "HH:MM-HH:MM" window (which may wrap past midnight). */
+/**
+ * Whether the local time in `tz` is inside a "HH:MM-HH:MM" window (which may wrap past midnight). A window that
+ * starts where it ends goes round the whole day, 24:00 is midnight, and a window that names no time of day (an hour
+ * past 24, a minute past 59) sets no limit, as one that does not parse: the policy schema lets such windows through,
+ * and none of them may hold proactive pushes back for ever.
+ */
 export function inHours(window: string | undefined, tz: string, now = Date.now()): boolean {
   const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(window ?? '')
   if (!m) return true
+  const [h1, m1, h2, m2] = [m[1], m[2], m[3], m[4]].map(Number)
+  const clock = (h: number, min: number) => min < 60 && (h < 24 || (h === 24 && min === 0))
+  if (!clock(h1, m1) || !clock(h2, m2)) return true
   const p = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(now)
   const cur = Number(p.find(x => x.type === 'hour')!.value) * 60 + Number(p.find(x => x.type === 'minute')!.value)
-  const from = Number(m[1]) * 60 + Number(m[2]), to = Number(m[3]) * 60 + Number(m[4])
+  const from = (h1 * 60 + m1) % 1440, to = h2 * 60 + m2
+  if (from === to % 1440) return true
   return from <= to ? cur >= from && cur < to : cur >= from || cur < to
 }
 
@@ -345,7 +363,7 @@ export class WecomChannel {
    * released here, and a cleanup that deletes a member's rows meanwhile is not left waiting on this replica's send.
    * Returns the claimed message, `done` when it only settled queue bookkeeping, or undefined when nothing was due.
    */
-  private async claim(): Promise<{ row: any; opts: Option[]; mode: 'card' | 'text' } | 'done' | undefined> {
+  private async claim(): Promise<{ row: any; opts: Option[]; mode: 'card' | 'text'; claim: Claim } | 'done' | undefined> {
     return tx(this.d.db, async c => {
       // A send a stopped sender never finished goes back in the queue. WeCom's send has no idempotency key, so such
       // a message may go out twice; that is better than losing it without a trace.
@@ -366,7 +384,10 @@ export class WecomChannel {
           if (row.held) await c.query('UPDATE bot_wecom_out SET held = false WHERE seq = $1', [row.seq])
         }
         // The outbound row is locked before the prompt, the order a departure's cleanup uses (leave.ts).
-        await c.query("UPDATE bot_wecom_out SET state = 'sending', claimed_at = clock_timestamp() WHERE seq = $1", [row.seq])
+        // What identifies this take of the row: a send that outlives sendTimeoutS is put back and taken again (attempts
+        // goes up, claimed_at changes), and only the take that is still current may record how its send went.
+        const claimedAt = (await c.query("UPDATE bot_wecom_out SET state = 'sending', claimed_at = clock_timestamp() WHERE seq = $1 RETURNING claimed_at::text AS at", [row.seq])).rows[0].at
+        const claim: Claim = { seq: row.seq, attempts: row.attempts, claimedAt }
         const opts = optionsOf(row.message)
         const mode: 'card' | 'text' = opts.length && this.w.buttons ? 'card' : 'text'
         if (opts.length) {
@@ -374,7 +395,7 @@ export class WecomChannel {
             ON CONFLICT (org_user_id, message_id) DO UPDATE SET mode = EXCLUDED.mode`,
           [row.org_user_id, taskIdOf(row.org_user_id, row.message.id), row.message.id, mode, JSON.stringify(opts)])
         }
-        return { row, opts, mode }
+        return { row, opts, mode, claim }
       }
       return undefined
     })
@@ -384,7 +405,7 @@ export class WecomChannel {
     const claimed = await this.claim()
     if (!claimed) return false
     if (claimed === 'done') return true
-    const { row, opts } = claimed
+    const { row, opts, claim } = claimed
     const m = row.message
     let mode = claimed.mode
     try {
@@ -402,13 +423,19 @@ export class WecomChannel {
             // Before the numbered text goes out, its prompt must already say `text`: a number answered while that send
             // is still in flight is only understood when the prompt is the open numbered one. A card already in the
             // chat never passes through here, so it is never offered as a numbered question.
-            if (opts.length) await this.d.db.query("UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2", [row.org_user_id, m.id])
+            if (opts.length) {
+              await this.d.db.query(`UPDATE bot_wecom_prompts SET mode = 'text' WHERE org_user_id = $1 AND message_id = $2
+                AND EXISTS (SELECT 1 FROM bot_wecom_out WHERE seq = $3 AND state = 'sending' AND attempts = $4 AND claimed_at = $5::timestamptz)`,
+              [row.org_user_id, m.id, claim.seq, claim.attempts, claim.claimedAt])
+            }
           }
         }
       }
       if (mode === 'text') res = await this.transport.sendText(row.touser, renderText(m, opts, opts.length > 0))
       await tx(this.d.db, async c => {
-        await this.finish(c, row, 'sent')
+        // A send that ran past sendTimeoutS was put back in the queue and may have been taken again since: what became
+        // of the row is then the later take's to record, and its prompt is that take's too.
+        if (!(await this.finish(c, row, 'sent', undefined, claim))) return
         // The card's response_code (needed to replace its buttons later), and the mode when the card degraded to text.
         if (opts.length) await c.query('UPDATE bot_wecom_prompts SET mode = $3, response_code = COALESCE($4, response_code) WHERE org_user_id = $1 AND message_id = $2',
           [row.org_user_id, m.id, mode, res?.response_code ?? null])
@@ -417,15 +444,21 @@ export class WecomChannel {
     } catch (e) {
       const err = e as WecomApiError
       await tx(this.d.db, async c => {
-        if (err instanceof WecomApiError && PERMANENT.has(err.errcode)) await this.finish(c, row, 'dropped', err.message)
+        // A late failure of a take that was put back and taken again (perhaps already sent by another replica) changes
+        // nothing: neither the row nor the prompt of the later take.
+        let current: boolean
+        if (err instanceof WecomApiError && PERMANENT.has(err.errcode)) current = await this.finish(c, row, 'dropped', err.message, claim)
         else {
           // Transient: back off this message and count towards the breaker. The delay is counted from now, not from
           // the start of this transaction (a send that ran into its timeout left that far behind).
           const attempts = row.attempts + 1
-          if (attempts >= this.w.maxAttempts) await this.finish(c, row, 'dropped', `gave up after ${attempts} attempts: ${err.message}`)
-          else await c.query("UPDATE bot_wecom_out SET state = 'pending', attempts = $2, last_error = $3, not_before = clock_timestamp() + make_interval(secs => $4) WHERE seq = $1",
-            [row.seq, attempts, err.message, Math.min(this.w.retryMaxS, this.w.retryBaseS * 2 ** (attempts - 1))])
+          if (attempts >= this.w.maxAttempts) current = await this.finish(c, row, 'dropped', `gave up after ${attempts} attempts: ${err.message}`, claim)
+          else {
+            current = !!(await c.query(`UPDATE bot_wecom_out SET state = 'pending', attempts = $4, last_error = $5, not_before = clock_timestamp() + make_interval(secs => $6) WHERE ${CURRENT_CLAIM}`,
+              [claim.seq, claim.attempts, claim.claimedAt, attempts, err.message, Math.min(this.w.retryMaxS, this.w.retryBaseS * 2 ** (attempts - 1))])).rowCount
+          }
         }
+        if (!current) return
         // The message did not go out: its prompt must not stand for a question the member never saw.
         if (opts.length) await c.query('DELETE FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2 AND settled_at IS NULL', [row.org_user_id, m.id])
       })
@@ -437,9 +470,14 @@ export class WecomChannel {
     }
     return true
   }
-  private async finish(c: pg.PoolClient, row: any, state: 'sent' | 'dropped', error?: string) {
-    await c.query('UPDATE bot_wecom_out SET state = $2, last_error = $3, sent_at = now() WHERE seq = $1', [row.seq, state, error ?? null])
+  /** Records the end of a message. With `claim`, only while that take of the row is still current; returns whether it was recorded. */
+  private async finish(c: pg.PoolClient, row: any, state: 'sent' | 'dropped', error?: string, claim?: Claim) {
+    const r = claim
+      ? await c.query(`UPDATE bot_wecom_out SET state = $4, last_error = $5, sent_at = now() WHERE ${state === 'sent' ? SENT_CLAIM : CURRENT_CLAIM}`, [claim.seq, claim.attempts, claim.claimedAt, state, error ?? null])
+      : await c.query('UPDATE bot_wecom_out SET state = $2, last_error = $3, sent_at = now() WHERE seq = $1', [row.seq, state, error ?? null])
+    if (!r.rowCount) return false
     if (state === 'dropped') this.log(`wecom: dropped ${row.message_id} for ${row.touser}: ${error}`)
+    return true
   }
 
   get breakerOpen() { return Date.now() < this.openUntil }

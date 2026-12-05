@@ -193,7 +193,7 @@
             },
             "max_device_instances": { "type": "integer", "minimum": 0 },
             "wecom_conversation": { "type": "boolean" },
-            "proactive_push_hours": { "description": "Local time window, e.g. 08:00-21:00.", "type": "string", "pattern": "^\\d{2}:\\d{2}-\\d{2}:\\d{2}$" },
+            "proactive_push_hours": { "description": "Local time window [start, end), e.g. 08:00-21:00; it may wrap past midnight. Equal start and end mean the whole day; a window with an hour past 24 or a minute past 59 sets no limit.", "type": "string", "pattern": "^\\d{2}:\\d{2}-\\d{2}:\\d{2}$" },
             "cloud_turn_idle_timeout_min": { "type": "integer", "minimum": 1 },
             "accept_mode": { "description": "Engine accept mode (architecture 5.2); org bot is fixed to observe.", "enum": ["off", "observe", "auto"] }
           }
