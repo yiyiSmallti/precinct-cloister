@@ -45,5 +45,8 @@
     "e2e:web-board": "npm run web-board -w @precinct/cloister-e2e",
     "e2e:c11": "npm run c11 -w @precinct/cloister-e2e",
     "e2e:c12": "npm run c12 -w @precinct/cloister-e2e"
+  },
+  "devDependencies": {
+    "fast-check": "^3.23.2"
   }
 }
