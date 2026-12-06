@@ -123,10 +123,6 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
         .run(row.id,client,resource,uid,row.expires,Buffer.alloc(0));
       return issue(row,upstream);
     },
-    takeRefresh(raw, client) {
-      const digest=refreshDigest(raw);
-      return refreshEntry(transaction(()=>consumeRefresh(digest,client)));
-    },
     readRefresh(raw,client) {
       const digest=refreshDigest(raw);
       return refreshEntry(transaction(()=>{
@@ -147,7 +143,12 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
       if (!tokens) throw invalidGrant();
       return tokens;
     },
-    finishRefresh:issue,
+    keepUpstream(row,upstream) {
+      // An upstream refresh may rotate the upstream refresh token before the downstream rotation
+      // can finish. Store it on the same generation so a retry does not present a spent token.
+      db.prepare('UPDATE oauth_grants SET sealed=? WHERE id=? AND refresh_hash=? AND expires>?')
+        .run(seal(grantLabel(row),upstream),row.id,row.refresh_hash,now());
+    },
     revoke(id) { db.prepare('DELETE FROM oauth_grants WHERE id=?').run(id); },
     readAccess,
     resolveBearer(raw) {
