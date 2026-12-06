@@ -80,7 +80,9 @@ export class Flow {
       ...(i.trigger_id ? { expected_trigger_id: i.trigger_id } : {}),
       ...fields
     }
-    await c.query('INSERT INTO project_outbox(issue_id,payload) VALUES ($1,$2)', [i.id, payload])
+    // PostgreSQL delivers the wake-up on commit, so workers never see a rolled-back command.
+    await c.query(`WITH queued AS (INSERT INTO project_outbox(issue_id,payload) VALUES ($1,$2) RETURNING seq)
+      SELECT pg_notify('cloister_project_outbox', '') FROM queued`, [i.id, payload])
     return event_id
   }
   async offer(c: Client, i: Issue) {

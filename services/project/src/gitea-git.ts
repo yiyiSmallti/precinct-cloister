@@ -2,6 +2,7 @@ import { verify } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { Readable } from 'node:stream'
 import { tx, type Queryable } from '@precinct/cloister-access/db'
+import { latestBotRecord } from '@precinct/cloister-access/bot-record'
 import { Problem } from './access.ts'
 import { GiteaClient, humanGiteaAction, slug } from './gitea-client.ts'
 
@@ -79,14 +80,7 @@ export async function worker(
   ).rows[0]
   if (!row) throw new Problem(403, 'inactive task, assignment, or repository binding')
   // Two consecutive assignments can share a Ticket while an old task is winding down.
-  const changed = (
-    await q.query(
-      `SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'='ticket'
-       AND (change->'pk'=to_jsonb($2::text) OR change->'pk'=jsonb_build_object('id',$2::text))
-       ORDER BY seq DESC LIMIT 1`,
-      [row.assignee, row.ticket_id]
-    )
-  ).rows[0]?.change
+  const changed = await latestBotRecord(q, row.assignee, 'ticket', row.ticket_id)
   const value = changed?.op !== 'delete' && changed?.row?.value
   const ticket = typeof value === 'string' ? JSON.parse(value) : value
   if (ticket?.origin?.triggerId !== row.trigger_id || ticket?.assignments?.at(-1)?.id !== c.assignment_id)

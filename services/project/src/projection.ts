@@ -1,4 +1,5 @@
 import { tx, type Db } from '@precinct/cloister-access/db'
+import { latestBotRecord, projectChangeTables } from '@precinct/cloister-access/bot-record'
 import { type Client, Flow, type Issue } from './flow.ts'
 import { deliver, nextRound } from './deliveries.ts'
 
@@ -13,15 +14,8 @@ function value(change: any) {
     return undefined
   }
 }
-async function latest(c: Client, user: string, table: string, id: string, seq: string) {
-  const key = table === 'thread' ? 'key' : 'id'
-  const result = await c.query(
-    `SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'=$2 AND
-    (change->'pk'=to_jsonb($3::text) OR change->'pk'=jsonb_build_object($4::text,$3::text))
-    AND seq<=$5 ORDER BY seq DESC LIMIT 1`,
-    [user, table, id, key, seq]
-  )
-  return value(result.rows[0]?.change)
+async function latest(c: Client, user: string, table: 'thread' | 'ticket', id: string, seq: string) {
+  return value(await latestBotRecord(c, user, table, id, seq))
 }
 
 // A missing task, report, or proposal can arrive after the bot change. Only a later
@@ -296,32 +290,60 @@ async function apply(c: Client, flow: Flow, user: string, seq: string, change: a
   }
 }
 
-export async function projectChanges(db: Db, flow: Flow) {
-  const users = (
+// Hold the writer's head lock for a bounded range. Unrelated bot history may fill
+// the range, but only changes used by the Issue projection consume its apply budget.
+const sourceWindow = 8192
+const applyLimit = 500
+
+async function projectPage(db: Db, flow: Flow, user: string) {
+  return tx(db, async (c) => {
+    if (!(await c.query('SELECT pg_try_advisory_xact_lock(727501,hashtext($1)) AS ok', [user])).rows[0].ok)
+      return
+    const head = (
+      await c.query(
+        `SELECT h.last_seq, coalesce(p.last_seq,0) AS since,
+           least(h.last_seq,coalesce(p.last_seq,0)::numeric+$2::integer)::bigint AS through
+         FROM bot_change_heads h LEFT JOIN project_bot_cursor p USING (org_user_id)
+         WHERE h.org_user_id=$1 AND h.last_seq>coalesce(p.last_seq,0) FOR SHARE OF h`,
+        [user, sourceWindow]
+      )
+    ).rows[0]
+    if (!head) return
+    const { rows } = await c.query(
+      `SELECT seq,change FROM bot_changes WHERE org_user_id=$1 AND seq>$2 AND seq<=$3
+       AND change->>'table'=ANY($5::text[]) ORDER BY seq LIMIT $4`,
+      [user, head.since, head.through, applyLimit, projectChangeTables]
+    )
+    for (const { seq, change } of rows) await apply(c, flow, user, seq, change)
+    // A full page might have more relevant records behind it. Only a short
+    // page proves that the whole source range was consumed.
+    const next = rows.length === applyLimit ? rows.at(-1).seq : head.through
+    await c.query(
+      `INSERT INTO project_bot_cursor VALUES($1,$2) ON CONFLICT(org_user_id)
+    DO UPDATE SET last_seq=excluded.last_seq`,
+      [user, next]
+    )
+    return next !== head.last_seq
+  })
+}
+
+export async function projectChanges(db: Db, flow: Flow, checkAlerts = true) {
+  let pending = (
     await db.query(`SELECT h.org_user_id FROM bot_change_heads h LEFT JOIN project_bot_cursor c USING(org_user_id)
     WHERE h.last_seq>coalesce(c.last_seq,0) AND EXISTS (SELECT 1 FROM issues i WHERE i.assignee=h.org_user_id)`)
   ).rows
-  for (const { org_user_id: user } of users)
-    await tx(db, async (c) => {
-      if (!(await c.query('SELECT pg_try_advisory_xact_lock(727501,hashtext($1)) AS ok', [user])).rows[0].ok)
-        return
-      const head = (
-        await c.query('SELECT last_seq FROM bot_change_heads WHERE org_user_id=$1 FOR SHARE', [user])
-      ).rows[0]
-      if (!head) return
-      const { rows } = await c.query(
-        `SELECT seq,change FROM bot_changes WHERE org_user_id=$1 AND seq>
-      coalesce((SELECT last_seq FROM project_bot_cursor WHERE org_user_id=$1),0) AND seq<=$2 ORDER BY seq LIMIT 500`,
-        [user, head.last_seq]
-      )
-      for (const { seq, change } of rows) await apply(c, flow, user, seq, change)
-      if (rows.length)
-        await c.query(
-          `INSERT INTO project_bot_cursor VALUES($1,$2) ON CONFLICT(org_user_id)
-      DO UPDATE SET last_seq=excluded.last_seq`,
-          [user, rows.at(-1).seq]
-        )
-    })
+  // Give every member a turn. While this tick has spare time, continue known backlogs
+  // round-robin, releasing the writer lock between pages. Idle members are never retried.
+  const deadline = performance.now() + 50
+  while (pending.length) {
+    const more = []
+    for (const member of pending) {
+      if (await projectPage(db, flow, member.org_user_id)) more.push(member)
+    }
+    if (performance.now() >= deadline) break
+    pending = more
+  }
+  if (!checkAlerts) return
   const alerts =
     await db.query(`SELECT id FROM issues WHERE state='pending' AND ticket_id IS NULL AND anomaly IS NULL
     AND accepted_at < now()-interval '10 minutes' LIMIT 100`)

@@ -19,6 +19,7 @@
     "./web-return": "./src/web-return.ts",
     "./crypto": "./src/crypto.ts",
     "./db": "./src/db.ts",
+    "./bot-record": "./src/bot-record.ts",
     "./events": "./src/events.ts",
     "./invites": "./src/invites.ts",
     "./audit": "./src/audit.ts",

@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
+import { latestBotRecord } from '@precinct/cloister-access/bot-record'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTaskLaunch, ProjectTaskStop } from '../../../contracts/generated/ts/api.js'
 import { ORG_BOT, type BotApi } from './bot.ts'
@@ -69,9 +70,7 @@ async function currentCloud(q: Queryable, project: string, issue: string, genera
 
 /** The member's replicated Ticket as their engine last pushed it, or undefined when it is gone or unreadable. */
 export async function replicatedTicket(q: Queryable, user: string, ticketId: string) {
-  const change = (await q.query(`SELECT change FROM bot_changes WHERE org_user_id=$1 AND change->>'table'='ticket'
-    AND (change->'pk'=to_jsonb($2::text) OR change->'pk'=jsonb_build_object('id',$2::text))
-    ORDER BY seq DESC LIMIT 1`, [user, ticketId])).rows[0]?.change
+  const change = await latestBotRecord(q, user, 'ticket', ticketId)
   const value = change?.op !== 'delete' ? change?.row?.value : undefined
   try { return typeof value === 'string' ? JSON.parse(value) : value } catch { return undefined }
 }
