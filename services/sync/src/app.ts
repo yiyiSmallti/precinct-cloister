@@ -11,6 +11,7 @@ import Fastify, { type FastifyRequest } from 'fastify'
 import type pg from 'pg'
 import { loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
+import { projectChangeTables } from '@precinct/cloister-access/bot-record'
 import { orgTokenPublicKey, secret, sha256 as sha256hex, verifyOrgToken } from '@precinct/cloister-access/crypto'
 import { type Db, type Queryable, tx } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
@@ -70,10 +71,13 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
   const params = (req: FastifyRequest) => req.params as Record<string, string>
   const query = (req: FastifyRequest) => req.query as Record<string, string | undefined>
+  const digits = (v: string, name: string) => {
+    if (!/^\d+$/.test(v)) throw new HttpError(400, 'invalid_request', `${name} must be a non-negative integer`)
+    return v
+  }
   const int = (v: string | undefined, name: string, dflt?: number) => {
     if (v === undefined || v === '') { if (dflt !== undefined) return dflt; throw new HttpError(400, 'invalid_request', `${name} is required`) }
-    if (!/^\d+$/.test(v)) throw new HttpError(400, 'invalid_request', `${name} must be a non-negative integer`)
-    return Number(v)
+    return Number(digits(v, name))
   }
   const workspaceParam = (req: FastifyRequest) => {
     const ws = params(req).ws
@@ -359,14 +363,22 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   app.get('/v1/sync/workspaces/:ws/streams/:stream/data', async (req, reply) => {
     const a = await orgAuth(req)
     const ws = workspaceParam(req); const stream = streamParam(req)
-    const offset = int(query(req).offset, 'offset', 0)
-    const segs = (await segmentsOf(db, a.user, ws, stream)).filter(s => Number(s.off) + s.length > offset)
-    const total = segs.reduce((n, s) => n + s.length, 0) - (segs.length ? offset - Number(segs[0].off) : 0)
+    const offset = BigInt(digits(query(req).offset || '0', 'offset'))
+    // Segments are contiguous and append-only. Seek to the segment containing the byte,
+    // then read the suffix in index order, all in one database snapshot.
+    const segs = offset > 9223372036854775807n ? [] : (await db.query(
+      `SELECT sha256, length, greatest($4::bigint-off,0)::integer AS skip FROM stream_segments
+       WHERE org_user_id=$1 AND workspace_id=$2 AND stream=$3 AND off > $4::bigint-length
+         AND off >= (SELECT off FROM stream_segments WHERE org_user_id=$1 AND workspace_id=$2
+           AND stream=$3 AND off<=$4::bigint ORDER BY off DESC LIMIT 1)
+       ORDER BY off`, [a.user, ws, stream, offset.toString()]
+    )).rows
+    const total = segs.reduce((n, s) => n + BigInt(s.length - s.skip), 0n)
     const store = blobs
     async function* bytes() {
-      for (const s of segs) yield* store.read(s.sha256, Math.max(0, offset - Number(s.off)))
+      for (const s of segs) yield* store.read(s.sha256, s.skip)
     }
-    reply.header('content-type', 'application/octet-stream').header('content-length', String(Math.max(0, total)))
+    reply.header('content-type', 'application/octet-stream').header('content-length', String(total))
     return reply.send(Readable.from(bytes()))
   })
 
@@ -411,7 +423,11 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
           conflicts.push({ ...ch, current: cur1 ? { seq: cur1.seq, op: cur1.op, ...(cur1.op !== 'delete' && cur1.row ? { row: cur1.row } : {}) } : null })
         })
       }
-      await c.query('UPDATE bot_change_heads SET last_seq = $2 WHERE org_user_id = $1', [a.user, seq])
+      await c.query(
+        `WITH advanced AS (UPDATE bot_change_heads SET last_seq=$2 WHERE org_user_id=$1 RETURNING 1)
+         SELECT pg_notify('cloister_project_changes','') FROM advanced WHERE $3::boolean`,
+        [a.user, seq, accepted.some(ch => projectChangeTables.includes(ch.table))]
+      )
       return { changes: accepted, last_seq: seq, ...(conflicts.length ? { conflicts } : {}) }
     })
   })

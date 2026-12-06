@@ -1,3 +1,4 @@
+import pg from 'pg'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
 import { Flow, lockIssue } from './flow.ts'
@@ -273,11 +274,50 @@ async function stalled(db: Db, flow: Flow) {
         await flow.record(c, i, 'blocked', 'stalled', 'project', { detail: i.detail })
   })
 }
+function listenForJobs(databaseUrl: string, wakeOutbox: () => void, wakeProjection: () => void) {
+  let client: pg.Client | undefined
+  let retry: NodeJS.Timeout | undefined
+  let stopped = false
+  function listen() {
+    if (stopped) return
+    const next = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 })
+    client = next
+    const reconnect = () => {
+      if (stopped || client !== next) return
+      client = undefined
+      void next.end().catch(() => {})
+      retry = setTimeout(listen, 1000)
+    }
+    next.on('error', reconnect)
+    next.on('end', reconnect)
+    next.on('notification', (msg) => {
+      if (client !== next) return
+      if (msg.channel === 'cloister_project_outbox') wakeOutbox()
+      if (msg.channel === 'cloister_project_changes') wakeProjection()
+    })
+    void next.connect()
+      .then(() => { if (client === next) return next.query('LISTEN cloister_project_outbox; LISTEN cloister_project_changes') })
+      .then(() => {
+        if (client === next) { wakeOutbox(); wakeProjection() }
+      })
+      .catch(reconnect)
+  }
+  listen()
+  return async () => {
+    stopped = true
+    clearTimeout(retry)
+    const current = client
+    client = undefined
+    await current?.end().catch(() => {})
+  }
+}
+
 export function startJobs(db: Db, cfg: Config, flow: Flow) {
   let closing = false
   const running = new Set<Promise<void>>()
   function loop(name: string, fn: () => Promise<void>, ms: number) {
     let busy = false
+    let pending = false
     const run = () => {
       if (closing || busy) return
       busy = true
@@ -286,27 +326,48 @@ export function startJobs(db: Db, cfg: Config, flow: Flow) {
         .finally(() => {
           busy = false
           running.delete(task)
+          if (pending) {
+            pending = false
+            run()
+          }
         })
       running.add(task)
     }
     run()
-    return setInterval(run, ms)
+    return {
+      timer: setInterval(run, ms),
+      wake() {
+        if (busy) pending = true
+        else run()
+      }
+    }
   }
-  const timers = [
-    loop('projection', () => projectChanges(db, flow), 350),
-    loop(
-      'outbox',
-      async () => {
-        for (let n = 0; n < 100 && !closing; n++) if (!(await sendOne(db, cfg))) break
-      },
-      200
-    ),
+  const outbox = loop(
+    'outbox',
+    async () => {
+      for (let n = 0; n < 100 && !closing; n++) if (!(await sendOne(db, cfg))) break
+    },
+    200
+  )
+  const projectionInterval = 350
+  let lastAlertCheck = -Infinity
+  const projection = loop('projection', async () => {
+    const now = performance.now()
+    const checkAlerts = now - lastAlertCheck >= projectionInterval
+    await projectChanges(db, flow, checkAlerts)
+    if (checkAlerts) lastAlertCheck = now
+  }, projectionInterval)
+  const stopListener = listenForJobs(cfg.databaseUrl, outbox.wake, projection.wake)
+  const jobs = [
+    projection,
+    outbox,
     loop('checkpoint', () => checkpoint(db, cfg, flow), 400),
     loop('watchdog', () => stalled(db, flow), 3000)
   ]
   return async () => {
     closing = true
-    for (const t of timers) clearInterval(t)
+    for (const job of jobs) clearInterval(job.timer)
+    await stopListener()
     await Promise.allSettled(running)
   }
 }
