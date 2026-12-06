@@ -5,7 +5,7 @@ import { rateLimit } from 'express-rate-limit';
 import { tokenHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/token.js';
 import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth/handlers/register.js';
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
-import { InvalidClientMetadataError, InvalidGrantError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { canLogin, human } from './gitea.mjs';
 import { db } from './store.mjs';
 import { hash, now, opaque, openOAuthStore } from './oauth-store.mjs';
@@ -23,6 +23,16 @@ const cookieOptions = {httpOnly:true,secure:true,sameSite:'lax',path};
 const verifierPattern = /^[A-Za-z0-9._~-]{43,128}$/;
 const randomPattern = /^[A-Za-z0-9_-]{43}$/;
 const invalid = () => new InvalidGrantError('Invalid or expired grant');
+const unavailable = () => new TemporarilyUnavailableError('Gitea temporarily unavailable');
+class UpstreamStatus extends Error {
+  constructor(status) { super('Gitea answered HTTP '+status); this.status=status; }
+}
+// Gitea answers a spent, revoked or unknown refresh token with 4xx. Timeouts, network errors,
+// 5xx, 408 and 429 say nothing about the grant and must not end it.
+function upstreamDenied(error) {
+  return error instanceof InvalidGrantError || (error instanceof UpstreamStatus &&
+    error.status>=400 && error.status<500 && error.status!==408 && error.status!==429);
+}
 
 function loopbackRedirect(value) {
   if (typeof value!=='string' || value.length>512 ||
@@ -123,7 +133,7 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
     const response = await fetchImpl(gitea+endpoint,{
       ...params,redirect:'error',signal:AbortSignal.timeout(15000)
     });
-    if (!response.ok) throw invalid();
+    if (!response.ok) { await response.body?.cancel(); throw new UpstreamStatus(response.status); }
     return response.json();
   }
   async function upstreamToken(params) {
@@ -165,18 +175,27 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
     async exchangeRefreshToken(client,raw,scopes,target) {
       if (target && target.href!==resource) throw invalid();
       if (scopes && !(scopes.length===1 && scopes[0]==='mcp')) throw invalid();
-      const {row,upstream} = store.takeRefresh(raw,client.client_id);
+      // Read without consuming: the refresh token stays usable until a rotation commits.
+      const {row,upstream} = store.readRefresh(raw,client.client_id);
+      let current = upstream;
       try {
-        const current = upstream.until>now()+600 ? upstream :
-          await upstreamToken({grant_type:'refresh_token',refresh_token:upstream.refresh});
+        if (upstream.until<=now()+600) {
+          current = await upstreamToken({grant_type:'refresh_token',refresh_token:upstream.refresh});
+          if (upstream.writeUid===row.uid) current.writeUid=row.uid;
+          store.keepUpstream(row,current);
+        }
         const actor=await identity(current);
         if (actor.uid!==row.uid || (upstream.writeUid && !human({id:actor.uid,login:actor.login}))) throw invalid();
-        if (upstream.writeUid===row.uid) current.writeUid=row.uid;
-        return store.finishRefresh(row,current);
       } catch (err) {
-        store.revoke(row.id);
-        throw err;
+        if (upstreamDenied(err)) {
+          store.revoke(row.id);
+          throw invalid();
+        }
+        // Expiry, revocation or reuse during the outage still takes precedence.
+        store.readRefresh(raw,client.client_id);
+        throw unavailable();
       }
+      return store.rotateRefresh(row,current);
     }
   };
 

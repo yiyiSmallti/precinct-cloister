@@ -25,11 +25,17 @@ let upstreamCalls=0;
 let checks=0, stage='setup', siteAdmin=false;
 let humanLogin=false;
 let upstreamCode, upstreamChallenge, upstreamAccess, upstreamRefresh;
+// {at:'token'|'user', status?}: that Gitea endpoint answers with the status, or the connection fails.
+let outage=null;
 const fixtureClient=secret(),fixtureSecret=secret();
 const samples=[];
 async function upstream(url,init) {
   upstreamCalls++;
   check(init.redirect==='error' && url.startsWith('http://127.0.0.1:13000/'),'upstream destination');
+  if (outage?.at===(url.endsWith('/api/v1/user')?'user':'token')) {
+    if (outage.status) return Response.json({error:'outage'},{status:outage.status});
+    throw new TypeError('fetch failed');
+  }
   if (url.endsWith('/api/v1/user')) {
     check(init.headers.Authorization==='Bearer '+upstreamAccess,'upstream bearer');
     return Response.json({id:humanLogin?1:13,login:humanLogin?'rc001':'test-agent',is_admin:siteAdmin,prohibit_login:false});
@@ -308,6 +314,32 @@ try {
       check(await sdk()==='AUTHORIZED' && resolve(tokens.access_token).token.writeUid===(decision==='write'?1:undefined),'refresh preserves, never elevates');
     }
     humanLogin=false;siteAdmin=false;
+  });
+  await test('Gitea outage at refresh keeps the grant; only a Gitea refusal ends it',async()=>{
+    const grant=async()=>{
+      check(await sdk({authorizationCode:await browserFlow('allow')})==='AUTHORIZED','fresh grant');
+      return {held:tokens,refresh:{grant_type:'refresh_token',client_id:client.client_id,refresh_token:tokens.refresh_token,resource}};
+    };
+    const {held,refresh}=await grant();
+    // The last outage hits /api/v1/user after Gitea already rotated its refresh token.
+    for (const at of [{at:'token',status:503},{at:'token'},{at:'token',status:429},{at:'user',status:502}]) {
+      outage=at;
+      const response=await post('/token',refresh);
+      outage=null;
+      check((await response.json()).error==='temporarily_unavailable' && resolve(held.access_token)?.id===13,'outage keeps the grant');
+    }
+    const rotated=await post('/token',refresh);
+    const next=await rotated.json();
+    check(rotated.status===200 && resolve(next.access_token)?.token.accessToken===upstreamAccess &&
+      !resolve(held.access_token),'retry rotates with the kept upstream refresh token');
+    for (const at of [{at:'token',status:400},{at:'user',status:401}]) {
+      const {held,refresh}=await grant();
+      outage=at;
+      const response=await post('/token',refresh);
+      outage=null;
+      check((await response.json()).error==='invalid_grant' && !resolve(held.access_token),'Gitea refusal revokes');
+      check((await (await post('/token',refresh)).json()).error==='invalid_grant','revoked grant stays revoked');
+    }
   });
   if (process.argv.includes('--codex')) await test('Codex CLI login through a loopback test origin',codexLogin);
   console.log('OAuth local acceptance groups passed: '+checks);
