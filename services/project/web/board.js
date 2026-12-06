@@ -71,8 +71,8 @@ function humanStep(issue) {
 }
 const ACTIVE = { pending: 0, assigned: 1, awaiting: 1, running: 1 }
 
-const chip = ([label, tone] = []) => label && h('span', { class: 'chip', tone, text: label })
-const stateChip = (s) => chip(STATES[s] ?? [s])
+const chip = ([label, tone] = [], kind) => label && h('span', { class: 'chip', tone }, kind && mk(kind), label)
+const stateChip = (s) => chip(STATES[s] ?? [s], STATE_MARK[s])
 const when = (at) => {
   const d = new Date(at)
   return isNaN(d) ? at : d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -227,27 +227,58 @@ function empty(title, text, action) {
     h('h1', { text: title }), h('p', { text }), action))
 }
 
-// ---------- icons ----------
+// ---------- icons and marks ----------
 const ICONS = {
-  plus: 'M12 5v14M5 12h14', search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9 2-4-4', board: 'M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z',
-  list: 'M4 6h16M4 12h16M4 18h16', flag: 'M5 21V4m0 0h11l-2 4 2 4H5', reply: 'M9 14 4 9l5-5M4 9h9a7 7 0 0 1 7 7v3',
-  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', spark: 'M12 3v4m0 10v4M3 12h4m10 0h4',
-  x: 'M6 6l12 12M18 6 6 18', file: 'M7 3h7l5 5v13H7zM14 3v5h5', code: 'M9 8l-4 4 4 4M15 8l4 4-4 4', chat: 'M5 5h14v10H9l-4 4z',
-  chev: 'M6 9l6 6 6-6', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM4 12h2m12 0h2M12 4v2m0 12v2',
-  plug: 'M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4', tag: 'M3 12V4h8l10 10-8 8zM7.5 7.5h.01',
-  out: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10'
+  plus: 'M12 5v14M5 12h14', search: 'M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zm9 2.5-4.2-4.2',
+  board: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M15 4v16',
+  list: 'M4 6h16M4 12h16M4 18h16', flag: 'M5 21V4h12l-2.5 4.5L17 13H5', reply: 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v4',
+  eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+  spark: 'M12 3c.6 4.4 2.6 6.4 7 7-4.4.6-6.4 2.6-7 7-.6-4.4-2.6-6.4-7-7 4.4-.6 6.4-2.6 7-7z',
+  x: 'M6 6l12 12M18 6 6 18', file: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5',
+  code: 'm8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14', chat: 'M5 18.5V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8.5z',
+  chev: 'M6 9l6 6 6-6',
+  gear: 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7',
+  plug: 'M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4', tag: 'M3 12.2V5a2 2 0 0 1 2-2h7.2l8.6 8.6a1.5 1.5 0 0 1 0 2.1l-7.1 7.1a1.5 1.5 0 0 1-2.1 0zM7.5 7.5h.01',
+  out: 'M14 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10'
 }
-function icon(name) {
-  const ns = 'http://www.w3.org/2000/svg'
-  const svg = document.createElementNS(ns, 'svg')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('class', 'i')
-  svg.setAttribute('aria-hidden', 'true')
-  const path = document.createElementNS(ns, 'path')
-  path.setAttribute('d', ICONS[name])
-  svg.append(path)
-  return svg
+const SVG = 'http://www.w3.org/2000/svg'
+/** An SVG element with its attributes; the CSP allows no style attributes, so colors come from classes. */
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(SVG, tag)
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value))
+  el.append(...kids)
+  return el
 }
+const icon = (name) => svg('svg', { viewBox: '0 0 24 24', class: 'i', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }))
+/** The board's mark: the arches of a cloister. */
+const logo = () => svg('svg', { viewBox: '0 0 26 20', 'aria-hidden': 'true' },
+  svg('path', { d: 'M1 19h24M1 3h24M2 19V3M24 19V3' }), svg('path', { d: 'M5 19v-6a3 3 0 0 1 6 0v6M15 19v-6a3 3 0 0 1 6 0v6' }))
+
+// The marks of state, the shapes Alcove draws (internal/shell/marks.go), so a state reads without its color: eight
+// rays turning while a bot works, a diamond when it is a person's move, a solid round with a tick or a cross cut out
+// when it ended. What has not started yet is a dashed ring, what is queued for a bot a ring round a dot, what was
+// closed a square.
+const ring = (dash) => svg('circle', { cx: 8, cy: 8, r: 5.4, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, ...(dash && { 'stroke-dasharray': '2.3 2' }) })
+const solid = (cut) => [svg('circle', { cx: 8, cy: 8, r: 6.6, fill: 'currentColor' }), svg('path', { d: cut, class: 'cut' })]
+const MARKS = {
+  run: () => svg('g', { class: 'spin', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linecap': 'round' }, ...[...Array(8).keys()].map((i) => {
+    const a = (i * 45 - 90) * Math.PI / 180
+    const at = (r) => [(8 + r * Math.cos(a)).toFixed(2), (8 + r * Math.sin(a)).toFixed(2)]
+    const [x1, y1] = at(3), [x2, y2] = at(6.4)
+    return svg('line', { x1, y1, x2, y2, 'stroke-opacity': (0.2 + 0.8 * i / 7).toFixed(2) })
+  })),
+  todo: () => ring(true),
+  queued: () => [ring(false), svg('circle', { cx: 8, cy: 8, r: 2.3, fill: 'currentColor' })],
+  wait: () => svg('path', { d: 'M8 1.6 14.4 8 8 14.4 1.6 8z', fill: 'currentColor' }),
+  done: () => solid('m5 8.3 2 2 4-4.3'),
+  fail: () => solid('m5.6 5.6 4.8 4.8M10.4 5.6l-4.8 4.8'),
+  stop: () => svg('rect', { x: 3, y: 3, width: 10, height: 10, rx: 2.5, fill: 'currentColor' })
+}
+const mk = (kind) => svg('svg', { viewBox: '0 0 16 16', class: 'mk ' + kind, 'aria-hidden': 'true' }, ...[MARKS[kind]()].flat())
+/** Each state's mark: a person's move is a diamond whatever the column, and blocked work is a cross. */
+const STATE_MARK = { proposed: 'wait', pending: 'todo', assigned: 'queued', awaiting: 'wait', running: 'run', waiting: 'wait', blocked: 'fail', review: 'wait', completed: 'done', closed: 'stop' }
+/** An Issue's mark; a dispatch waiting on its assignee is a person's move too. */
+const markOf = (issue) => mk(issue.state !== 'blocked' && humanStep(issue) ? 'wait' : STATE_MARK[issue.state] ?? 'todo')
 const KIND_ICON = { answer: 'chat', file: 'file', code: 'code' }
 /** A person's initial on a color of their own, the same everywhere. */
 function face(id, cls = '') {
@@ -273,15 +304,14 @@ const STOP = { proposed: 0, pending: 1, assigned: 1, awaiting: 1, running: 2, wa
 // The board's columns: the statuses in the order work moves. Blocked and waiting stay in 执行中, flagged on the card,
 // so a stuck Issue keeps its place in the flow (as Jira's flags do) instead of hiding in a column of its own.
 const COLS = [
-  { id: 'todo', title: '待开始', states: ['proposed', 'pending'], tone: 'idle', mark: 'todo', p: 0 },
-  { id: 'assigned', title: '已分派', states: ['assigned'], tone: 'bot', p: 0 },
-  { id: 'awaiting', title: '待确认', states: ['awaiting'], tone: 'human', p: 0 },
-  { id: 'running', title: '执行中', states: ['running', 'waiting', 'blocked'], tone: 'bot', p: 50 },
-  { id: 'review', title: '评审中', states: ['review'], tone: 'human', p: 75 },
-  { id: 'done', title: '已结束', states: ['completed', 'closed'], tone: 'done', mark: 'done', p: 100 }
+  { id: 'todo', title: '待开始', states: ['proposed', 'pending'], mark: 'todo' },
+  { id: 'assigned', title: '已分派', states: ['assigned'], mark: 'queued' },
+  { id: 'awaiting', title: '待确认', states: ['awaiting'], mark: 'wait' },
+  { id: 'running', title: '执行中', states: ['running', 'waiting', 'blocked'], mark: 'run' },
+  { id: 'review', title: '评审中', states: ['review'], mark: 'wait' },
+  { id: 'done', title: '已结束', states: ['completed', 'closed'], mark: 'done' }
 ]
 const colOf = (issue) => COLS.find((c) => c.states.includes(issue.state)) ?? COLS[0]
-const mark = (col) => h('span', { class: 'mark ' + (col.mark ?? ''), tone: col.tone, style: { '--p': String(col.p) }, 'aria-hidden': 'true' })
 
 function position(issue) {
   const rounds = S.board.deliveries.filter((d) => d.issue_id === issue.id).length
@@ -331,6 +361,8 @@ function flag(issue) {
   }[issue.state]
   return says && h('div', { class: 'flag', tone: TONE[issue.state] }, icon(says[0]), h('span', {}, h('b', { text: says[1] + '：' }), says[2]))
 }
+/** A repository by its own name: the owner is the same on most cards and leaves no room for the rest. */
+const repoName = (repo) => repo?.split('/').pop() || repo
 
 // ---------- the frame: the sidebar for where you are, the header for the project you are in ----------
 const hueOf = (id) => [...String(id)].reduce((hue, c) => (hue * 31 + c.charCodeAt(0)) % 360, 0)
@@ -343,7 +375,7 @@ function renderSide(page) {
   const link = (to, label, mark, current, title) => h('a', { class: 'nav', href: to, title, 'aria-current': current ? 'page' : null }, mark, h('span', { class: 'label', text: label }))
   const pmark = (p) => h('span', { class: 'pmark', style: { '--hue': String(hueOf(p.id)) }, 'aria-hidden': 'true', text: [...p.name][0] ?? '·' })
   side.replaceChildren(
-    h('a', { class: 'brand', href: href(S.project?.id ?? S.projects[0]?.id) }, h('b', { 'aria-hidden': 'true' }), h('span', {}, h('strong', { text: '连廊' }), h('small', { text: '人和 Agent 一起做项目' }))),
+    h('a', { class: 'brand', href: href(S.project?.id ?? S.projects[0]?.id) }, h('b', { 'aria-hidden': 'true' }, logo()), h('span', {},h('strong', { text: '连廊' }), h('small', { text: '人和 Agent 一起做项目' }))),
     h('nav', { class: 'nav-group', 'aria-label': '页面' },
       link(href(S.project?.id ?? S.projects[0]?.id), '看板', icon('board'), page === 'board'),
       link('#/knowledge', '知识', icon('list'), page === 'knowledge'),
@@ -386,7 +418,7 @@ function renderTop(counts) {
         oninput: (e) => { S.q = e.target.value; reset(); render() } }),
       h('span', { class: 'sep' }),
       h('button', { class: 'filter attention', 'aria-pressed': pressed(S.attention), onclick: () => { S.attention = !S.attention; reset(); render() } },
-        '需要人处理', h('span', { class: 'n', text: String(counts.attention) })),
+        mk('wait'), '需要人处理', h('span', { class: 'n', text: String(counts.attention) })),
       h('button', { class: 'filter', 'aria-pressed': pressed(S.scope === 'mine'), onclick: () => { S.scope = S.scope === 'mine' ? 'all' : 'mine'; reset(); render() } },
         '我负责的', h('span', { class: 'n', text: String(counts.mine) })),
       h('button', { class: 'filter', 'aria-pressed': pressed(S.scope === 'created'), onclick: () => { S.scope = S.scope === 'created' ? 'all' : 'created'; reset(); render() } },
@@ -481,11 +513,12 @@ function columns(issues, lane) {
     const key = col.id + ':' + lane
     if (col.id === 'done' && folded) {
       return h('div', { class: 'col strip', role: 'button', tabindex: '0', title: '展开已结束', onclick: () => { S.open['done' + lane] = true; render() } },
-        mark(col), h('span', { text: `${col.title} ${items.length}` }))
+        mk(col.mark), h('span', { text: `${col.title} ${items.length}` }))
     }
     const waiting = items.filter((i) => humanStep(i)).length
     return h('section', { class: 'col', 'aria-label': col.title },
-      h('header', {}, mark(col), col.title, h('span', { class: 'n' + (waiting ? ' load' : ''), title: waiting ? waiting + ' 条需要人处理' : null, text: String(items.length) }),
+      h('header', {}, mk(col.mark), col.title, h('span', { class: 'n', text: String(items.length) }),
+        waiting > 0 && h('span', { class: 'load', title: waiting + ' 条需要人处理' }, mk('wait'), String(waiting)),
         h('div', { class: 'end' },
           col.id === 'todo' && h('button', { class: 'btn quiet icon', title: '新建 Issue', 'aria-label': '新建 Issue', onclick: () => newIssue(lane || null) }, icon('plus')),
           col.id === 'done' && h('button', { class: 'btn quiet icon', title: '收起', 'aria-label': '收起已结束', onclick: () => { S.open['done' + lane] = false; render() } }, icon('x')))),
@@ -496,15 +529,17 @@ function columns(issues, lane) {
 function card(issue, i) {
   const open = () => go(S.project.id, issue.id)
   const p = position(issue)
-  return h('div', { class: ['card', humanStep(issue) ? 'needs' : '', finished(issue) ? 'finished ' + issue.state : ''].join(' '), tone: TONE[issue.state],
+  // A card that waits on a person wears the metal edge, as Alcove's approval slips do.
+  return h('div', { class: ['card', humanStep(issue) ? 'metal' : '', finished(issue) ? 'finished ' + issue.state : ''].join(' '), tone: TONE[issue.state],
     role: 'button', tabindex: '0', 'aria-current': S.issue?.id === issue.id ? 'true' : null, style: { '--i': String(Math.min(i, 16)) },
     onclick: open, onkeydown: (e) => e.key === 'Enter' && open() },
   h('div', { class: 't', text: issue.title }),
   flag(issue),
   h('div', { class: 'meta' },
-    h('span', { class: 'k', title: (KINDS[issue.kind] ?? issue.kind) + '交付' }, icon(KIND_ICON[issue.kind] ?? 'file'), issue.repo || KINDS[issue.kind] || issue.kind),
-    p.rounds > 0 && h('span', { text: `${p.rounds} 轮` }),
-    p.back > 0 && h('span', { text: `退回 ${p.back}` }),
+    h('span', { class: 'k', title: (KINDS[issue.kind] ?? issue.kind) + '交付' + (issue.repo ? '，' + issue.repo : '') },
+      icon(KIND_ICON[issue.kind] ?? 'file'), h('span', { text: repoName(issue.repo) || KINDS[issue.kind] || issue.kind })),
+    p.rounds > 0 && h('span', { class: 'x', text: `${p.rounds} 轮` }),
+    p.back > 0 && h('span', { class: 'x', text: `退回 ${p.back}` }),
     h('span', { class: 'end' }, h('span', { title: when(updated(issue)), text: ago(updated(issue)) }), face(issue.assignee))))
 }
 
@@ -514,12 +549,12 @@ function listView(issues, first) {
     const col = colOf(issue)
     const open = () => go(S.project.id, issue.id)
     return h('div', { class: 'lrow', role: 'button', tabindex: '0', style: { '--i': String(Math.min(n++, 30)) }, onclick: open, onkeydown: (e) => e.key === 'Enter' && open() },
-      mark(col), h('span', { class: 't', text: issue.title }, humanStep(issue) && h('small', { text: dispatchLabel(issue) || STATES[issue.state][0] })),
+      markOf(issue), h('span', { class: 't', text: issue.title }, humanStep(issue) && h('small', { text: dispatchLabel(issue) || STATES[issue.state][0] })),
       track(issue), h('span', { class: 'who' }, face(issue.assignee), name(issue.assignee) || '还没分派'), h('span', { class: 'when', text: ago(updated(issue)) }))
   }
   return h('div', { class: 'list' + (first ? ' draw' : '') }, COLS.map((col) => {
     const items = issues.filter((i) => colOf(i) === col)
-    return items.length > 0 && [h('div', { class: 'group' }, mark(col), col.title, h('span', { class: 'n', text: String(items.length) })),
+    return items.length > 0 && [h('div', { class: 'group' }, mk(col.mark), col.title, h('span', { class: 'n', text: String(items.length) })),
       capped('list:' + col.id, items, row)]
   }))
 }
@@ -532,13 +567,15 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('peek').hidden && !$('dialog').open) go(S.project.id)
 })
 
-// ---------- peek: one Issue over the board ----------
+// ---------- peek: one Issue docked beside the board ----------
+// No scrim: the board stays live beside it, so the reviewer still sees the rest of the column. The board makes room
+// for it (body.peeking) instead of passing under it.
 let shown = ''
 function closePeek() {
-  $('peek').hidden = $('scrim').hidden = true
+  $('peek').hidden = true
+  document.body.classList.remove('peeking')
   shown = ''
 }
-$('scrim').addEventListener('click', () => S.project && go(S.project.id))
 
 /** force redraws even over a draft, which then comes back in the same boxes (toggling a diff). */
 function renderPeek(force = false) {
@@ -565,13 +602,13 @@ function renderPeek(force = false) {
     { pending: '还没交给任何人的 bot', assigned: '已分派，等 bot 接手', running: name(issue.assignee) + '的 bot 正在做', completed: '交付已批准或已合并', closed: '已关闭，不再继续' }[issue.state])
   const col = colOf(issue)
   peek.replaceChildren(
-    h('header', {}, mark(col), col.title, h('span', { text: '·' }), h('span', { text: '更新于 ' + ago(updated(issue)) }), h('div', { class: 'grow' }),
+    h('header', {}, markOf(issue), col.title, h('span', { class: 'dot', text: '·' }), h('span', { text: '更新于 ' + ago(updated(issue)) }), h('div', { class: 'grow' }),
       h('button', { class: 'btn quiet icon', title: '关闭（Esc）', 'aria-label': '关闭', onclick: () => go(S.project.id) }, icon('x'))),
     h('div', { class: 'scroll' + (same ? '' : ' draw') },
       h('div', { class: 'headline' },
         h('h1', { tabindex: '-1', text: issue.title }),
         h('dl', { class: 'props' },
-          h('dt', { text: '状态' }), h('dd', {}, (dispatchLabel(issue) ? chip([dispatchLabel(issue),'waiting']) : stateChip(issue.state)), issue.review && chip(['需要评审'])),
+          h('dt', { text: '状态' }), h('dd', {}, (dispatchLabel(issue) ? chip([dispatchLabel(issue), 'waiting'], 'wait') : stateChip(issue.state)), issue.review && chip(['需要评审'])),
           h('dt', { text: '负责人' }), h('dd', {}, face(issue.assignee), name(issue.assignee) || '还没分派'),
           h('dt', { text: '创建人' }), h('dd', {}, face(issue.creator), name(issue.creator)),
           h('dt', { text: '交付方式' }), h('dd', {}, icon(KIND_ICON[issue.kind] ?? 'file'), (KINDS[issue.kind] ?? issue.kind) + (issue.repo ? '，' + issue.repo : '')),
@@ -592,13 +629,14 @@ function renderPeek(force = false) {
     if (el) el.value = text
   }
   const opening = peek.hidden
-  peek.hidden = $('scrim').hidden = false
+  peek.hidden = false
+  document.body.classList.add('peeking')
   if (opening || !same) peek.querySelector('h1')?.focus({ preventScroll: true })
 }
 
 function dock(issue, latest, reviewable, post) {
-  const review = reviewable && h('form', { class: 'review', onsubmit: (e) => e.preventDefault() },
-    h('h3', { text: `评审第 ${latest.round} 轮交付` }),
+  const review = reviewable && h('form', { class: 'review metal', onsubmit: (e) => e.preventDefault() },
+    h('h3', {}, mk('wait'), `评审第 ${latest.round} 轮交付`),
     h('textarea', { name: 'text', rows: 2, placeholder: '要求修改时写清楚改哪里', 'aria-label': '评审意见' }),
     h('div', { class: 'row end' },
       h('button', { class: 'btn danger', type: 'button', text: '拒绝', onclick: () => decide('reject') }),

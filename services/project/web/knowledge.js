@@ -45,7 +45,7 @@ export async function showKnowledge(main, { h, api, toast, unauthorized }) {
       h('div', { class: 'release-repo' },
         h('p', { text: r.reason }),
         h('p', { class: 'release-note', text: '由 ' + r.author + (Number.isNaN(+at) ? '' : ' 于 ' + at.toLocaleString('zh-CN')) + ' 提交' }),
-        r.changed_since_write && h('span', { class: 'chip', 'data-tone': 'stuck', style: { '--tone': 'var(--stuck)' }, text: '内容已在提交后变化' })),
+        r.changed_since_write && h('span', { class: 'chip', 'data-tone': 'stuck', text: '内容已在提交后变化' })),
       detail)
     return article
   }
