@@ -1,0 +1,16 @@
+{
+  "name": "precinct-gitea-mcp-oauth-acceptance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "check": "node --check browser.mjs && node --check run.mjs",
+    "accept": "node run.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "parse5": "8.0.0",
+    "tough-cookie": "6.0.0"
+  }
+}

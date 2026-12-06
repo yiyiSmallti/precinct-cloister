@@ -1,0 +1,24 @@
+services:
+  gitea-mcp:
+    image: node:24-bookworm-slim
+    container_name: xjr-gitea-mcp
+    user: "${MCP_UID:?}:${MCP_GID:?}"
+    working_dir: /app
+    command: ["node", "server.mjs"]
+    network_mode: host
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 256m
+    restart: unless-stopped
+    environment:
+      REVIEW_UID: "3"
+      NODE_ENV: production
+    volumes:
+      - /srv/gitea-mcp/app:/app:ro
+      - /srv/gitea-mcp/state:/state
+      - /srv/gitea-mcp/secret/oauth-client-id:/secret/oauth-client-id:ro
+      - /srv/gitea-mcp/secret/oauth-client-secret:/secret/oauth-client-secret:ro
+      - /srv/gitea-mcp/secret/oauth-key:/secret/oauth-key:ro
+      - /srv/gitea-mcp/secret/oauth-https-redirects.json:/secret/oauth-https-redirects.json:ro
