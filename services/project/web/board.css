@@ -71,7 +71,8 @@ svg.mk .spin { transform-origin: 8px 8px; animation: spin 1s steps(8) infinite; 
 /* ---------- the frame: a sidebar for where you are, a stage that scrolls both ways ---------- */
 .shell { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100dvh; }
 .shell:has(> .side[hidden]) { grid-template-columns: minmax(0, 1fr); }
-.stage { height: 100dvh; overflow: auto; min-width: 0; }
+/* The stage is a container: what it holds fits the room the sidebar and an open Issue leave, not the window. */
+.stage { height: 100dvh; overflow: auto; min-width: 0; container: stage / inline-size; }
 .side { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: 4px; padding: 14px 10px 12px; background: var(--well); border-right: 1px solid var(--line); overflow-y: auto; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; color: var(--ink); text-decoration: none; }
 .brand b { display: grid; place-items: center; width: 28px; height: 28px; flex: none; }
@@ -224,6 +225,11 @@ label.field small, .help { color: var(--ink3); font-size: 12px; font-weight: 400
 .lrow .t small { margin-left: 8px; font-weight: 600; font-size: 12px; color: var(--wait); }
 .lrow .who { display: flex; gap: 6px; align-items: center; color: var(--ink2); font-size: 12.5px; min-width: 0; }
 .lrow .when { color: var(--ink3); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+/* Too narrow for every column (an open Issue at 1280px leaves about 610px): the title and who, the way left out. */
+@container stage (max-width: 800px) {
+  .lrow { grid-template-columns: 16px minmax(0, 1fr) auto; }
+  .lrow .track, .lrow .when { display: none; }
+}
 
 /* The way: six stops, those passed in ink, the one it is at in its tone, the rest dotted. It draws on arrival. */
 .track { display: grid; grid-template-columns: repeat(6, 1fr); align-items: start; }
@@ -359,8 +365,6 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
   .col > header { position: static; }
   .col.strip { display: none; }
   .list { margin: 12px; }
-  .lrow { grid-template-columns: 16px minmax(0, 1fr) auto; }
-  .lrow .track, .lrow .when { display: none; }
   body.peeking .stage { margin-right: 0; }
   .peek { z-index: 9; top: 0; width: 100vw; border-left: 0; }
   dialog .two { grid-template-columns: 1fr; }
