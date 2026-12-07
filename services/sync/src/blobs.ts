@@ -52,6 +52,8 @@ export class BlobStore {
     await mkdir(join(to, '..'), { recursive: true })
     await rename(tmp, to)
   }
+  /** Deletes the bytes (the caller has made sure nothing refers to them). */
+  async remove(sha: string) { await rm(this.path(sha), { force: true }) }
   async has(sha: string) { try { await stat(this.path(sha)); return true } catch { return false } }
   read(sha: string, start = 0) { return createReadStream(this.path(sha), { start }) }
 }

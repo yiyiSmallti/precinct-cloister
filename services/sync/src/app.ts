@@ -9,7 +9,7 @@ import { Readable } from 'node:stream'
 import { timingSafeEqual, type KeyObject } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
 import type pg from 'pg'
-import { loadContracts } from '@precinct/cloister-contracts'
+import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
 import { projectChangeTables } from '@precinct/cloister-access/bot-record'
 import { orgTokenPublicKey, secret, sha256 as sha256hex, verifyOrgToken } from '@precinct/cloister-access/crypto'
@@ -19,6 +19,7 @@ import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
 import type { Config } from './config.ts'
 import { registerProjectRevisions } from './project-revisions.ts'
 import { registerKnowledge } from './knowledge.ts'
+import { registerSessions } from './sessions.ts'
 import { HttpError } from '@precinct/cloister-access/http-error'
 
 export { HttpError } from '@precinct/cloister-access/http-error'
@@ -132,6 +133,8 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return Buffer.concat(parts)
   }
 
+  registerSessions(app, { cfg, db, blobs, orgAuth, isService, validate: body, rawBody })
+
   // ---------- leases ----------
   const iso = (d: Date) => new Date(d).toISOString()
   const effectiveState = (l: LeaseRow) => (l.state === 'held' && new Date(l.expires_at).getTime() <= Date.now() ? 'expired' : l.state)
@@ -190,7 +193,7 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
 
   // ---------- health ----------
-  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: API_VERSION } })
 
   // ---------- blobs ----------
   // ---------- org workspaces ----------
