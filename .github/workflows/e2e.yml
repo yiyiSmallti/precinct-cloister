@@ -76,6 +76,11 @@ jobs:
         run: npm run e2e:sync
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Session repository (ADR 0013 S2)
+        if: always()
+        run: npm run e2e:sessions
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: C2 org workspaces and gateway policy
         if: always()
         run: npm run e2e:c2
