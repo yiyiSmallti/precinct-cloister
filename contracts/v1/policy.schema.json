@@ -163,6 +163,24 @@
             "on_leave": { "enum": ["destroy", "export_then_destroy"] }
           }
         },
+        "sessions": {
+          "description": "Session repository (ADR 0013, API 1.10.0): sessions of organization workspaces uploaded to Cloister.",
+          "type": "object",
+          "properties": {
+            "upload": { "description": "required: every session of an organization workspace is uploaded; off: none. A member cannot turn it off for one session.", "enum": ["required", "off"], "default": "required" },
+            "include_reasoning": { "type": "boolean", "default": false },
+            "attachments": { "description": "Full long tool results and diffs as attachments.", "type": "boolean", "default": true },
+            "redaction": {
+              "description": "Per kind (PHONE, ID_CARD, BANK_CARD, EMAIL, PERSON, …): mask or keep; a kind not listed is masked. SECRET is always masked and cannot be listed.",
+              "type": "object",
+              "propertyNames": { "pattern": "^(?!SECRET$)[A-Z][A-Z0-9_]*$" },
+              "additionalProperties": { "enum": ["mask", "keep"] }
+            },
+            "ner": { "description": "auto: server-side NER where Cloister has a detector configured; off: none.", "enum": ["auto", "off"], "default": "auto" },
+            "retention_days": { "description": "Sessions ended longer ago lose their events, attachments and search text and keep a stub; 0: kept indefinitely.", "type": "integer", "minimum": 0, "default": 365 },
+            "visibility": { "description": "project: members of a session's project see the sessions on its Issues, owners also those in its code workspace; self: only the member and holders of sessions.read.", "enum": ["project", "self"], "default": "project" }
+          }
+        },
         "projects": {
           "type": "object",
           "properties": {

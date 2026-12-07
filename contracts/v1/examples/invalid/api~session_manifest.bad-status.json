@@ -1,0 +1,31 @@
+{
+  "workspace_id": "proj_billing",
+  "project_id": "proj_billing",
+  "issue_id": "iss_42",
+  "generation": 2,
+  "ticket_id": "tk_9",
+  "tasks": [
+    "task_01J"
+  ],
+  "agent_sessions": [
+    "claude-7f3a"
+  ],
+  "kind": "issue-run",
+  "runtime": "claude-code",
+  "executor": "claude-code",
+  "mode": "local",
+  "model": "claude-sonnet",
+  "branch": "issue/42",
+  "base": "3f9c2ab",
+  "title": "修复账单导出",
+  "started_at": "2026-12-07T08:00:00.000Z",
+  "status": "paused",
+  "data_class": "internal",
+  "redaction": {
+    "version": "2026-12-07",
+    "hits": {
+      "PHONE": 1,
+      "SECRET": 2
+    }
+  }
+}

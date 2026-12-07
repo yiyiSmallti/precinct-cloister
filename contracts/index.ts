@@ -8,6 +8,8 @@ import addFormatsModule from 'ajv-formats'
 const addFormats = addFormatsModule as unknown as (ajv: Ajv2020) => Ajv2020
 
 export const V1_DIR = join(dirname(fileURLToPath(import.meta.url)), 'v1')
+/** Version of the HTTP API in v1/api.md, reported by each service's GET /v1/health. */
+export const API_VERSION = '1.10.0'
 export const V1_BASE = 'https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/'
 
 /** Schema files of contracts v1, by short name (file name without .schema.json). */

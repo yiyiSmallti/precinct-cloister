@@ -121,6 +121,11 @@ export type ProjectCommand = {
           }
     }
 )
+/**
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_status".
+ */
+export type SessionStatus = 'running' | 'done' | 'failed' | 'cancelled' | 'abandoned'
 
 /**
  * Bodies of the HTTP API in api.md that are not one of the core contracts. Each $def is referenced from api.md.
@@ -789,6 +794,252 @@ export interface BotLogPage {
    * The log's length now.
    */
   length: number
+}
+/**
+ * GET /v1/sessions/config (1.10.0, ADR 0013): the organization's session redaction key. The same for every device of the organization and over time; key_id changes when it does.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "sessions_config".
+ */
+export interface SessionsConfig {
+  /**
+   * 32 bytes, base64. HMAC key of the {{KIND_hash8}} placeholders.
+   */
+  redaction_key: string
+  key_id: string
+}
+/**
+ * Redaction done on the device: rule version and hits per kind (never the values).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_redaction".
+ */
+export interface SessionRedaction {
+  version: string | number
+  hits: {
+    [k: string]: number
+  }
+}
+/**
+ * PUT /v1/sessions/{id} (1.10.0): a session's manifest, sent when it starts and again when it changes. Unknown fields are kept and returned.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_manifest".
+ */
+export interface SessionManifest {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  workspace_id: string
+  project_id?: string
+  issue_id?: string
+  generation?: number
+  ticket_id?: string
+  /**
+   * Coding card (ADR 0011), as the client has it.
+   */
+  card?: string | {}
+  /**
+   * Alcove task ids this conversation used, in order.
+   */
+  tasks: string[]
+  /**
+   * The agents' own session ids, in order.
+   */
+  agent_sessions: string[]
+  /**
+   * task, issue-run, code-owner, code-review, terminal or shell.
+   */
+  kind: string
+  runtime: string
+  executor: string
+  mode: string
+  model?: string
+  worktree?: string
+  branch?: string
+  base?: string
+  title?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  started_at: string
+  status: SessionStatus
+  /**
+   * Tokens and durations, as the client counts them.
+   */
+  usage?: {}
+  /**
+   * Data classification of a workspace or request. confidential is routed to organization-local models only.
+   */
+  data_class?: 'public' | 'internal' | 'confidential'
+  redaction: SessionRedaction
+}
+/**
+ * PUT /v1/sessions/{id}/end (1.10.0).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_end".
+ */
+export interface SessionEnd {
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  ended_at: string
+  status: SessionStatus
+  usage?: {}
+}
+/**
+ * A session in the repository (1.10.0): the manifest as last put, and the server's fields. A purged session (retention or an administrator) is a stub: purged_at is set, summary is gone and its events read as empty.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session".
+ */
+export interface Session {
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  id: string
+  /**
+   * The org_user_id that writes it.
+   */
+  member: string
+  /**
+   * The device that writes it.
+   */
+  device: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  workspace_id: string
+  project_id?: string
+  issue_id?: string
+  kind: string
+  runtime: string
+  executor: string
+  mode: string
+  status: SessionStatus
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  started_at: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  ended_at?: string
+  /**
+   * Number of events stored: the last seq.
+   */
+  length: number
+  bytes: number
+  /**
+   * The last compaction summary or report, as text.
+   */
+  summary?: string
+  /**
+   * done: every stored segment went through server-side NER; skipped: at least one did not (NER off by policy, no detector configured, or the detector failed).
+   */
+  ner_state: 'done' | 'skipped'
+  /**
+   * Placeholders server-side NER put in, per kind.
+   */
+  ner_hits?: {
+    [k: string]: number
+  }
+  /**
+   * The member has left the organization (shown as 「已离开」); the session stays.
+   */
+  member_left: boolean
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  created_at?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  updated_at?: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  purged_at?: string
+  purge_reason?: 'retention' | 'admin'
+}
+/**
+ * GET /v1/sessions (1.10.0): the sessions the caller may see that match, newest first.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_list".
+ */
+export interface SessionList {
+  sessions: Session[]
+}
+/**
+ * One stored segment of a session's events. offset is the session length before it (in events): first_seq = offset + 1.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_segment".
+ */
+export interface SessionSegment {
+  segment_id: string
+  offset: number
+  first_seq: number
+  last_seq: number
+  /**
+   * Lowercase hex SHA-256 digest.
+   */
+  sha256?: string
+  /**
+   * Lowercase hex SHA-256 digest.
+   */
+  request_sha256?: string
+}
+/**
+ * 200 of POST /v1/sessions/{id}/events (1.10.0): the new length and the segment stored, or, for a segment_id already stored, the current length and duplicate: true.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_append".
+ */
+export interface SessionAppend {
+  length: number
+  duplicate?: true
+  segment?: SessionSegment
+}
+/**
+ * current of the 409 offset_conflict of POST /v1/sessions/{id}/events: the session's length and the segments stored at or after the offset asked, in order.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_offset_conflict".
+ */
+export interface SessionOffsetConflict {
+  length: number
+  segments: SessionSegment[]
+}
+/**
+ * One event of a session as the device's host wrote it (ADR 0013 第 2 节), returned as stored. seq is its position, from 1.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_event".
+ */
+export interface SessionEvent {
+  seq: number
+  type: string
+  [k: string]: unknown
+}
+/**
+ * GET /v1/sessions/{id}/events (1.10.0).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "session_events_page".
+ */
+export interface SessionEventsPage {
+  /**
+   * Events with seq > offset, at most limit and about 1 MiB (at least one when there is one).
+   */
+  events: SessionEvent[]
+  length: number
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  purged_at?: string
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
