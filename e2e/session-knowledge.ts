@@ -127,6 +127,14 @@ try {
   step('a source range the org bot could not have read (no summary in #1–#4) or past the session\'s end is refused, and nothing is written',
     noSummary.error?.code === -32602 && tooFar.error?.code === -32602 &&
     !(await db.query("SELECT 1 FROM knowledge_revisions WHERE id IN ('kn_bad','kn_bad2')")).rowCount, [noSummary, tooFar])
+  // A summary longer than the excerpt allows is cut, not dropped.
+  const LONG = '长摘要开头：' + '报价规则细节。'.repeat(2000)
+  const longSession = await write(ls, { workspace_id: 'ws_lisi', kind: 'task', title: '很长的摘要' }, [{ type: 'compaction', text: LONG }])
+  const wLong = await eng.request('knowledge.write', { id: 'kn_long', target: 'faq/长', content: '长', reason: '截断', sources: [{ session: longSession, from_seq: 1, to_seq: 1 }] })
+  const longExcerpt = (await db.query("SELECT excerpt FROM knowledge_revision_sources WHERE revision_id = 'kn_long'")).rows[0]?.excerpt ?? ''
+  step('a summary longer than an excerpt holds (8000 characters) is cut with its beginning kept, not dropped',
+    wLong.result?.revision === 'kn_long' && longExcerpt.startsWith('#1 压缩摘要：长摘要开头：') && longExcerpt.endsWith('…（摘录到此截断）') && longExcerpt.length <= 8020, [wLong, longExcerpt.length, longExcerpt.slice(0, 40)])
+  await knowledge('POST', '/kn_long/reject', ww.token, {})
   const w1 = await eng.request('knowledge.write', { id: 'kn_quote', target: 'faq/报价', content: CONTENT,
     reason: 'Issue「整理报价规则」完成，会话摘要里有三条报价做法', sources: [{ session: onIssue, from_seq: 1, to_seq: digests[0]?.summary_seq ?? 5 }] })
   const queue = (await knowledge('GET', '?state=proposed', ww.token)).json

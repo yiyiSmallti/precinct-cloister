@@ -514,7 +514,8 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     for (const r of rows) {
       const label = { message: '消息', tool: '工具', compaction: '压缩摘要', report: '报告' }[r.kind as string] ?? r.kind
       const line = `#${r.seq} ${label}：${r.text}\n`
-      if (out.length + line.length > EXCERPT_MAX) { out += '…（摘录到此截断）\n'; break }
+      // What does not fit is cut, not dropped: a range whose first entry alone is longer still shows its beginning.
+      if (out.length + line.length > EXCERPT_MAX) { out += line.slice(0, Math.max(0, EXCERPT_MAX - out.length)) + '…（摘录到此截断）\n'; break }
       out += line
     }
     return out.trimEnd()
