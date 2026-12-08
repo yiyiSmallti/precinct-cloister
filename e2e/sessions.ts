@@ -7,7 +7,9 @@
 // → stub, 29 days ago → kept; 0 days: nothing), and server-side NER through a stand-in gatehouse.plugin.v1.Detector gRPC
 // server (on: the name and a bare phone number are placeholders; off or detector down: ner_state skipped). Also: a page
 // of events never skips one that did not fit, an event text with an escaped NUL is stored and searchable, and a purge
-// racing an append of identical bytes to another session leaves that session's bytes in place.
+// racing an append of identical bytes to another session leaves that session's bytes in place, a burst of refused writes
+// (more than the service's connection pool) is answered and audited, and an attachment two members uploaded keeps its
+// bytes until both sessions are gone while each member's own reference goes with their session.
 // The project and its Issue are rows put straight into the project service's tables (its migrations applied here): the
 // project service itself is not part of what is checked.
 // Needs DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE; a throwaway database and blob
@@ -270,6 +272,21 @@ try {
     denied.length >= 4 && denied.some(r => r.actor === 'zhangsan' && r.reason.includes(A2.device)) && denied.some(r => r.actor === 'lisi') && denied.every(r => conforms('audit-record', r)),
     [second.status, secondEv.status, secondEnd.status, other.status, svc.status, denied.length])
 
+  // A burst of refused writes, more than sync's 10 database connections, all waiting on the same session row: each is
+  // answered 403 and audited, and the service keeps serving.
+  const deniedBefore = (await auditOf('session.write')).filter(r => r.resource === `session:${S1}` && r.result === 'denied').length
+  const burst = await Promise.race([
+    Promise.all(Array.from({ length: 24 }, (_, i) => i % 2
+      ? call('PUT', `${sync}/v1/sessions/${S1}`, { token: A2.token, body: manifest() })
+      : call('PUT', `${sync}/v1/sessions/${S1}/end`, { token: A2.token, body: { ended_at: new Date().toISOString(), status: 'done' } }))),
+    sleep(30_000).then(() => 'timed out' as const)
+  ])
+  const afterBurst = await call('GET', `${sync}/v1/sessions/${S1}`, { token: A.token })
+  const deniedAfter = (await auditOf('session.write')).filter(r => r.resource === `session:${S1}` && r.result === 'denied').length
+  step('24 concurrent manifest and end puts from 张三\'s second device (more than the 10 database connections): all answered 403 within 30 s, each audited session.write denied; the session still reads',
+    burst !== 'timed out' && burst.every(r => r.status === 403) && deniedAfter - deniedBefore === 24 && afterBurst.status === 200,
+    [burst === 'timed out' ? burst : burst.map(r => r.status).join(), deniedAfter - deniedBefore, afterBurst.status])
+
   // ---------- append protocol ----------
   const callsBefore = detectorCalls.length
   const ap1 = await append(A, S1, 0, e1)
@@ -509,6 +526,31 @@ try {
       raceFails.push({ i, aP: aP.status, delP: delP.status, aQ: aQ.status, rQ: rQ.status, onDisk })
   }
   step('12 rounds of an administrator delete racing an append of the same bytes to another session: that session always reads its event and its bytes stay on disk', raceFails.length === 0, raceFails)
+
+  // An attachment both 张三 and 王五 uploaded: purging 张三's session drops his reference and keeps the bytes for 王五;
+  // purging 王五's drops his and the bytes.
+  const shot = Buffer.from(`截图 ${randomUUID()}`)
+  const shotSha = sha(shot)
+  const up = async (dev: { token: string }) => (await fetch(`${sync}/v1/sync/blobs/${shotSha}`, { method: 'PUT', headers: { authorization: `Bearer ${dev.token}`, 'content-type': 'application/octet-stream' }, body: shot })).status
+  const upA = await up(A), upW = await up(W)
+  const withShot = async (dev: { token: string }, title: string) => {
+    const id = randomUUID()
+    await call('PUT', `${sync}/v1/sessions/${id}`, { token: dev.token, body: manifest({ title }) })
+    const r = await append(dev, id, 0, [{ seq: 1, type: 'attachment', at: new Date().toISOString(), kind: 'image', blob: shotSha, size: shot.length }])
+    return { id, status: r.status }
+  }
+  const XA = await withShot(A, '张三的截图'), XW = await withShot(W, '王五的截图')
+  const refsOf = async () => (await db.query('SELECT org_user_id FROM blob_refs WHERE sha256 = $1 ORDER BY org_user_id', [shotSha])).rows.map(r => r.org_user_id).join()
+  const shotOnDisk = () => existsSync(join(blobDir, shotSha.slice(0, 2), shotSha.slice(2, 4), shotSha))
+  const refs0 = await refsOf()
+  const delXA = await call('DELETE', `${sync}/v1/sessions/${XA.id}`, { token: adminToken })
+  const refs1 = await refsOf(), disk1 = shotOnDisk()
+  const delXW = await call('DELETE', `${sync}/v1/sessions/${XW.id}`, { token: adminToken })
+  const refs2 = await refsOf(), disk2 = shotOnDisk()
+  const blobRow = (await db.query('SELECT count(*)::int AS n FROM blobs WHERE sha256 = $1', [shotSha])).rows[0].n
+  step('an attachment uploaded by 张三 and 王五: deleting 张三\'s session removes his blob reference and keeps the bytes for 王五; deleting 王五\'s removes his reference, the blob row and the bytes',
+    upA === 200 && upW === 200 && XA.status === 200 && XW.status === 200 && refs0 === 'wangwu,zhangsan' && delXA.status === 200 && refs1 === 'wangwu' && disk1 &&
+    delXW.status === 200 && refs2 === '' && !disk2 && blobRow === 0, { upA, upW, XA, XW, refs0, refs1, disk1, refs2, disk2, blobRow })
 
   const allAudit = await call('GET', `${access}/v1/admin/audit?limit=1000`, { token: adminToken })
   step('every audit record written conforms to the audit-record contract', (allAudit.json ?? []).filter((r: any) => r.action.startsWith('session.')).every((r: any) => conforms('audit-record', r)))

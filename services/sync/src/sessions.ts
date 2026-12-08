@@ -99,6 +99,12 @@ function attachmentOf(e: Record<string, any>): { kind: string; sha: string; size
   return { kind: noNul(String(e.kind ?? e.type ?? 'blob')), sha, size: size ?? null }
 }
 
+/** A write refused because the caller is not the session's writer; carries the audit record written after rollback. */
+class WriterDenied extends HttpError {
+  readonly record: Parameters<typeof audit>[1]
+  constructor(record: Parameters<typeof audit>[1]) { super(403, 'forbidden', 'this session is written by another device'); this.record = record }
+}
+
 export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
   const { cfg, db, blobs, orgAuth, isService, validate, rawBody } = d
   const sc: SessionsConfig | undefined = cfg.sessions
@@ -189,13 +195,22 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
   async function load(q: Queryable, id: string, lock = false) {
     return (await q.query(lock ? 'SELECT * FROM sessions WHERE id = $1 FOR UPDATE' : `SELECT ${COLS} FROM ${FROM} WHERE s.id = $1`, [id])).rows[0]
   }
-  /** Refuses a write from anyone but the session's writer, and records the refusal. */
-  async function requireWriter(s: any, a: Caller, what: string) {
+  /**
+   * Refuses a write from anyone but the session's writer. The refusal is recorded by denialAudited once the writer's
+   * transaction is rolled back and its connection released: an audit taken from the pool while that connection and the
+   * session's row lock are held would let a burst of refused writes exhaust the pool waiting on each other.
+   */
+  function requireWriter(s: any, a: Caller, what: string) {
     if (s.member === a.user && s.device === a.device) return
-    await audit(db, { origin: 'sync', actor: a.user, action: 'session.write', resource: `session:${s.id}`, result: 'denied',
+    throw new WriterDenied({ origin: 'sync', actor: a.user, action: 'session.write', resource: `session:${s.id}`, result: 'denied',
       reason: `${what}: the session is written by ${s.member} on device ${s.device}, not ${a.user} on ${a.device}`,
       ...(ID_RE.test(s.workspace_id) ? { workspace_id: s.workspace_id } : {}) })
-    throw new HttpError(403, 'forbidden', 'this session is written by another device')
+  }
+  async function denialAudited<T>(work: Promise<T>): Promise<T> {
+    try { return await work } catch (err) {
+      if (err instanceof WriterDenied) await audit(db, err.record)
+      throw err
+    }
   }
   /** The project a session counts under for project members: its project, its Issue's, or its code workspace's. */
   async function scopeOf(q: Queryable, m: any): Promise<string | null> {
@@ -231,20 +246,20 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     const scope = await scopeOf(db, m)
     const cols = [m.workspace_id, m.project_id ?? null, m.issue_id ?? null, scope, m.kind, m.runtime, m.executor, m.mode, m.model ?? null, m.title ?? null,
       JSON.stringify(m), m.status, m.usage === undefined ? null : JSON.stringify(m.usage), m.started_at]
-    const created = await tx(db, async c => {
+    const created = await denialAudited(tx(db, async c => {
       const ins = await c.query(`INSERT INTO sessions(id, member, device, workspace_id, project_id, issue_id, scope_project, kind, runtime, executor, mode, model, title,
           manifest, status, usage, started_at, ner_state)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) ON CONFLICT (id) DO NOTHING RETURNING id`,
         [id, a.user, a.device, ...cols, nerActive(policy) ? 'done' : 'skipped'])
       if (ins.rowCount) return true
       const cur = await load(c, id, true)
-      await requireWriter(cur, a, 'manifest')
+      requireWriter(cur, a, 'manifest')
       // A manifest put after the session ended does not reopen it.
       await c.query(`UPDATE sessions SET workspace_id = $2, project_id = $3, issue_id = $4, scope_project = $5, kind = $6, runtime = $7, executor = $8,
           mode = $9, model = $10, title = $11, manifest = $12, status = CASE WHEN ended_at IS NULL THEN $13 ELSE status END,
           usage = COALESCE($14, usage), started_at = $15, updated_at = now() WHERE id = $1`, [id, ...cols])
       return false
-    })
+    }))
     return reply.code(created ? 201 : 200).send(view(await load(db, id)))
   })
 
@@ -253,15 +268,15 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     const id = idParam(req)
     const a = await writer(req)
     const b = validate<any>(req, 'api#/$defs/session_end')
-    await tx(db, async c => {
+    await denialAudited(tx(db, async c => {
       const cur = await load(c, id, true)
       if (!cur) throw new HttpError(404, 'not_found', 'no such session')
-      await requireWriter(cur, a, 'end')
+      requireWriter(cur, a, 'end')
       if (Date.parse(b.ended_at) < new Date(cur.started_at).getTime()) throw new HttpError(400, 'invalid_request', 'ended_at is before started_at')
       await c.query(`UPDATE sessions SET ended_at = $2, status = $3, usage = COALESCE($4, usage),
           manifest = manifest || jsonb_strip_nulls(jsonb_build_object('status', $3::text, 'usage', $4::jsonb)), updated_at = now() WHERE id = $1`,
         [id, b.ended_at, b.status, b.usage === undefined ? null : JSON.stringify(b.usage)])
-    })
+    }))
     return view(await load(db, id))
   })
 
@@ -294,7 +309,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     // The checks that need no work done first: writer, a repeat of a stored segment, the offset.
     const pre = async (q: Queryable, s: any) => {
       if (!s) throw new HttpError(400, 'invalid_request', 'put the session manifest (PUT /v1/sessions/{id}) before its events')
-      await requireWriter(s, a, 'events')
+      requireWriter(s, a, 'events')
       const dup = (await q.query('SELECT 1 FROM session_segments WHERE session_id = $1 AND segment_id = $2', [id, segmentId])).rowCount
       if (dup) return { duplicate: true as const, length: Number(s.length) }
       if (s.purged_at) throw new HttpError(409, 'invalid_state', `the session's events were removed (${s.purge_reason}); it takes no more`)
@@ -305,7 +320,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       if (Number(s.bytes) + data.length > SESSION_MAX_BYTES) throw new HttpError(413, 'invalid_request', `a session's events stop at ${SESSION_MAX_BYTES} bytes`)
       return undefined
     }
-    const early = await pre(db, await load(db, id))
+    const early = await denialAudited((async () => pre(db, await load(db, id)))())
     if (early) return early
 
     // Server-side NER, outside the transaction (it is network calls). A detector that fails leaves the segment as it came.
@@ -328,10 +343,12 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     const arts = events.map(e => ({ seq: e.seq as number, a: attachmentOf(e) })).filter(x => x.a)
 
     const sha = sha256(stored)
-    const result = await tx(db, async c => {
+    const result = await denialAudited(tx(db, async c => {
       const s = await load(c, id, true)
       const again = await pre(c, s)
       if (again) return again
+      // NER may have made the segment longer than the request: the cap counts what is stored.
+      if (Number(s.bytes) + stored.length > SESSION_MAX_BYTES) throw new HttpError(413, 'invalid_request', `a session's events stop at ${SESSION_MAX_BYTES} bytes`)
       // The bytes go in under the digest lock, in the transaction that commits the segment referring to them: a purge
       // reclaiming identical bytes of another session either removed them before (and they are written again here) or
       // waits and then sees this segment. The member's attachments are held the same way against their removal.
@@ -355,7 +372,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
             FROM (SELECT jsonb_object_keys(ner_hits) AS k UNION SELECT jsonb_object_keys($6::jsonb)) ks),
           updated_at = now() WHERE id = $1`, [id, last, stored.length, sumText, ner, hitsJson])
       return { length: last, segment: { segment_id: segmentId, offset, first_seq: first, last_seq: last, sha256: sha, request_sha256: sha256(data) } }
-    })
+    }))
     return reply.code(200).send(result)
   })
 
@@ -498,12 +515,13 @@ export async function purge(db: Db, blobs: BlobStore, id: string, reason: 'reten
 }
 
 /**
- * Removes the bytes of each digest nothing refers to any more. Each digest is checked and removed under DIGEST_LOCK,
- * held from the check until the file is gone; every writer that stores bytes and commits a reference to them takes the
- * same lock, so none can reuse the file in between. An attachment is also the member's blob: their reference is
- * deleted first, inside the check's transaction, so a commit that is taking it (FOR KEY SHARE: revisions, project
- * proposals, attachments of another session) finishes before the check and is seen by it; if anything still refers to
- * the bytes, the transaction rolls back and the reference stays.
+ * Releases what a purged session held. Each digest is handled under DIGEST_LOCK, held from the check until the file is
+ * gone; every writer that stores bytes and commits a reference to them takes the same lock, so none can reuse the file
+ * in between. An attachment is also the member's blob: their reference goes unless the member still uses it (another
+ * of their sessions, a revision of theirs). It is deleted first, inside the check's transaction, so a commit that is
+ * taking it (FOR KEY SHARE: revisions, project proposals, attachments of another session) finishes before the checks
+ * and is seen by them. The file goes only once nothing at all refers to it; another member's reference keeps the file
+ * but not this member's reference.
  */
 async function releaseBytes(db: Db, blobs: BlobStore, member: string, segs: string[], arts: string[]) {
   const reg = async (t: string) => (await db.query('SELECT to_regclass($1) IS NOT NULL AS ok', [t])).rows[0].ok as boolean
@@ -515,16 +533,22 @@ async function releaseBytes(db: Db, blobs: BlobStore, member: string, segs: stri
       try {
         await c.query('BEGIN')
         try {
-          if (arts.includes(sha)) await c.query('DELETE FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [member, sha])
+          if (arts.includes(sha)) {
+            await c.query('DELETE FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [member, sha])
+            const own = (await c.query(`SELECT
+                EXISTS (SELECT 1 FROM session_artifacts a JOIN sessions s ON s.id = a.session_id WHERE a.sha256 = $1 AND s.member = $2)
+                OR EXISTS (SELECT 1 FROM revisions WHERE org_user_id = $2 AND entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))
+                AS used`, [sha, member])).rows[0].used
+            if (own) { await c.query('ROLLBACK'); continue }
+          }
           const used = (await c.query(`SELECT
               EXISTS (SELECT 1 FROM session_segments WHERE sha256 = $1) OR EXISTS (SELECT 1 FROM stream_segments WHERE sha256 = $1)
               OR EXISTS (SELECT 1 FROM session_artifacts WHERE sha256 = $1)
               OR EXISTS (SELECT 1 FROM blob_refs WHERE sha256 = $1)
               OR EXISTS (SELECT 1 FROM code_snapshot_blob_refs WHERE sha256 = $1)
-              OR EXISTS (SELECT 1 FROM revisions WHERE org_user_id = $2 AND entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))
               ${proposals ? "OR EXISTS (SELECT 1 FROM project_revision_proposals WHERE entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))" : ''}
-              AS used`, [sha, member])).rows[0].used
-          if (used) { await c.query('ROLLBACK'); continue }
+              AS used`, [sha])).rows[0].used
+          if (used) { await c.query('COMMIT'); continue }
           await c.query('DELETE FROM blobs WHERE sha256 = $1', [sha])
           await c.query('COMMIT')
         } catch (err) { await c.query('ROLLBACK').catch(() => {}); throw err }
