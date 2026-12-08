@@ -1,0 +1,10 @@
+{
+  "policy_version": 1,
+  "org_id": "o",
+  "issued_at": "2026-12-08T08:00:00.000Z",
+  "rules": {
+    "alcove_bots": {
+      "devices": "everywhere"
+    }
+  }
+}

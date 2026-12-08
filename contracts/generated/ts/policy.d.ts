@@ -170,9 +170,43 @@ export interface Rules {
     required?: PackageRef[]
     require_signature?: boolean
     /**
-     * Ed25519 public keys (base64) trusted for org-signed packages (Dovetail SPEC 2).
+     * Ed25519 public keys (base64) trusted for org-signed packages (Dovetail SPEC 2) and for the bots alcove_bots.bots distributes (Charter ADR 0012 design 8).
      */
     org_public_keys?: string[]
+  }
+  /**
+   * Bots on members' Alcove (Charter ADR 0012 design 8). enabled and import hold back the member's own brains (bots they made or imported); devices keeps every bot's work to the member's own devices; bots are the organisation's bots, each a .alcovebot signed with a key of alcove_plugins.org_public_keys, offered on the member's add-contact page with source 组织.
+   */
+  alcove_bots?: {
+    /**
+     * false: the member's own bots (made or imported) do not run on their devices and show as disabled; first-party and the organisation's bots are not affected.
+     */
+    enabled?: boolean
+    /**
+     * deny: no .alcovebot can be imported.
+     */
+    import?: 'allow' | 'deny'
+    /**
+     * own: bots work only on the member's own devices (the bot's home and same-account devices), never on devices only paired with a code.
+     */
+    devices?: 'all' | 'own'
+    /**
+     * The bots the organisation distributes. The whole policy reaches Alcove only within 1 MiB: past that the cloister plugin leaves bots out and sets bots_error, the other rules still apply.
+     */
+    bots?: {
+      /**
+       * The .alcovebot (zip of bot.json, SOUL.md, skills/, scripts/, examples/; no memory/ or home/), base64; at most 512 KiB before encoding.
+       */
+      package: string
+      /**
+       * Ed25519 signature (base64) over the SHA-256 of the decoded package.
+       */
+      sig: string
+    }[]
+    /**
+     * Set by the cloister plugin on the device, never by Cloister: why bots did not come with this policy (it would not fit 1 MiB).
+     */
+    bots_error?: string
   }
   dsh_bundles?: {
     org_workspace_allowed?: PackageRef[]

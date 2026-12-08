@@ -1,0 +1,18 @@
+{
+  "policy_version": 3,
+  "org_id": "o",
+  "issued_at": "2026-12-08T08:00:00.000Z",
+  "rules": {
+    "alcove_plugins": {
+      "org_public_keys": ["MCowBQYDK2VwAyEAb2LaLHmIvwN3qMDJJB1Xx2L0g3p6bQ3Y5o6n9o5Ugg0="]
+    },
+    "alcove_bots": {
+      "enabled": true,
+      "import": "deny",
+      "devices": "own",
+      "bots": [
+        { "package": "UEsDBBQAAAAIAA==", "sig": "c2lnbmF0dXJl" }
+      ]
+    }
+  }
+}
