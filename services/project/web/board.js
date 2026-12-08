@@ -202,7 +202,8 @@ function loadIssueSessions() {
   api('GET', '/v1/org/sessions?issue=' + encodeURIComponent(issue.id))
     .then((d) => { st.rows = d.sessions; st.names = { projects: d.projects, issues: d.issues } },
       (e) => { if (e instanceof Unauthorized) return signIn(e.message); st.error = '会话读取失败：' + e.message })
-    .finally(() => { st.loading = false; if (S.sess === st && S.issue?.id === st.issue) renderPeek() })
+    // Only while the board still shows this Issue: a page beside the board (会话, 知识…) keeps S.issue but not the panel.
+    .finally(() => { st.loading = false; if (S.sess === st && S.issue?.id === st.issue && route().issue === st.issue && !pageOf(location.hash)) renderPeek() })
 }
 
 async function start() {

@@ -175,7 +175,8 @@ export async function showSession(main, ctx, id) {
       return
     }
     if (!view.isConnected) return
-    more.replaceChildren(events.length < length
+    // A purged session keeps its length but has no events left to read.
+    more.replaceChildren(events.length < length && !purged
       ? h('button', { class: 'btn quiet', text: `再读 ${Math.min(MAX_EVENTS, length - events.length)} 条，还有 ${length - events.length} 条`, onclick: page })
       : h('p', { class: 'help end-note', text: purged ? '这个会话已过保留期或被管理员删除，只留下清单。' : events.length ? `共 ${events.length} 条，到底了。` : '这个会话还没有上传记录。' }))
     drawSide(ctx, side, s, events)
