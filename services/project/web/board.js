@@ -1,6 +1,7 @@
 import { showReleases } from './releases.js'
 import { showAgents } from './agents.js'
 import { showKnowledge } from './knowledge.js'
+import { showSessions, showSession, issueSessions } from './sessions.js'
 
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
 // (src/web.ts). Every change sends X-Cloister-Web; text from the server only ever goes in as text.
@@ -87,7 +88,9 @@ const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: 
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
 // Pages beside the board, by their hash.
-const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge' }
+const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine' }
+/** The page beside the board a hash names, if any: one of PAGES, or one session (#/s/<id>). */
+const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session' : undefined)
 const route = () => {
   const m = /^#\/p\/([^/]+)(?:\/i\/([^/]+))?/.exec(location.hash)
   return { project: m && decodeURIComponent(m[1]), issue: m && m[2] && decodeURIComponent(m[2]) }
@@ -149,7 +152,7 @@ const value = (form, key) => (form.elements[key]?.value ?? '').trim()
 let loads = 0
 async function load() {
   const mine = ++loads
-  const aside = PAGES[location.hash]
+  const aside = pageOf(location.hash)
   if (aside) {
     if (S.loaded === location.hash) return
     S.loaded = location.hash
@@ -165,6 +168,9 @@ async function load() {
     }
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
+    const ctx = { h, api, icon, mk, toast, unauthorized, projects: S.projects, me: S.me }
+    if (aside === 'sessions' || aside === 'mine') return showSessions($('main'), ctx, { mine: aside === 'mine' })
+    if (aside === 'session') return showSession($('main'), ctx, decodeURIComponent(location.hash.slice(4)))
     return showReleases($('main'), { h, api, boardLink: href, unauthorized, refresh: () => { S.loaded = ''; load().catch(fail) } })
   }
   const wanted = route()
@@ -177,12 +183,27 @@ async function load() {
   S.project = project
   S.board = board
   S.issue = S.board?.issues.find((i) => i.id === wanted.issue) ?? null
+  loadIssueSessions()
   if (S.diff && (!S.issue || !S.board.deliveries.some((d) => d.id === S.diff.delivery && d.issue_id === S.issue.id))) S.diff = null
   // The periodic reload redraws only when something changed, so a long board keeps its place and the search its caret.
   const key = JSON.stringify([S.projects, S.board, location.hash])
   if (key === S.loaded && !S.acted) return
   S.loaded = key
   render()
+}
+
+// The open Issue's sessions (ADR 0013 S3), read once when it opens: every listing of someone else's sessions is an
+// audit record in sync, so the periodic reload does not ask again.
+function loadIssueSessions() {
+  const issue = S.issue
+  if (!issue) return (S.sess = null)
+  if (S.sess?.issue === issue.id) return
+  const st = (S.sess = { issue: issue.id, loading: true })
+  api('GET', '/v1/org/sessions?issue=' + encodeURIComponent(issue.id))
+    .then((d) => { st.rows = d.sessions; st.names = { projects: d.projects, issues: d.issues } },
+      (e) => { if (e instanceof Unauthorized) return signIn(e.message); st.error = '会话读取失败：' + e.message })
+    // Only while the board still shows this Issue: a page beside the board (会话, 知识…) keeps S.issue but not the panel.
+    .finally(() => { st.loading = false; if (S.sess === st && S.issue?.id === st.issue && route().issue === st.issue && !pageOf(location.hash)) renderPeek() })
 }
 
 async function start() {
@@ -239,6 +260,7 @@ const ICONS = {
   chev: 'M6 9l6 6 6-6',
   gear: 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7',
   plug: 'M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4', tag: 'M3 12.2V5a2 2 0 0 1 2-2h7.2l8.6 8.6a1.5 1.5 0 0 1 0 2.1l-7.1 7.1a1.5 1.5 0 0 1-2.1 0zM7.5 7.5h.01',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5a7.5 7.5 0 0 1 15 0',
   out: 'M14 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10'
 }
 const SVG = 'http://www.w3.org/2000/svg'
@@ -378,6 +400,8 @@ function renderSide(page) {
     h('a', { class: 'brand', href: href(S.project?.id ?? S.projects[0]?.id) }, h('b', { 'aria-hidden': 'true' }, logo()), h('span', {},h('strong', { text: '连廊' }), h('small', { text: '人和 Agent 一起做项目' }))),
     h('nav', { class: 'nav-group', 'aria-label': '页面' },
       link(href(S.project?.id ?? S.projects[0]?.id), '看板', icon('board'), page === 'board'),
+      link('#/sessions', '会话', icon('chat'), page === 'sessions' || page === 'session'),
+      link('#/sessions/mine', '我的会话', icon('user'), page === 'mine'),
       link('#/knowledge', '知识', icon('list'), page === 'knowledge'),
       link('#/releases', '发布版本', icon('tag'), page === 'releases'),
       link('#/agents', '接入 Agent', icon('plug'), page === 'agents')),
@@ -584,7 +608,7 @@ function renderPeek(force = false) {
   if (!issue) return closePeek()
   const deliveries = S.board.deliveries.filter((d) => d.issue_id === issue.id).sort((a, b) => b.round - a.round)
   const events = S.board.events.filter((e) => e.issue_id === issue.id).reverse()
-  const key = JSON.stringify([issue, deliveries, events, S.diff, S.board.members])
+  const key = JSON.stringify([issue, deliveries, events, S.diff, S.board.members, S.sess])
   // Someone writing a comment or a review keeps it while the board refreshes underneath; their own change redraws it.
   const writing = !S.acted && !force && [...peek.querySelectorAll('textarea, input[type=text]')].some((el) => el.value.trim())
   const same = peek.dataset.issue === issue.id && !peek.hidden
@@ -621,6 +645,7 @@ function renderPeek(force = false) {
       h('section', { class: 'sect' }, h('h2', {}, '交付', h('span', { class: 'n', text: deliveries.length ? deliveries.length + ' 轮' : '' })),
         deliveries.length ? deliveries.map((d) => round(d, d === latest)) : h('p', { class: 'help', text: '负责人提交交付后，每一轮都会出现在这里，最新的在最上面。' }),
         S.diff && diffView()),
+      issueSessions({ h, mk, icon }, S.sess),
       events.length > 0 && h('section', { class: 'sect' }, h('h2', {}, '经过', h('span', { class: 'n', text: events.length + ' 条' })),
         h('ol', { class: 'timeline' }, events.map(step)))),
     !finished(issue) && dock(issue, latest, reviewable, post))

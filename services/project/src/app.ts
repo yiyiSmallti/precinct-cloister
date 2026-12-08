@@ -179,6 +179,64 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return syncCall('POST', `/internal/v1/sync/knowledge/revisions/${encodeURIComponent(id)}/${action}`, actor, {})
   })
 
+  // ADR 0013 S3: the board's 会话 pages. sync decides who sees what and audits every read of someone else's session;
+  // this only forwards in the signed-in member's name, passes sync's answer through (403 stays 403) and adds the
+  // names of the projects and Issues the sessions hang on, for the rows to show.
+  const SESSION_FILTERS = ['project', 'issue', 'member', 'workspace', 'kind', 'executor', 'status', 'model', 'has_pr', 'q', 'since', 'until', 'limit']
+  const syncRead = async (path: string, onBehalf: string) => {
+    const r = await fetch(cfg.syncUrl + path, {
+      headers: { authorization: 'Bearer ' + cfg.serviceToken, 'x-cloister-on-behalf-of': onBehalf },
+      signal: AbortSignal.timeout(15000)
+    })
+    const text = await r.text()
+    if (r.status >= 400) {
+      let message = 'sync sessions error'
+      try { message = JSON.parse(text).message ?? message } catch {}
+      if (r.status === 404 && path.startsWith('/v1/sessions?')) throw new Problem(404, '连廊还没有开启会话仓库')
+      throw new Problem([400, 403, 404].includes(r.status) ? r.status : 502, message)
+    }
+    return text
+  }
+  /**
+   * The names of the projects and Issues sessions hang on, only those of projects the caller is a member of: a
+   * session's links are what its writer put in its manifest, so being able to read the session does not make a
+   * project's name or an Issue's title the caller's to read.
+   */
+  const sessionNames = async (rows: any[], actor: string) => {
+    const pids = [...new Set(rows.flatMap(s => [s.scope_project, s.project_id]).filter((x): x is string => typeof x === 'string'))]
+    const iids = [...new Set(rows.map(s => s.issue_id).filter((x): x is string => typeof x === 'string'))]
+    const projects = pids.length ? (await db.query(`SELECT p.id, p.name FROM projects p JOIN project_members m ON m.project_id = p.id AND m.user_id = $2
+      WHERE p.id = ANY($1)`, [pids, actor])).rows : []
+    const issues = iids.length ? (await db.query(`SELECT i.id, i.project_id, i.title FROM issues i JOIN project_members m ON m.project_id = i.project_id AND m.user_id = $2
+      WHERE i.id = ANY($1)`, [iids, actor])).rows : []
+    return {
+      projects: Object.fromEntries(projects.map(p => [p.id, p.name])),
+      issues: Object.fromEntries(issues.map(i => [i.id, { title: i.title, project_id: i.project_id }]))
+    }
+  }
+  app.get('/v1/org/sessions', async (req, reply) => {
+    const actor = await user(req)
+    const q = req.query as Record<string, unknown>
+    const out = new URLSearchParams()
+    for (const k of SESSION_FILTERS) if (typeof q[k] === 'string' && q[k]) out.set(k, q[k] as string)
+    if (q.mine === '1') out.set('member', actor)
+    const list = JSON.parse(await syncRead('/v1/sessions?' + out, actor))
+    return reply.header('cache-control', 'private, no-store').send({ ...list, ...(await sessionNames(list.sessions, actor)) })
+  })
+  app.get('/v1/org/sessions/:id', async (req, reply) => {
+    const actor = await user(req)
+    const s = JSON.parse(await syncRead('/v1/sessions/' + encodeURIComponent(params(req).id), actor))
+    return reply.header('cache-control', 'private, no-store').send({ session: s, ...(await sessionNames([s], actor)) })
+  })
+  app.get('/v1/org/sessions/:id/events', async (req, reply) => {
+    const actor = await user(req)
+    const q = req.query as Record<string, unknown>
+    const out = new URLSearchParams()
+    for (const k of ['offset', 'limit']) if (typeof q[k] === 'string' && q[k]) out.set(k, q[k] as string)
+    const page = await syncRead(`/v1/sessions/${encodeURIComponent(params(req).id)}/events?${out}`, actor)
+    return reply.type('application/json; charset=utf-8').header('cache-control', 'private, no-store').send(page)
+  })
+
   // ADR 0008: the org bot's project.read — read-only board views. Keyset pagination on id, untrusted content.
   app.get('/internal/v1/project/views/:view', async (req) => {
     serviceAuth(req)

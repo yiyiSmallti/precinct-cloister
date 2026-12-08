@@ -68,7 +68,7 @@ bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件�
 | PUT | `/v1/sessions/{id}` | org（设备） | `api#/$defs/session_manifest` | 新建 201 / 更新 200，`api#/$defs/session`。第一次写入的（成员，设备）成为写入方，之后别的设备或成员写这个会话（清单、事件、结束）一律 403 `forbidden`，并审计 `session.write`（`result: denied`） |
 | POST | `/v1/sessions/{id}/events?offset=&segment_id=` | org（设备） | JSONL（`application/x-ndjson`，1 字节到 4 MiB），每行一个 `api#/$defs/session_event` | 200 `api#/$defs/session_append`；见下文「追加协议」 |
 | PUT | `/v1/sessions/{id}/end` | org（设备） | `api#/$defs/session_end` | 200 `api#/$defs/session`；`ended_at` 早于 `started_at` 400；不存在 404 |
-| GET | `/v1/sessions?project=&issue=&member=&workspace=&kind=&executor=&status=&model=&q=&since=&until=&limit=` | org 或 admin | — | `api#/$defs/session_list`：调用者能看的会话，按 `started_at` 倒序，`limit` 默认 100、至多 500。`since`/`until` 比较 `started_at`（含 since、不含 until）；`q` 是子串检索（标题、摘要、消息、工具名与参数、报告） |
+| GET | `/v1/sessions?project=&issue=&member=&workspace=&kind=&executor=&status=&model=&has_pr=&q=&since=&until=&limit=` | org 或 admin | — | `api#/$defs/session_list`：调用者能看的会话，按 `started_at` 倒序，`limit` 默认 100、至多 500。`project` 比较会话归属的项目（`scope_project`：清单的项目、Issue 所在项目或项目代码工作区）；`has_pr` 为 `1`/`0` 只要有/没有 PR 的；`since`/`until` 比较 `started_at`（含 since、不含 until）；`q` 是子串检索（标题、摘要、成员名、消息、工具名与参数、报告），不足三个字（如两个字的中文人名）也能搜到 |
 | GET | `/v1/sessions/{id}` | org 或 admin | — | `api#/$defs/session`；无权 403 `forbidden`，不存在 404 |
 | GET | `/v1/sessions/{id}/events?offset=&limit=` | org 或 admin | — | `api#/$defs/session_events_page`：`seq > offset` 的事件（`offset` 缺省 0），`limit` 默认 200、至多 1000，一页另按大小截在约 1 MiB（至少一条）。事件按存下的原文返回。总 bot 与无权者 403 |
 | DELETE | `/v1/sessions/{id}` | admin | — | 200 `api#/$defs/session`（存根）：删事件、附件与检索文本，留清单与审计 `session.delete` |
@@ -81,7 +81,10 @@ bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件�
 - **409 `offset_conflict` 回包**：`current` 为 `api#/$defs/session_offset_conflict`，即 `{length, segments: [{segment_id, offset, first_seq, last_seq}]}`，`segments` 是 `offset >= 请求的 offset` 的各段，按写入顺序。每段的 `offset` 是写入它之前的条数，`first_seq = offset + 1`。插件据此比对自己的待确认段（`segment_id` 一致即视为已成功），或在待确认段丢失时按 `seq` 首尾相接认下。
 - **成功 200**：`{length, segment: {segment_id, offset, first_seq, last_seq, sha256, request_sha256}}`。`request_sha256` 是收到的正文的摘要；`sha256` 是存下的字节的摘要，服务端 NER 打过码时两者不同。
 - **服务端 NER**：策略 `sessions.ner` 为 `auto` 且连廊配置了检测器时，落盘前对每条事件除 `seq`、`type`、`at`、`role`、`tool`、`kind`、`status`、`outcome`、`answeredIn`、`device`、`sha256`、`blob`、`isError`、`truncated`、`omitted`、`ref`、`agent` 以外的文本调 Gatehouse 的 `gatehouse.plugin.v1.Detector/Detect`（偏移按 Unicode 码点），`sessions.redaction` 里该类为 `mask`（未列出即 `mask`）时替换成 `{{KIND_xxxxxxxx}}`：`xxxxxxxx` 是 base32（字母表 `abcdefghijklmnopqrstuvwxyz234567`，无填充）编码的 HMAC-SHA256(组织会话脱敏密钥, KIND + "\0" + 原文) 的前 8 位，与 Gatehouse 和设备上的记号一致。被改的行重新序列化，没改的行原样保存。NER 关闭、没配检测器或检测器出错时这段原样落盘，会话的 `ner_state` 变为 `skipped`（之后不再回到 `done`）；每段都经过 NER 时为 `done`。
+- **PR**：事件里最后一个 `artifact` 且 `kind` 为 `pr`、`url` 为 http(s) 的，记为会话的 `pr`（`{url, branch?, state?}`），列表与单个会话都带，清理成存根后保留。
 - **检索与摘要**：`message` 的 `text`、`tool` 的工具名与参数、`report`、`compaction` 的 `text` 按（会话，seq）记入检索文本；会话的 `summary` 取最后一份 `compaction` 或 `report`。事件顶层的 `blob`（或 `sha256`）若是 sha256，记为这个会话的附件（字节经 `/v1/sync/blobs` 上传）。
+
+**看板（services/project，S3）**：网页看板经 `GET /v1/org/sessions?…`（参数同上，另有 `mine=1` 只列自己的）、`GET /v1/org/sessions/{id}`、`GET /v1/org/sessions/{id}/events?offset=&limit=` 读会话，用看板的登录会话；project 以服务令牌代成员（`X-Cloister-On-Behalf-Of`）转给上面的接口，权限与审计都由 sync 照下文判定，project 只补项目名与 Issue 标题（`projects`、`issues` 两张对照表）。
 
 **谁能读（ADR 0013 第 7 节）**：本人读自己的全部会话；策略 `sessions.visibility` 为 `project`（缺省）时，项目成员读挂在本项目 Issue 上的会话，项目 owner 另读挂本项目（`project_id`，或工作区就是项目代码工作区）但没挂 Issue 的会话；目录权限 `sessions.read`（`PUT /v1/admin/users/{id}/permissions`，与 `knowledge.review` 同一机制）与管理员读全组织；总 bot（`org:bot`，服务令牌代它）只读清单与摘要（列表与单个），读事件 403，`visibility: self` 时什么都读不到。成员离开组织后会话留下，`member_left: true`。读别人的会话（单个、事件，以及列表里含别人的会话时每次列表一条）写审计 `session.read`，被拒的读同样写，`result: denied`。
 

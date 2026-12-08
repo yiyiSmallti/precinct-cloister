@@ -91,6 +91,13 @@ function reportText(e: Record<string, any>): string {
   const { seq: _s, type: _t, at: _a, ...rest } = e
   return JSON.stringify(rest)
 }
+/** The last pull request among events: an artifact of kind pr with an http(s) url; the board shows and filters on it. */
+function prOf(events: Record<string, any>[]): { url: string; branch?: string; state?: string } | undefined {
+  const e = [...events].reverse().find(e => e.type === 'artifact' && e.kind === 'pr' && typeof e.url === 'string' && /^https?:\/\//.test(e.url) && e.url.length <= 2048)
+  if (!e) return undefined
+  const short = (v: unknown) => (typeof v === 'string' && v.length <= 256 ? noNul(v) : undefined)
+  return strip({ url: noNul(e.url), branch: short(e.branch), state: short(e.state ?? e.status) })
+}
 /** An attachment an event refers to: a sha256 in its top-level blob (or sha256) field. */
 function attachmentOf(e: Record<string, any>): { kind: string; sha: string; size: number | null } | undefined {
   const sha = [e.blob, e.sha256].find(v => typeof v === 'string' && SHA_RE.test(v))
@@ -157,7 +164,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
   }
 
   // ---------- views ----------
-  const COLS = `s.*, (u.left_at IS NOT NULL) AS member_left`
+  const COLS = `s.*, (u.left_at IS NOT NULL) AS member_left, u.display_name AS member_name`
   const FROM = 'sessions s LEFT JOIN users u ON u.org_user_id = s.member'
   const view = (r: any) => strip({
     ...r.manifest,
@@ -166,7 +173,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     kind: r.kind, runtime: r.runtime, executor: r.executor, mode: r.mode, model: r.model, title: r.title,
     status: r.status, usage: r.usage, started_at: iso(r.started_at), ended_at: iso(r.ended_at),
     length: Number(r.length), bytes: Number(r.bytes), summary: r.summary, ner_state: r.ner_state, ner_hits: r.ner_hits,
-    member_left: !!r.member_left, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
+    member_left: !!r.member_left, member_name: r.member_name, scope_project: r.scope_project, pr: r.pr, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
     purged_at: iso(r.purged_at), purge_reason: r.purge_reason
   })
   const segView = (s: any) => ({ segment_id: s.segment_id, offset: Number(s.off), first_seq: Number(s.first_seq), last_seq: Number(s.last_seq) })
@@ -341,6 +348,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     const texts = events.map(e => { const t = searchText(e); return { seq: e.seq as number, t: t && { kind: t.kind, text: noNul(t.text) } } }).filter(x => x.t && x.t.text)
     const summary = [...events].reverse().find(e => (e.type === 'compaction' && typeof e.text === 'string') || e.type === 'report')
     const arts = events.map(e => ({ seq: e.seq as number, a: attachmentOf(e) })).filter(x => x.a)
+    const pr = prOf(events)
 
     const sha = sha256(stored)
     const result = await denialAudited(tx(db, async c => {
@@ -367,10 +375,10 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       const sumText = sumEv ? noNul(sumEv.type === 'compaction' ? sumEv.text : reportText(sumEv)) : null
       const hitsJson = JSON.stringify(hits)
       await c.query(`UPDATE sessions SET length = $2, bytes = bytes + $3, summary = COALESCE($4, summary),
-          ner_state = CASE WHEN $5 THEN ner_state ELSE 'skipped' END,
+          ner_state = CASE WHEN $5 THEN ner_state ELSE 'skipped' END, pr = COALESCE($7::jsonb, pr),
           ner_hits = (SELECT COALESCE(jsonb_object_agg(k, COALESCE((ner_hits->>k)::int, 0) + COALESCE((($6::jsonb)->>k)::int, 0)), '{}'::jsonb)
             FROM (SELECT jsonb_object_keys(ner_hits) AS k UNION SELECT jsonb_object_keys($6::jsonb)) ks),
-          updated_at = now() WHERE id = $1`, [id, last, stored.length, sumText, ner, hitsJson])
+          updated_at = now() WHERE id = $1`, [id, last, stored.length, sumText, ner, hitsJson, pr ? JSON.stringify(pr) : null])
       return { length: last, segment: { segment_id: segmentId, offset, first_seq: first, last_seq: last, sha256: sha, request_sha256: sha256(data) } }
     }))
     return reply.code(200).send(result)
@@ -389,6 +397,8 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       const v = q[param]
       if (v) where.push(`${col} = ${arg(v)}`)
     }
+    if (q.has_pr === '1' || q.has_pr === '0') where.push(`s.pr IS ${q.has_pr === '1' ? 'NOT ' : ''}NULL`)
+    else if (q.has_pr) throw new HttpError(400, 'invalid_request', 'has_pr is 1 or 0')
     for (const [param, op] of [['since', '>='], ['until', '<']] as const) {
       const v = q[param]
       if (!v) continue
@@ -398,7 +408,8 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     if (q.q) {
       // Substring search; pg_trgm's index serves it where the extension is installed (migration 110), a scan otherwise.
       const pat = arg(`%${q.q.replace(/[\\%_]/g, m => '\\' + m)}%`)
-      where.push(`(s.title ILIKE ${pat} OR s.summary ILIKE ${pat} OR EXISTS (SELECT 1 FROM session_text t WHERE t.session_id = s.id AND t.text ILIKE ${pat}))`)
+      // The member's name too: a two-character Chinese name has no trigram and is found by the scan within the other filters.
+      where.push(`(s.title ILIKE ${pat} OR s.summary ILIKE ${pat} OR u.display_name ILIKE ${pat} OR EXISTS (SELECT 1 FROM session_text t WHERE t.session_id = s.id AND t.text ILIKE ${pat}))`)
     }
     // Who sees what (ADR 0013 第 7 节), as a condition on the rows.
     let everyone = r.kind === 'admin' || (r.kind === 'member' && (await permitted(r.user, 'sessions.read')))

@@ -950,6 +950,22 @@ export interface Session {
    */
   member_left: boolean
   /**
+   * The member's display name in the directory, when it has one.
+   */
+  member_name?: string
+  /**
+   * The project the session counts under for its members: its project, its Issue's, or the project whose code workspace it ran in. Absent when none.
+   */
+  scope_project?: string
+  /**
+   * The last pull request its events named (an artifact of kind pr).
+   */
+  pr?: {
+    url: string
+    branch?: string
+    state?: string
+  }
+  /**
    * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
    */
   created_at?: string
