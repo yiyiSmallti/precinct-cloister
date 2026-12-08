@@ -1220,6 +1220,426 @@
         }
       }
     },
+    "sessions_config": {
+      "description": "GET /v1/sessions/config (1.10.0, ADR 0013): the organization's session redaction key. The same for every device of the organization and over time; key_id changes when it does.",
+      "type": "object",
+      "required": [
+        "redaction_key",
+        "key_id"
+      ],
+      "properties": {
+        "redaction_key": {
+          "description": "32 bytes, base64. HMAC key of the {{KIND_hash8}} placeholders.",
+          "type": "string",
+          "minLength": 44
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "session_status": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled",
+        "abandoned"
+      ]
+    },
+    "session_redaction": {
+      "description": "Redaction done on the device: rule version and hits per kind (never the values).",
+      "type": "object",
+      "required": [
+        "version",
+        "hits"
+      ],
+      "properties": {
+        "version": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        },
+        "hits": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "session_manifest": {
+      "description": "PUT /v1/sessions/{id} (1.10.0): a session's manifest, sent when it starts and again when it changes. Unknown fields are kept and returned.",
+      "type": "object",
+      "required": [
+        "workspace_id",
+        "tasks",
+        "agent_sessions",
+        "kind",
+        "runtime",
+        "executor",
+        "mode",
+        "started_at",
+        "status",
+        "redaction"
+      ],
+      "properties": {
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "project_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "issue_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ticket_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "card": {
+          "description": "Coding card (ADR 0011), as the client has it.",
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "tasks": {
+          "description": "Alcove task ids this conversation used, in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "agent_sessions": {
+          "description": "The agents' own session ids, in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "description": "task, issue-run, code-owner, code-review, terminal or shell.",
+          "type": "string",
+          "minLength": 1
+        },
+        "runtime": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "base": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "started_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "status": {
+          "$ref": "#/$defs/session_status"
+        },
+        "usage": {
+          "description": "Tokens and durations, as the client counts them.",
+          "type": "object"
+        },
+        "data_class": {
+          "$ref": "common.schema.json#/$defs/data_class"
+        },
+        "redaction": {
+          "$ref": "#/$defs/session_redaction"
+        }
+      }
+    },
+    "session_end": {
+      "description": "PUT /v1/sessions/{id}/end (1.10.0).",
+      "type": "object",
+      "required": [
+        "ended_at",
+        "status"
+      ],
+      "properties": {
+        "ended_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "status": {
+          "$ref": "#/$defs/session_status"
+        },
+        "usage": {
+          "type": "object"
+        }
+      }
+    },
+    "session": {
+      "description": "A session in the repository (1.10.0): the manifest as last put, and the server's fields. A purged session (retention or an administrator) is a stub: purged_at is set, summary is gone and its events read as empty.",
+      "type": "object",
+      "required": [
+        "id",
+        "member",
+        "device",
+        "workspace_id",
+        "kind",
+        "runtime",
+        "executor",
+        "mode",
+        "started_at",
+        "status",
+        "length",
+        "bytes",
+        "ner_state",
+        "member_left"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "member": {
+          "description": "The org_user_id that writes it.",
+          "type": "string"
+        },
+        "device": {
+          "description": "The device that writes it.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "$ref": "common.schema.json#/$defs/id"
+        },
+        "project_id": {
+          "type": "string"
+        },
+        "issue_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "runtime": {
+          "type": "string"
+        },
+        "executor": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/session_status"
+        },
+        "started_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "ended_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "length": {
+          "description": "Number of events stored: the last seq.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "summary": {
+          "description": "The last compaction summary or report, as text.",
+          "type": "string"
+        },
+        "ner_state": {
+          "description": "done: every stored segment went through server-side NER; skipped: at least one did not (NER off by policy, no detector configured, or the detector failed).",
+          "enum": [
+            "done",
+            "skipped"
+          ]
+        },
+        "ner_hits": {
+          "description": "Placeholders server-side NER put in, per kind.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "member_left": {
+          "description": "The member has left the organization (shown as 「已离开」); the session stays.",
+          "type": "boolean"
+        },
+        "created_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "updated_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "purged_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "purge_reason": {
+          "enum": [
+            "retention",
+            "admin"
+          ]
+        }
+      }
+    },
+    "session_list": {
+      "description": "GET /v1/sessions (1.10.0): the sessions the caller may see that match, newest first.",
+      "type": "object",
+      "required": [
+        "sessions"
+      ],
+      "properties": {
+        "sessions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/session"
+          }
+        }
+      }
+    },
+    "session_segment": {
+      "description": "One stored segment of a session's events. offset is the session length before it (in events): first_seq = offset + 1.",
+      "type": "object",
+      "required": [
+        "segment_id",
+        "offset",
+        "first_seq",
+        "last_seq"
+      ],
+      "properties": {
+        "segment_id": {
+          "type": "string",
+          "pattern": "^.+:[0-9]+-[0-9]+:[0-9a-f]{64}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "last_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sha256": {
+          "description": "Of the bytes stored (after server-side NER).",
+          "$ref": "common.schema.json#/$defs/sha256"
+        },
+        "request_sha256": {
+          "description": "Of the body as received (before server-side NER).",
+          "$ref": "common.schema.json#/$defs/sha256"
+        }
+      }
+    },
+    "session_append": {
+      "description": "200 of POST /v1/sessions/{id}/events (1.10.0): the new length and the segment stored, or, for a segment_id already stored, the current length and duplicate: true.",
+      "type": "object",
+      "required": [
+        "length"
+      ],
+      "properties": {
+        "length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "duplicate": {
+          "const": true
+        },
+        "segment": {
+          "$ref": "#/$defs/session_segment"
+        }
+      }
+    },
+    "session_offset_conflict": {
+      "description": "current of the 409 offset_conflict of POST /v1/sessions/{id}/events: the session's length and the segments stored at or after the offset asked, in order.",
+      "type": "object",
+      "required": [
+        "length",
+        "segments"
+      ],
+      "properties": {
+        "length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/session_segment"
+          }
+        }
+      }
+    },
+    "session_event": {
+      "description": "One event of a session as the device's host wrote it (ADR 0013 第 2 节), returned as stored. seq is its position, from 1.",
+      "type": "object",
+      "required": [
+        "seq",
+        "type"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "session_events_page": {
+      "description": "GET /v1/sessions/{id}/events (1.10.0).",
+      "type": "object",
+      "required": [
+        "events",
+        "length"
+      ],
+      "properties": {
+        "events": {
+          "description": "Events with seq > offset, at most limit and about 1 MiB (at least one when there is one).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/session_event"
+          }
+        },
+        "length": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "purged_at": {
+          "description": "The events were removed (retention or an administrator).",
+          "$ref": "common.schema.json#/$defs/timestamp"
+        }
+      }
+    },
     "bot_instance_register": {
       "type": "object",
       "required": [

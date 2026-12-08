@@ -37,6 +37,7 @@ def public(base):
         ("/v1/project/release-sources", 401),
         ("/v1/access/devices/self", 401),
         ("/v1/sync/workspaces", 401),
+        ("/v1/sessions", 401),
         ("/v1/bot/instances", 401),
         ("/v1/admin/devices", 404),
         ("/v1/admin/invites", 404),

@@ -1,12 +1,12 @@
 # Cloister API v1
 
-版本 1.9.0 · 2026-12-04（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`；1.8.0 增加邀请码：没有企微扫码登录的组织由管理员发单次有效的邀请码，`join_request` 可以带 `invite_code` 代替 `code`；1.9.0 ADR 0008 三层执行：待确认状态与开工/退回（`POST /v1/projects/{p}/issues/{id}/{start|return}`）、`GET …/issues/{id}/branch`（成员自己推送）、`POST …/issues/{id}/file-delivery`（设备文件交付）、`POST /v1/tasks` 接受 `issue_id`、`project_task_launch` 接受 `executor`/`worktree`（云端只认 `cloud-sandbox`，其余拒绝而非 400）、知识修订 `POST /v1/sync/knowledge/revisions` 与看板评审 `GET|POST /v1/org/knowledge/revisions…`、目录权限 `PUT /v1/admin/users/{id}/permissions`、总 bot 能力 project.read/knowledge.write/notify 与 issue.propose（`/internal/v1/project/propose`）、bot 实例首次注册按 `daily_bot.default_primary`（默认 device）自动成为主力）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
+版本 1.10.0 · 2026-12-07（1.1.0 增加企微回调与控制台端点；1.1.1 补记 `offset_conflict` 错误码与租约权限；1.2.0 增加组织工作区登记与本机执行用的 gateway_token；1.3.0 增加云端 bot 发起的本机任务 `local_task`；1.4.0 增加企微消息回调、设备事件 `outbox.settled`、任务事件的 `tool` 字段、退出组织的云端数据处理，以及控制台的健康、总 bot 决策、移除成员与导出端点；1.5.0 增加设备上日常 bot 引擎用的 gateway_token；1.6.0 增加设备事件 `bot.handover` 与 `handed_over` 应答：在别处切走 bot 前先让运行它的设备交出改动，以及 bot 的会话日志 `/v1/sync/bot/log`：主会话的记录跟着主力走；1.7.0 本机任务可改派云端：`local_task` 的 launch 带 `ticket_id`，`local_task_answer` 带 `cloud_task_id`；1.8.0 增加邀请码：没有企微扫码登录的组织由管理员发单次有效的邀请码，`join_request` 可以带 `invite_code` 代替 `code`；1.9.0 ADR 0008 三层执行：待确认状态与开工/退回（`POST /v1/projects/{p}/issues/{id}/{start|return}`）、`GET …/issues/{id}/branch`（成员自己推送）、`POST …/issues/{id}/file-delivery`（设备文件交付）、`POST /v1/tasks` 接受 `issue_id`、`project_task_launch` 接受 `executor`/`worktree`（云端只认 `cloud-sandbox`，其余拒绝而非 400）、知识修订 `POST /v1/sync/knowledge/revisions` 与看板评审 `GET|POST /v1/org/knowledge/revisions…`、目录权限 `PUT /v1/admin/users/{id}/permissions`、总 bot 能力 project.read/knowledge.write/notify 与 issue.propose（`/internal/v1/project/propose`）、bot 实例首次注册按 `daily_bot.default_primary`（默认 device）自动成为主力；1.10.0 ADR 0013 会话仓库：`/v1/sessions…`（清单、按事件条数追加的事件段与 `segment_id` 幂等、写入方锁定、按权限读与审计、保留清理、可选服务端 NER）、`GET /v1/sessions/config` 组织会话脱敏密钥、策略 `rules.sessions`、目录权限 `sessions.read`；`/v1/health` 的 `version` 报 API 版本）· 正文 schema 见同目录 `*.schema.json`，下表 "正文" 一列写 schema 文件或 `api#/$defs/<名>`（即 `api.schema.json` 的 `$defs`）。
 
 ## 通用约定
 
 - 基础路径 `/v1`；JSON 正文 `Content-Type: application/json`，字段 snake_case。例外：`Trigger` 与 `OutboxMessage` 沿用 dsh-superagent 引擎的字段名（如 `ticketId`），因为 bot 宿主把它们原样交给 `daily-tools`。
 - 鉴权：`Authorization: Bearer <token>`。下表 "令牌" 一列：`org` = org_token（Alcove `cloister` 插件）；`biz:<scope>` = business_token（`org-tools`、云沙盒包装器）；`gw` = 服务间令牌（`gatehouse-cloister` 插件，部署时配置）；`none` = 无需令牌。
-- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`)、`invalid_request`(400)。
+- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`；会话事件见「会话仓库」)、`invalid_state`(409)、`invalid_request`(400)。
 - 幂等：带 id 的写入（审计记录 id、`client_msg_id`、OutboxMessage id）重复提交只生效一次。
 - 兼容规则见[契约约定](../README.md#约定)。邀请码创建请求及部分项目控制消息会拒绝未知字段。
 
@@ -57,6 +57,37 @@
 `{stream}` 需 URL 编码（如 `sessions%2F<session_id>.jsonl`）。
 
 bot 的会话日志（1.6.0）：成员 bot 主会话（dsh Session）的事件，每个成员一份，跟变更流一样随主力在云端与设备之间走（Dovetail daily-tools 宿主接口 4.3 `replica.log.*`）。只有持有 `bot:<org_user_id>` 租约的一方能写，只能接在末尾；事件按原文存、原文返回，服务端只核对 `seq` 连续。写入方的 `offset` 与日志长度不符说明 bot 在别处跑过，以日志为准，写入方下次启动时拉。成员退出组织时与变更流一起删掉（`DELETE /v1/sync/bot`）。
+
+## 会话仓库（services/sync，1.10.0）
+
+组织工作区里的会话（ADR 0013）：设备上的 cloister 插件上传清单与事件，看板与总 bot 按权限读。令牌一列：`org` 写入时必须是设备的 org_token（服务令牌、管理员令牌写一律 403）；读取时成员身份取自 org_token；`admin` = 管理员令牌（与 access 的 `CLOISTER_ADMIN_TOKEN` 同值，sync 上配置了才有）。连廊没有配置会话仓库（见下文「部署」）时，下列接口一律 404，客户端按「还不支持」处理：会话暂存本机，每天再探测。支持与否也可看 `GET /v1/health` 的 `version >= 1.10.0`。
+
+| 方法 | 路径 | 令牌 | 正文 | 响应 |
+| --- | --- | --- | --- | --- |
+| GET | `/v1/sessions/config` | org（设备） | — | `api#/$defs/sessions_config`：组织级会话脱敏密钥（32 字节，base64）与 `key_id`。同一组织恒定，各设备拿到的相同 |
+| PUT | `/v1/sessions/{id}` | org（设备） | `api#/$defs/session_manifest` | 新建 201 / 更新 200，`api#/$defs/session`。第一次写入的（成员，设备）成为写入方，之后别的设备或成员写这个会话（清单、事件、结束）一律 403 `forbidden`，并审计 `session.write`（`result: denied`） |
+| POST | `/v1/sessions/{id}/events?offset=&segment_id=` | org（设备） | JSONL（`application/x-ndjson`，1 字节到 4 MiB），每行一个 `api#/$defs/session_event` | 200 `api#/$defs/session_append`；见下文「追加协议」 |
+| PUT | `/v1/sessions/{id}/end` | org（设备） | `api#/$defs/session_end` | 200 `api#/$defs/session`；`ended_at` 早于 `started_at` 400；不存在 404 |
+| GET | `/v1/sessions?project=&issue=&member=&workspace=&kind=&executor=&status=&model=&q=&since=&until=&limit=` | org 或 admin | — | `api#/$defs/session_list`：调用者能看的会话，按 `started_at` 倒序，`limit` 默认 100、至多 500。`since`/`until` 比较 `started_at`（含 since、不含 until）；`q` 是子串检索（标题、摘要、消息、工具名与参数、报告） |
+| GET | `/v1/sessions/{id}` | org 或 admin | — | `api#/$defs/session`；无权 403 `forbidden`，不存在 404 |
+| GET | `/v1/sessions/{id}/events?offset=&limit=` | org 或 admin | — | `api#/$defs/session_events_page`：`seq > offset` 的事件（`offset` 缺省 0），`limit` 默认 200、至多 1000，一页另按大小截在约 1 MiB（至少一条）。事件按存下的原文返回。总 bot 与无权者 403 |
+| DELETE | `/v1/sessions/{id}` | admin | — | 200 `api#/$defs/session`（存根）：删事件、附件与检索文本，留清单与审计 `session.delete` |
+
+**追加协议（冻结）**：
+
+- **长度与 offset 按事件条数计**，不是字节。会话的 `length` 是已存事件的条数，也就是最后一条的 `seq`；事件的 `seq` 从 1 起、连续。`offset` 是写入方认为连廊上现有的条数，正文第一行的 `seq` 必须是 `offset + 1`，之后逐行加一。任何一行不是 JSON 对象、没有 `type`，或 `seq` 不是它的位置：400 `invalid_request`，什么都不写。
+- **`segment_id` 必填**，格式 `<会话 id>:<首 seq>-<末 seq>:<sha256>`：会话 id 即路径里的 `{id}`；首、末 seq 是这段正文第一行与最后一行的 `seq`（十进制整数）；sha256 是客户端这段正文（本机脱敏后、发送的字节）的小写十六进制摘要，服务端不重算比对。会话 id 或起止 seq 与正文不符：400。
+- **判定顺序**：写入方核对（403）→ `segment_id` 已存在于这个会话：200 `{length, duplicate: true}`（`length` 为当前条数，不再写一遍；不看 offset）→ 会话已清理（保留期或管理员删除）：409 `invalid_state` → `offset != length`：409 `offset_conflict` → 写入。会话清单还没 `PUT` 过：400。会话正文超过 200 MiB：413。
+- **409 `offset_conflict` 回包**：`current` 为 `api#/$defs/session_offset_conflict`，即 `{length, segments: [{segment_id, offset, first_seq, last_seq}]}`，`segments` 是 `offset >= 请求的 offset` 的各段，按写入顺序。每段的 `offset` 是写入它之前的条数，`first_seq = offset + 1`。插件据此比对自己的待确认段（`segment_id` 一致即视为已成功），或在待确认段丢失时按 `seq` 首尾相接认下。
+- **成功 200**：`{length, segment: {segment_id, offset, first_seq, last_seq, sha256, request_sha256}}`。`request_sha256` 是收到的正文的摘要；`sha256` 是存下的字节的摘要，服务端 NER 打过码时两者不同。
+- **服务端 NER**：策略 `sessions.ner` 为 `auto` 且连廊配置了检测器时，落盘前对每条事件除 `seq`、`type`、`at`、`role`、`tool`、`kind`、`status`、`outcome`、`answeredIn`、`device`、`sha256`、`blob`、`isError`、`truncated`、`omitted`、`ref`、`agent` 以外的文本调 Gatehouse 的 `gatehouse.plugin.v1.Detector/Detect`（偏移按 Unicode 码点），`sessions.redaction` 里该类为 `mask`（未列出即 `mask`）时替换成 `{{KIND_xxxxxxxx}}`：`xxxxxxxx` 是 base32（字母表 `abcdefghijklmnopqrstuvwxyz234567`，无填充）编码的 HMAC-SHA256(组织会话脱敏密钥, KIND + "\0" + 原文) 的前 8 位，与 Gatehouse 和设备上的记号一致。被改的行重新序列化，没改的行原样保存。NER 关闭、没配检测器或检测器出错时这段原样落盘，会话的 `ner_state` 变为 `skipped`（之后不再回到 `done`）；每段都经过 NER 时为 `done`。
+- **检索与摘要**：`message` 的 `text`、`tool` 的工具名与参数、`report`、`compaction` 的 `text` 按（会话，seq）记入检索文本；会话的 `summary` 取最后一份 `compaction` 或 `report`。事件顶层的 `blob`（或 `sha256`）若是 sha256，记为这个会话的附件（字节经 `/v1/sync/blobs` 上传）。
+
+**谁能读（ADR 0013 第 7 节）**：本人读自己的全部会话；策略 `sessions.visibility` 为 `project`（缺省）时，项目成员读挂在本项目 Issue 上的会话，项目 owner 另读挂本项目（`project_id`，或工作区就是项目代码工作区）但没挂 Issue 的会话；目录权限 `sessions.read`（`PUT /v1/admin/users/{id}/permissions`，与 `knowledge.review` 同一机制）与管理员读全组织；总 bot（`org:bot`，服务令牌代它）只读清单与摘要（列表与单个），读事件 403，`visibility: self` 时什么都读不到。成员离开组织后会话留下，`member_left: true`。读别人的会话（单个、事件，以及列表里含别人的会话时每次列表一条）写审计 `session.read`，被拒的读同样写，`result: denied`。
+
+**保留**：sync 每天一次，按策略 `sessions.retention_days`（缺省 365，0 不过期）把 `ended_at` 早于期限的会话清理成存根：删事件段、附件、检索文本与摘要，留清单（关联、起止、成员、执行者、usage）与审计 `session.purge`；存根的 `purged_at`、`purge_reason` 有值，读事件得到空数组和 `purged_at`。服务间令牌可经 `POST /internal/v1/sync/sessions/retention` `{now?}` 立即跑一次（`now` 用来指定「现在」）。
+
+**部署**：组织会话脱敏密钥由 sync 从部署密钥派生（HMAC-SHA256，标签加组织 id）：优先 `CLOISTER_SESSIONS_KEY_FILE` / `CLOISTER_SESSIONS_KEY`（base64，至少 32 字节），否则服务间令牌 `CLOISTER_SERVICE_TOKEN`，否则 sync 拿到的 org_token 签名私钥；都没有时会话仓库关闭（接口 404），启动日志写明。换了这个来源密钥，`key_id` 随之变，之后的记号与之前的对不上。NER 检测器地址 `CLOISTER_SESSIONS_NER_ADDR`（`host:port`，明文 gRPC），每次调用超时 `CLOISTER_SESSIONS_NER_TIMEOUT_MS`（缺省 5000）。
 
 ## 租约（services/sync）
 

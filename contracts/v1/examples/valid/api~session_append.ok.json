@@ -1,0 +1,11 @@
+{
+  "length": 12,
+  "segment": {
+    "segment_id": "0b6f2f4e-5d1c-4a51-9f0e-2a7c1d3e4f50:4-12:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "offset": 3,
+    "first_seq": 4,
+    "last_seq": 12,
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

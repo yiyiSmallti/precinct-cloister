@@ -122,7 +122,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       const ns = 'project:' + project
       const shas = [...new Set(entries.map((e: any) => e.sha256))] as string[]
       // The member must own every blob ref; they are mirrored into the project namespace for the proposal.
-      const owned = (await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id=$1 AND sha256=ANY($2)', [actor, shas])).rows.length
+      // FOR KEY SHARE: a session purge in sync removing one of these references waits for this commit, then sees the proposal.
+      const owned = (await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id=$1 AND sha256=ANY($2) FOR KEY SHARE', [actor, shas])).rows.length
       if (owned !== shas.length) throw new Problem(400, 'upload every file blob to sync first')
       await c.query(
         `INSERT INTO blob_refs(org_user_id,sha256) SELECT $1,unnest($2::text[]) ON CONFLICT DO NOTHING`,

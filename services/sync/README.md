@@ -20,7 +20,11 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 | `CLOISTER_BLOB_DIR` | blob 与分段的存放目录 |
 | `CLOISTER_BLOB_MAX_BYTES` | 单个 blob 上限，默认 256 MiB |
 | `CLOISTER_LEASE_TTL_S` | acquire 不带 ttl_s 时的租约时长，默认 1800 |
-| `CLOISTER_SERVICE_TOKEN` | 可选。Cloister 内部服务（orchestrator）的令牌：带 `X-Cloister-On-Behalf-Of: <org_user_id>` 头代用户读写，调用方不是设备，所以不能 reclaim |
+| `CLOISTER_SERVICE_TOKEN` | 可选。Cloister 内部服务（orchestrator）的令牌：带 `X-Cloister-On-Behalf-Of: <org_user_id>` 头代用户读写，调用方不是设备，所以不能 reclaim。没有 `CLOISTER_SESSIONS_KEY` 时，会话脱敏密钥由它派生 |
+| `CLOISTER_ADMIN_TOKEN` | 可选。与 access 同值的管理员令牌：删除会话（`DELETE /v1/sessions/{id}`）、读任何会话。不配就没有这两项 |
+| `CLOISTER_SESSIONS_KEY` / `CLOISTER_SESSIONS_KEY_FILE` | 可选。会话仓库的根密钥（base64，≥ 32 字节），组织会话脱敏密钥由它派生；不配时依次用服务令牌、签名私钥派生，都没有则会话仓库关闭（`/v1/sessions…` 404，启动日志写明）。换了来源，`key_id` 随之变 |
+| `CLOISTER_SESSIONS_NER_ADDR` | 可选。Gatehouse `gatehouse.plugin.v1.Detector` gRPC 服务的 `host:port`（明文），配了且策略 `sessions.ner: auto` 时落盘前做服务端 NER |
+| `CLOISTER_SESSIONS_NER_TIMEOUT_MS` | 每次 Detect 调用的超时，默认 5000 |
 
 ## 设计要点
 
@@ -31,11 +35,14 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 - 会话流：按 offset 追加，offset 必须等于当前长度（409 `offset_conflict`），每段 1 字节到 4 MiB；读取可从任意 offset 开始。
 - bot 变更流：服务端分配每用户严格递增的 seq（客户端给的 seq 被忽略）。持有 `bot:<自己>` 租约时全部接受；非持有者（例如离线期间被强制切走 bot 的设备）只接受历史表（trigger、decision、memory）的新增，按并集合并；其余改动，包括 effect 和 outbox（这两张表记的是“谁在跑 bot 谁去做”的事，不能交给现在跑 bot 的一方再做一遍），原样退回到 `conflicts`，每条附上变更流里这条记录的最新版本 `current`（`{seq, op, row?}`，没有这条记录时为 null），写入方据此把自己的副本恢复成变更流的样子，并告诉成员哪些没有采用。成员退出组织后，bothost 用服务令牌调 `DELETE /v1/sync/bot` 删掉他的变更流与 `bot:` 租约（设备调用是 403），写审计 `memory.destroy`（会话日志一并删除）。之后变更流的 seq 从 1 重新开始，所以部署了 watchdog 时，同一事务里也删掉 watchdog 从这条流投影出的游标、Ticket 和待处理的提醒（拿 watchdog 投影用的同一把锁）。变更流的写入在拿到资源锁之后会再核对一次成员没有退出、设备仍是已批准，所以退出前已通过鉴权的请求写不回已销毁的内容。
 - bot 会话日志（API 1.6.0）：成员 bot 主 Session 的会话事件，每个用户一份、只能在末尾接着写（表 `bot_log`，事件按 seq 存原文，不转 jsonb：jsonb 不收 `\u0000`，原文能逐字节读回）。`POST /v1/sync/bot/log {lease_token, offset, events}` 只收 `bot:<自己>` 租约持有者的写入（否则 409 `lease_conflict`），`offset` 必须等于日志现在的长度（否则 409 `offset_conflict`，`current` 为 `{length}`，什么也不写），每个事件的 `seq` 必须是 `offset` 起连续的（否则 400）。冲突时以持有租约的一方为准：bot 被强制切回云端后，设备再推上来的不收，设备下次启动时接过日志。`GET /v1/sync/bot/log?offset=&limit=` 从 `offset` 起按页读（默认 200 条，最多 1000 条，每页约 1 MiB，至少一条），带日志长度，在一个可重复读事务里读。
+- 会话仓库（ADR 0013，API 1.10.0，`src/sessions.ts`）：组织工作区里的会话由跑它的设备上传，清单进 `sessions`，事件按段（按事件条数计 offset，`segment_id` 幂等）存进 blob 存储、登记在 `session_segments`，检索文本进 `session_text`（有 `pg_trgm` 时建三元组索引，没有就是不走索引的 `ILIKE`），附件引用进 `session_artifacts`。第一次写入的成员与设备是唯一写入方。读取按 ADR 第 7 节的权限过滤，读别人的会话写审计 `session.read`。服务端 NER 见 `src/ner.ts`（proto 抄自 precinct-gatehouse `plugin/proto/gatehousev1/detector.proto`）。保留清理每天一次（启动 5 分钟后第一次），按 `sessions.retention_days` 把结束过久的会话清成存根，删掉没有别处引用的字节；服务令牌可以 `POST /internal/v1/sync/sessions/retention {now?}` 立即跑一次。协议细节见 api.md「会话仓库」。
 - 存储：blob 与分段首期写本地目录（`src/blobs.ts`，临时文件边写边算摘要，校验通过后原子改名到位）。接 MinIO/S3 只需换 `BlobStore` 实现。
 
 ## 测试
 
 `npm run e2e:sync`（需要 `DATABASE_URL` 指向可建库的 Postgres）：真实 access + sync + 假企微，两台设备之间转移租约、旧令牌被栅栏挡住、过期与强制回收、bot 变更流合并与冲突、跨用户隔离、吊销后拒绝。报告写到 `e2e/report/sync.md`。
+
+`npm run e2e:sessions`（同样需要 `DATABASE_URL`）：真实 access + sync + 假企微 + 替身 Detector gRPC，验收会话仓库（ADR 0013 S2）：写入方锁定、409 带段信息、`segment_id` 幂等、seq 不连续 400、按权限读与审计、`visibility: self`、成员离开、保留清理（30 天与 0 天）、NER 打开与关闭。报告写到 `e2e/report/sessions.md`。
 
 ## M7 项目工作区接口
 

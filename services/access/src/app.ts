@@ -2,7 +2,7 @@ import { boardPath, loginRefusalPath } from './web-return.ts'
 // Access layer HTTP API (contracts/v1/api.md: 接入, 控制台).
 import { createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
-import { loadContracts } from '@precinct/cloister-contracts'
+import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
 import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
@@ -125,7 +125,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   }
 
   // ---------- health ----------
-  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: API_VERSION } })
 
   // ---------- WeCom round trip ----------
   app.get('/v1/access/wecom/authorize', async (req, reply) => {

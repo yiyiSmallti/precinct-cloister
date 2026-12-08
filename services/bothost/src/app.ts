@@ -5,7 +5,7 @@
 // Device tasks give back their lease at pause, end and cancel. Project tasks use their assignment's private snapshot.
 import { createPublicKey, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
-import { loadContracts } from '@precinct/cloister-contracts'
+import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
 import { id, orgTokenPublicKey, sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
@@ -483,7 +483,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     })
   }
 
-  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: API_VERSION } })
   return { app, bot, orch, wecom, syncAs, projectAs, hooks, project }
 }
 

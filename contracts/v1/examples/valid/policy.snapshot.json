@@ -99,6 +99,21 @@
       "retention_days": 365,
       "on_leave": "export_then_destroy"
     },
+    "sessions": {
+      "upload": "required",
+      "include_reasoning": false,
+      "attachments": true,
+      "redaction": {
+        "PHONE": "mask",
+        "ID_CARD": "mask",
+        "BANK_CARD": "mask",
+        "EMAIL": "mask",
+        "PERSON": "mask"
+      },
+      "ner": "auto",
+      "retention_days": 365,
+      "visibility": "project"
+    },
     "daily_bot": {
       "allow_local_primary": true,
       "default_primary": "device",

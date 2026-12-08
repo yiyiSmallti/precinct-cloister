@@ -96,6 +96,38 @@ export interface Rules {
     retention_days?: number
     on_leave?: 'destroy' | 'export_then_destroy'
   }
+  /**
+   * Session repository (ADR 0013, API 1.10.0): sessions of organization workspaces uploaded to Cloister.
+   */
+  sessions?: {
+    /**
+     * required: every session of an organization workspace is uploaded; off: none. A member cannot turn it off for one session.
+     */
+    upload?: 'required' | 'off'
+    include_reasoning?: boolean
+    /**
+     * Full long tool results and diffs as attachments.
+     */
+    attachments?: boolean
+    /**
+     * Per kind (PHONE, ID_CARD, BANK_CARD, EMAIL, PERSON, …): mask or keep; a kind not listed is masked. SECRET is always masked and cannot be listed.
+     */
+    redaction?: {
+      [k: string]: 'mask' | 'keep'
+    }
+    /**
+     * auto: server-side NER where Cloister has a detector configured; off: none.
+     */
+    ner?: 'auto' | 'off'
+    /**
+     * Sessions ended longer ago lose their events, attachments and search text and keep a stub; 0: kept indefinitely.
+     */
+    retention_days?: number
+    /**
+     * project: members of a session's project see the sessions on its Issues, owners also those in its code workspace; self: only the member and holders of sessions.read.
+     */
+    visibility?: 'project' | 'self'
+  }
   projects?: {
     enabled?: boolean
     code?: {

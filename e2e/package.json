@@ -9,6 +9,7 @@
     "c2": "node c2.ts",
     "fake-wecom": "node fake-wecom.ts",
     "sync": "node sync.ts",
+    "sessions": "node sessions.ts",
     "c5": "node c5.ts",
     "c3": "node c3.ts",
     "bot": "node bot.ts",
@@ -33,8 +34,10 @@
     "c12": "node c12.ts"
   },
   "dependencies": {
-    "@precinct/cloister-contracts": "1.0.0",
+    "@grpc/grpc-js": "1.14.7",
+    "@grpc/proto-loader": "0.8.1",
     "@precinct/cloister-access": "0.1.0",
+    "@precinct/cloister-contracts": "1.0.0",
     "pg": "8.23.1"
   }
 }

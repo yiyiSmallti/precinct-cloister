@@ -6,19 +6,20 @@
 // lease_token inside the same transaction, so a holder that lost its lease (transfer, reclaim, expiry)
 // cannot write, not even with a request that started before it lost it.
 import { Readable } from 'node:stream'
-import { timingSafeEqual, type KeyObject } from 'node:crypto'
+import { createHash, timingSafeEqual, type KeyObject } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
 import type pg from 'pg'
-import { loadContracts } from '@precinct/cloister-contracts'
+import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
 import { audit } from '@precinct/cloister-access/audit'
 import { projectChangeTables } from '@precinct/cloister-access/bot-record'
 import { orgTokenPublicKey, secret, sha256 as sha256hex, verifyOrgToken } from '@precinct/cloister-access/crypto'
 import { type Db, type Queryable, tx } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
-import { BlobStore, DigestMismatch, TooLarge } from './blobs.ts'
+import { BlobStore, DigestMismatch, TooLarge, lockDigest } from './blobs.ts'
 import type { Config } from './config.ts'
 import { registerProjectRevisions } from './project-revisions.ts'
 import { registerKnowledge } from './knowledge.ts'
+import { registerSessions } from './sessions.ts'
 import { HttpError } from '@precinct/cloister-access/http-error'
 
 export { HttpError } from '@precinct/cloister-access/http-error'
@@ -132,6 +133,8 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return Buffer.concat(parts)
   }
 
+  registerSessions(app, { cfg, db, blobs, orgAuth, isService, validate: body, rawBody })
+
   // ---------- leases ----------
   const iso = (d: Date) => new Date(d).toISOString()
   const effectiveState = (l: LeaseRow) => (l.state === 'held' && new Date(l.expires_at).getTime() <= Date.now() ? 'expired' : l.state)
@@ -190,7 +193,7 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
 
   // ---------- health ----------
-  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: '1.0.0' } })
+  app.get('/v1/health', async () => { await db.query('SELECT 1'); return { status: 'ok', version: API_VERSION } })
 
   // ---------- blobs ----------
   // ---------- org workspaces ----------
@@ -246,14 +249,21 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
       const src = req.body as Readable | undefined
       if (!src || typeof (src as any).pipe !== 'function') throw new HttpError(400, 'invalid_request', 'send the bytes as application/octet-stream')
       // The bytes are always hashed, even when the blob is already stored: knowing a hash is not enough to gain access.
+      // The checked bytes go into place and the reference is committed under the digest lock, so a session purge
+      // reclaiming the same bytes either finishes first (and the file is written again) or sees this reference.
       let size: number
-      try { size = await blobs.put(sha, src, cfg.blobMaxBytes) } catch (e) {
+      try {
+        size = await blobs.put(sha, src, cfg.blobMaxBytes, (place, n) => tx(db, async c => {
+          await lockDigest(c, sha)
+          await place()
+          await c.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, n])
+          await c.query(`INSERT INTO ${refs}(${key}, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, sha])
+        }))
+      } catch (e) {
         if (e instanceof DigestMismatch) throw new HttpError(400, 'invalid_request', e.message)
         if (e instanceof TooLarge) throw new HttpError(413, 'invalid_request', e.message)
         throw e
       }
-      await db.query('INSERT INTO blobs(sha256, size) VALUES ($1, $2) ON CONFLICT DO NOTHING', [sha, size])
-      await db.query(`INSERT INTO ${refs}(${key}, sha256) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [id, sha])
       return { kind: 'blob', sha256: sha, size }
     })
 
@@ -301,7 +311,8 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
         throw new HttpError(409, 'revision_conflict', `parent ${b.parent} is not the latest revision (${head?.revision ?? 0})`, latest ? { current: revisionView(latest) } : {})
       }
       const shas = [...new Set(b.entries.map((e: any) => e.sha256))]
-      const have = new Set((await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2)', [a.user, shas])).rows.map(r => r.sha256))
+      // FOR KEY SHARE: a session purge removing one of these references waits for this commit, then sees the revision.
+      const have = new Set((await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2) FOR KEY SHARE', [a.user, shas])).rows.map(r => r.sha256))
       const missing = b.entries.filter((e: any) => !have.has(e.sha256)).map((e: any) => e.path)
       if (missing.length) throw new HttpError(400, 'invalid_request', `blobs not uploaded for: ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? ' …' : ''}`)
       const row = (await c.query(`INSERT INTO revisions(org_user_id, workspace_id, revision, parent, author, lease_generation, entries)
@@ -339,13 +350,15 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     const offset = int(query(req).offset, 'offset')
     const data = await rawBody(req, SEGMENT_MAX)
     if (!data.length) throw new HttpError(400, 'invalid_request', 'segment must be 1 byte to 4 MiB')
-    // Bytes first (content-addressed, harmless if the append is then refused), then the fenced append.
-    const sha = await blobs.putBuffer(data)
+    const sha = createHash('sha256').update(data).digest('hex')
     const seg = await tx(db, async c => {
       await requireHolder(c, a.user, `workspace:${ws}`, query(req).lease_token)
       const last = (await c.query('SELECT idx, off, length FROM stream_segments WHERE org_user_id = $1 AND workspace_id = $2 AND stream = $3 ORDER BY idx DESC LIMIT 1', [a.user, ws, stream])).rows[0]
       const length = last ? Number(last.off) + last.length : 0
       if (offset !== length) throw new HttpError(409, 'offset_conflict', `offset must be ${length}`, { current: { workspace_id: ws, stream, length } })
+      // The bytes (content-addressed) go in under the digest lock, in the transaction that commits the segment.
+      await lockDigest(c, sha)
+      await blobs.putBuffer(data)
       return (await c.query(`INSERT INTO stream_segments(org_user_id, workspace_id, stream, idx, off, length, sha256)
         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`, [a.user, ws, stream, last ? last.idx + 1 : 0, offset, data.length, sha])).rows[0]
     })
