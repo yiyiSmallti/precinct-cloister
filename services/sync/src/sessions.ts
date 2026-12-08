@@ -15,7 +15,7 @@ import type pg from 'pg'
 import { audit } from '@precinct/cloister-access/audit'
 import { type Db, type Queryable, tx } from '@precinct/cloister-access/db'
 import { HttpError } from '@precinct/cloister-access/http-error'
-import type { BlobStore } from './blobs.ts'
+import { type BlobStore, DIGEST_LOCK, lockDigest } from './blobs.ts'
 import type { Config, SessionsConfig } from './config.ts'
 import { Detector, maskEvents } from './ner.ts'
 
@@ -68,6 +68,11 @@ export interface SessionsDeps {
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : undefined)
 const sha256 = (b: Buffer | string) => createHash('sha256').update(b).digest('hex')
 const strip = <T extends Record<string, unknown>>(o: T) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null)) as T
+/**
+ * PostgreSQL text holds no NUL, which valid JSON may carry as an escape: the fields derived from events (search text,
+ * summary, attachment kind) drop it. The stored segment keeps the bytes as sent.
+ */
+const noNul = (s: string) => s.replace(/\x00/g, '')
 
 /** The text an event contributes to search (ADR: messages, tool names and arguments, reports, summaries). */
 function searchText(e: Record<string, any>): { kind: string; text: string } | undefined {
@@ -91,7 +96,7 @@ function attachmentOf(e: Record<string, any>): { kind: string; sha: string; size
   const sha = [e.blob, e.sha256].find(v => typeof v === 'string' && SHA_RE.test(v))
   if (!sha) return undefined
   const size = [e.size, e.bytes].find(v => Number.isInteger(v) && v >= 0)
-  return { kind: String(e.kind ?? e.type ?? 'blob'), sha, size: size ?? null }
+  return { kind: noNul(String(e.kind ?? e.type ?? 'blob')), sha, size: size ?? null }
 }
 
 export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
@@ -318,15 +323,21 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
         req.log?.warn?.({ err: String(err) }, 'session NER unavailable; segment stored without it')
       }
     }
-    const texts = events.map(e => ({ seq: e.seq as number, t: searchText(e) })).filter(x => x.t && x.t.text)
+    const texts = events.map(e => { const t = searchText(e); return { seq: e.seq as number, t: t && { kind: t.kind, text: noNul(t.text) } } }).filter(x => x.t && x.t.text)
     const summary = [...events].reverse().find(e => (e.type === 'compaction' && typeof e.text === 'string') || e.type === 'report')
     const arts = events.map(e => ({ seq: e.seq as number, a: attachmentOf(e) })).filter(x => x.a)
 
-    const sha = await blobs.putBuffer(stored)
+    const sha = sha256(stored)
     const result = await tx(db, async c => {
       const s = await load(c, id, true)
       const again = await pre(c, s)
       if (again) return again
+      // The bytes go in under the digest lock, in the transaction that commits the segment referring to them: a purge
+      // reclaiming identical bytes of another session either removed them before (and they are written again here) or
+      // waits and then sees this segment. The member's attachments are held the same way against their removal.
+      await lockDigest(c, sha)
+      await blobs.putBuffer(stored)
+      if (arts.length) await c.query('SELECT 1 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2) FOR KEY SHARE', [a.user, arts.map(x => x.a!.sha)])
       const lastSeg = (await c.query('SELECT idx FROM session_segments WHERE session_id = $1 ORDER BY idx DESC LIMIT 1', [id])).rows[0]
       await c.query(`INSERT INTO session_segments(session_id, idx, off, length, bytes, sha256, segment_id, first_seq, last_seq, request_sha256, ner)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [id, lastSeg ? lastSeg.idx + 1 : 0, offset, events.length, stored.length, sha, segmentId, first, last, sha256(data), ner])
@@ -336,7 +347,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
         ON CONFLICT DO NOTHING`, [id, arts.map(x => x.seq), arts.map(x => x.a!.kind), arts.map(x => x.a!.sha), arts.map(x => x.a!.size)])
       // The summary from the stored (masked) text.
       const sumEv = summary ? events[summary.seq - first] : undefined
-      const sumText = sumEv ? (sumEv.type === 'compaction' ? sumEv.text : reportText(sumEv)) : null
+      const sumText = sumEv ? noNul(sumEv.type === 'compaction' ? sumEv.text : reportText(sumEv)) : null
       const hitsJson = JSON.stringify(hits)
       await c.query(`UPDATE sessions SET length = $2, bytes = bytes + $3, summary = COALESCE($4, summary),
           ner_state = CASE WHEN $5 THEN ner_state ELSE 'skipped' END,
@@ -426,15 +437,18 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     const segs = (await db.query('SELECT off, length, sha256 FROM session_segments WHERE session_id = $1 AND off + length > $2 ORDER BY idx', [id, offset])).rows
     const out: string[] = []
     let bytes = 0
+    // The page ends at the first event that does not fit, also when a later segment holds smaller ones: events are
+    // contiguous from offset, never skipped.
+    let full = false
     for (const seg of segs) {
       const chunks: Buffer[] = []
       for await (const ch of blobs.read(seg.sha256)) chunks.push(ch as Buffer)
       const lines = Buffer.concat(chunks).toString('utf8').split('\n').filter(Boolean)
       for (let i = Math.max(0, offset - Number(seg.off)); i < lines.length; i++) {
-        if (out.length >= limit || (out.length && bytes + lines[i].length > PAGE_BYTES)) break
+        if (out.length >= limit || (out.length && bytes + lines[i].length > PAGE_BYTES)) { full = true; break }
         out.push(lines[i]); bytes += lines[i].length
       }
-      if (out.length >= limit || bytes >= PAGE_BYTES) break
+      if (full || out.length >= limit || bytes >= PAGE_BYTES) break
     }
     const tail = s.purged_at ? `,"purged_at":${JSON.stringify(iso(s.purged_at))}` : ''
     return reply.type(JSON_TYPE).send(`{"events":[${out.join(',')}],"length":${Number(s.length)}${tail}}`)
@@ -483,26 +497,40 @@ export async function purge(db: Db, blobs: BlobStore, id: string, reason: 'reten
   return true
 }
 
+/**
+ * Removes the bytes of each digest nothing refers to any more. Each digest is checked and removed under DIGEST_LOCK,
+ * held from the check until the file is gone; every writer that stores bytes and commits a reference to them takes the
+ * same lock, so none can reuse the file in between. An attachment is also the member's blob: their reference is
+ * deleted first, inside the check's transaction, so a commit that is taking it (FOR KEY SHARE: revisions, project
+ * proposals, attachments of another session) finishes before the check and is seen by it; if anything still refers to
+ * the bytes, the transaction rolls back and the reference stays.
+ */
 async function releaseBytes(db: Db, blobs: BlobStore, member: string, segs: string[], arts: string[]) {
   const reg = async (t: string) => (await db.query('SELECT to_regclass($1) IS NOT NULL AS ok', [t])).rows[0].ok as boolean
   const proposals = await reg('project_revision_proposals')
   for (const sha of [...new Set([...segs, ...arts])]) {
-    // Segment bytes are only ever referred to by segments; an attachment is also the member's blob, which their
-    // workspace revisions, another namespace's blob references, a code snapshot or a project proposal may share.
-    const used = (await db.query(`SELECT
-        EXISTS (SELECT 1 FROM session_segments WHERE sha256 = $1) OR EXISTS (SELECT 1 FROM stream_segments WHERE sha256 = $1)
-        OR EXISTS (SELECT 1 FROM session_artifacts WHERE sha256 = $1)
-        OR EXISTS (SELECT 1 FROM blob_refs WHERE sha256 = $1 AND org_user_id <> $2)
-        OR EXISTS (SELECT 1 FROM code_snapshot_blob_refs WHERE sha256 = $1)
-        OR EXISTS (SELECT 1 FROM revisions WHERE org_user_id = $2 AND entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))
-        ${proposals ? "OR EXISTS (SELECT 1 FROM project_revision_proposals WHERE entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))" : ''}
-        AS used`, [sha, member])).rows[0].used
-    if (used) continue
-    if (arts.includes(sha)) {
-      await db.query('DELETE FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [member, sha])
-      await db.query('DELETE FROM blobs WHERE sha256 = $1 AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE sha256 = $1)', [sha])
-    }
-    await blobs.remove(sha)
+    const c: pg.PoolClient = await db.connect()
+    try {
+      await c.query('SELECT pg_advisory_lock($1, hashtext($2))', [DIGEST_LOCK, sha])
+      try {
+        await c.query('BEGIN')
+        try {
+          if (arts.includes(sha)) await c.query('DELETE FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [member, sha])
+          const used = (await c.query(`SELECT
+              EXISTS (SELECT 1 FROM session_segments WHERE sha256 = $1) OR EXISTS (SELECT 1 FROM stream_segments WHERE sha256 = $1)
+              OR EXISTS (SELECT 1 FROM session_artifacts WHERE sha256 = $1)
+              OR EXISTS (SELECT 1 FROM blob_refs WHERE sha256 = $1)
+              OR EXISTS (SELECT 1 FROM code_snapshot_blob_refs WHERE sha256 = $1)
+              OR EXISTS (SELECT 1 FROM revisions WHERE org_user_id = $2 AND entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))
+              ${proposals ? "OR EXISTS (SELECT 1 FROM project_revision_proposals WHERE entries @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))" : ''}
+              AS used`, [sha, member])).rows[0].used
+          if (used) { await c.query('ROLLBACK'); continue }
+          await c.query('DELETE FROM blobs WHERE sha256 = $1', [sha])
+          await c.query('COMMIT')
+        } catch (err) { await c.query('ROLLBACK').catch(() => {}); throw err }
+        await blobs.remove(sha)
+      } finally { await c.query('SELECT pg_advisory_unlock($1, hashtext($2))', [DIGEST_LOCK, sha]) }
+    } finally { c.release() }
   }
 }
 

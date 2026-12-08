@@ -230,8 +230,9 @@ export function registerProjectRevisions(app: FastifyInstance, {
         if (t.state !== 'running') throw conflict('worker is no longer running')
         entries = manifest(b.entries)
         const shas = [...new Set(entries.map(e => e.sha256))]
+        // FOR KEY SHARE OF f: a session purge removing one of these references waits for this commit (see releaseBytes).
         const have = new Map((await c.query(`SELECT b.sha256, b.size FROM blob_refs f JOIN blobs b USING (sha256)
-          WHERE f.org_user_id=$1 AND f.sha256=ANY($2)`, [user, shas])).rows.map(r => [r.sha256, Number(r.size)]))
+          WHERE f.org_user_id=$1 AND f.sha256=ANY($2) FOR KEY SHARE OF f`, [user, shas])).rows.map(r => [r.sha256, Number(r.size)]))
         if (entries.some(e => have.get(e.sha256) !== e.size)) throw error('manifest blob is missing or has the wrong size')
       }
       if (b.parent && !await official(c, user, ws, b.parent as number)) throw missing()

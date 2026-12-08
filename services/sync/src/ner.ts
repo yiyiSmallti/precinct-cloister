@@ -91,9 +91,12 @@ export function maskText(text: string, findings: Finding[], masks: (kind: string
 // Fields of an event that are structure, not text someone wrote: not sent to the detector.
 const STRUCTURAL = new Set(['seq', 'type', 'at', 'role', 'tool', 'kind', 'status', 'outcome', 'answeredIn', 'device', 'sha256', 'blob', 'isError', 'truncated', 'omitted', 'ref', 'agent'])
 
-/** Every text leaf of an event (path and value), outside the structural fields. */
+/**
+ * Every non-empty text leaf of an event (path and value), outside the structural fields. Text without letters goes too:
+ * a phone or bank card number on its own is what PHONE and BANK_CARD findings are made of.
+ */
 function textLeaves(node: unknown, path: (string | number)[], out: { path: (string | number)[]; value: string }[]) {
-  if (typeof node === 'string') { if (/[\p{L}]/u.test(node)) out.push({ path, value: node }); return }
+  if (typeof node === 'string') { if (node) out.push({ path, value: node }); return }
   if (Array.isArray(node)) { node.forEach((v, i) => textLeaves(v, [...path, i], out)); return }
   if (node && typeof node === 'object') {
     for (const [k, v] of Object.entries(node)) if (!(path.length === 0 && STRUCTURAL.has(k))) textLeaves(v, [...path, k], out)
@@ -101,28 +104,34 @@ function textLeaves(node: unknown, path: (string | number)[], out: { path: (stri
 }
 
 /**
- * Runs the detector over each event's text and masks in place. Rejects when any call fails, so a segment is either
- * wholly processed or stored as it came. Returns the masked kinds' counts and which events changed.
+ * Runs the detector over each event's text and masks the events in place once every call has answered. Rejects when
+ * any call fails, leaving the events untouched, so a segment is either wholly processed or stored (and indexed) as it
+ * came. Returns the masked kinds' counts and which events changed.
  */
 export async function maskEvents(events: Record<string, unknown>[], detector: Detector, masks: (kind: string) => boolean, key: Buffer, concurrency = 8) {
   const jobs: { ev: number; path: (string | number)[]; value: string }[] = []
   events.forEach((e, i) => { const leaves: { path: (string | number)[]; value: string }[] = []; textLeaves(e, [], leaves); for (const l of leaves) jobs.push({ ev: i, ...l }) })
-  const hits: Record<string, number> = {}
-  const changed = new Set<number>()
-  let next = 0
+  // Replacements are staged and applied only after all calls succeeded; after a failure the other workers stop taking jobs.
+  const masked: (ReturnType<typeof maskText> | undefined)[] = new Array(jobs.length)
+  let next = 0, failed = false
   const worker = async () => {
-    while (next < jobs.length) {
-      const j = jobs[next++]
-      const findings = await detector.detect(j.value)
-      const r = maskText(j.value, findings, masks, key)
-      if (r.text === j.value) continue
-      for (const [k, n] of Object.entries(r.hits)) hits[k] = (hits[k] ?? 0) + n
-      let node: any = events[j.ev]
-      for (const p of j.path.slice(0, -1)) node = node[p]
-      node[j.path.at(-1)!] = r.text
-      changed.add(j.ev)
+    while (!failed && next < jobs.length) {
+      const n = next++
+      const j = jobs[n]
+      try { masked[n] = maskText(j.value, await detector.detect(j.value), masks, key) } catch (err) { failed = true; throw err }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker))
+  const hits: Record<string, number> = {}
+  const changed = new Set<number>()
+  jobs.forEach((j, n) => {
+    const r = masked[n]!
+    if (r.text === j.value) return
+    for (const [k, c] of Object.entries(r.hits)) hits[k] = (hits[k] ?? 0) + c
+    let node: any = events[j.ev]
+    for (const p of j.path.slice(0, -1)) node = node[p]
+    node[j.path.at(-1)!] = r.text
+    changed.add(j.ev)
+  })
   return { hits, changed }
 }

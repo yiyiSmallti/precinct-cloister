@@ -5,7 +5,9 @@
 // (member, project member, project owner, sessions.read, the org bot, visibility self, a member who left) with every
 // read of someone else's session audited and every refused one audited as denied, retention (30 days: ended 31 days ago
 // → stub, 29 days ago → kept; 0 days: nothing), and server-side NER through a stand-in gatehouse.plugin.v1.Detector gRPC
-// server (on: the name is a placeholder; off or detector down: ner_state skipped).
+// server (on: the name and a bare phone number are placeholders; off or detector down: ner_state skipped). Also: a page
+// of events never skips one that did not fit, an event text with an escaped NUL is stored and searchable, and a purge
+// racing an append of identical bytes to another session leaves that session's bytes in place.
 // The project and its Issue are rows put straight into the project service's tables (its migrations applied here): the
 // project service itself is not part of what is checked.
 // Needs DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE; a throwaway database and blob
@@ -63,8 +65,9 @@ function expectedPlaceholder(key: Buffer, kind: string, value: string) {
 
 // ---------- the stand-in detector ----------
 // gatehouse.plugin.v1.Detector over gRPC, as Gatehouse's astrlink plugin serves it; it "recognises" a fixed list of
-// names and answers in Unicode code point offsets.
+// names and mainland mobile numbers and answers in Unicode code point offsets.
 const NAMES = ['王小明', 'Alice Chen']
+const PHONE_RE = /1[3-9][0-9]{9}/g
 const detectorCalls: string[] = []
 async function startDetector(port: number) {
   const def = protoLoader.loadSync(join(here, '..', 'services', 'sync', 'proto', 'gatehousev1', 'detector.proto'), { keepCase: true, longs: Number, enums: String, defaults: true })
@@ -79,6 +82,10 @@ async function startDetector(port: number) {
       for (const name of NAMES) {
         const n = Array.from(name)
         for (let i = 0; i + n.length <= cps.length; i++) if (cps.slice(i, i + n.length).join('') === name) findings.push({ kind: 'PERSON', start: i, end: i + n.length, confidence: 0.97 })
+      }
+      for (const m of text.matchAll(PHONE_RE)) {
+        const start = Array.from(text.slice(0, m.index)).length
+        findings.push({ kind: 'PHONE', start, end: start + 11, confidence: 0.99 })
       }
       cb(null, { findings })
     }
@@ -269,10 +276,10 @@ try {
   const ph = expectedPlaceholder(key, 'PERSON', '王小明')
   const read1 = await call('GET', `${sync}/v1/sessions/${S1}/events?offset=0`, { token: A.token })
   const stored = JSON.stringify(read1.json?.events ?? [])
-  step('first segment (seq 1-3, offset 0) is stored: 200 {length 3, segment}; the server asked the detector about each text field (the two messages, the tool\'s two arguments) and not about structure (type, role, tool name)',
+  step('first segment (seq 1-3, offset 0) is stored: 200 {length 3, segment}; the server asked the detector about each text field (the two messages, the tool\'s two arguments, its result "…" that has no letters) and not about structure (type, role, tool name)',
     ap1.status === 200 && conforms('api#/$defs/session_append', ap1.json) && ap1.json.length === 3 && ap1.json.segment.segment_id === ap1.sid &&
     ap1.json.segment.offset === 0 && ap1.json.segment.first_seq === 1 && ap1.json.segment.last_seq === 3 && ap1.json.segment.request_sha256 === sha(jsonl(e1)) &&
-    detectorCalls.length - callsBefore === 4 && !detectorCalls.slice(callsBefore).some(t => t === 'message' || t === 'user' || t === 'read_file'),
+    detectorCalls.length - callsBefore === 5 && detectorCalls.slice(callsBefore).includes('…') && !detectorCalls.slice(callsBefore).some(t => t === 'message' || t === 'user' || t === 'read_file'),
     [ap1.status, ap1.json, detectorCalls.slice(callsBefore)])
   step('NER on: 王小明 is stored as the organization\'s placeholder ({{PERSON_xxxxxxxx}}, HMAC of the session key) in the message and the tool arguments; the stored bytes differ from the request; ner_hits counts them',
     conforms('api#/$defs/session_events_page', read1.json) && !stored.includes('王小明') && read1.json.events[0].text === `请${ph}确认账单导出的分页方案` && read1.json.events[1].args.note === `${ph}写的` &&
@@ -302,8 +309,45 @@ try {
     ap2.status === 200 && ap2.json.length === 5 && ap2.json.segment.offset === 3 && end1.status === 200 && conforms('api#/$defs/session', end1.json) &&
     end1.json.summary === '把账单导出改成每页 500 行，测试已过' && end1.json.status === 'done' && !!end1.json.ended_at && end1.json.usage?.input_tokens === 1200 && end1.json.length === 5 && end1.json.ner_state === 'done' && end1.json.ner_hits?.PERSON === 2,
     [ap2.json, end1.json])
+  const ids = (r: any) => new Set((r.json?.sessions ?? []).map((s: any) => s.id))
   const page = await call('GET', `${sync}/v1/sessions/${S1}/events?offset=2&limit=2`, { token: A.token })
   step('events read from an offset, bounded by limit: seq 3, 4 of length 5', page.status === 200 && page.json.events.map((e: any) => e.seq).join() === '3,4' && page.json.length === 5, page.json)
+
+  // A text with no letters at all is still asked about: a bare phone number is masked.
+  const SP = randomUUID()
+  await call('PUT', `${sync}/v1/sessions/${SP}`, { token: A.token, body: manifest({ title: '回电' }) })
+  const apP = await append(A, SP, 0, [ev.message(1, 'user', '13800138000'), ev.tool(2, 'sms', { to: '13900139000' }, '')])
+  const readP = await call('GET', `${sync}/v1/sessions/${SP}/events`, { token: A.token })
+  const gotP = await call('GET', `${sync}/v1/sessions/${SP}`, { token: A.token })
+  step('NER on: a message that is only a phone number (13800138000) and a tool argument that is one are stored as {{PHONE_xxxxxxxx}}; ner_hits PHONE 2',
+    apP.status === 200 && readP.json?.events?.[0]?.text === expectedPlaceholder(key, 'PHONE', '13800138000') && readP.json.events[1].args.to === expectedPlaceholder(key, 'PHONE', '13900139000') &&
+    !JSON.stringify(readP.json.events).includes('13800138000') && gotP.json?.ner_hits?.PHONE === 2, [apP.json, readP.json?.events, gotP.json?.ner_hits])
+
+  // A page stops at the first event over the byte budget, even when a later segment's event would fit.
+  const SB = randomUUID()
+  await call('PUT', `${sync}/v1/sessions/${SB}`, { token: A.token, body: manifest({ title: '大事件分页' }) })
+  const apB1 = await append(A, SB, 0, [ev.message(1, 'user', '小'), ev.message(2, 'assistant', 'x'.repeat(1_048_576))])
+  const apB2 = await append(A, SB, 2, [ev.message(3, 'user', '尾')])
+  const pB0 = await call('GET', `${sync}/v1/sessions/${SB}/events?offset=0`, { token: A.token })
+  const pB1 = await call('GET', `${sync}/v1/sessions/${SB}/events?offset=1`, { token: A.token })
+  const pB2 = await call('GET', `${sync}/v1/sessions/${SB}/events?offset=2`, { token: A.token })
+  const seqs = (r: any) => (r.json?.events ?? []).map((e: any) => e.seq).join()
+  step('paging over a ~1 MiB event: offset 0 gives seq 1 only (the big one does not fit and seq 3 of the next segment is not taken past it), offset 1 gives seq 2, offset 2 gives seq 3',
+    apB1.status === 200 && apB2.status === 200 && seqs(pB0) === '1' && seqs(pB1) === '2' && seqs(pB2) === '3' && conforms('api#/$defs/session_events_page', pB0.json),
+    [apB1.status, apB2.status, seqs(pB0), seqs(pB1), seqs(pB2)])
+
+  // An escaped NUL is valid JSON; PostgreSQL text holds none, so the search text and summary drop it.
+  const NUL = String.fromCharCode(0)
+  const SN = randomUUID()
+  await call('PUT', `${sync}/v1/sessions/${SN}`, { token: A.token, body: manifest({ title: '空字符' }) })
+  const apN = await append(A, SN, 0, [ev.message(1, 'user', `终端输出${NUL}截断`), ev.compaction(2, `摘要${NUL}含空字符`)])
+  const apN2 = await append(A, SN, 2, [ev.message(3, 'user', '之后照常')])
+  const readN = await call('GET', `${sync}/v1/sessions/${SN}/events`, { token: A.token })
+  const gotN = await call('GET', `${sync}/v1/sessions/${SN}`, { token: A.token })
+  const findN = await call('GET', `${sync}/v1/sessions?q=${encodeURIComponent('终端输出截断')}`, { token: A.token })
+  step('an event text with an escaped NUL (\\u0000) is stored (200) and read back as sent; the summary and search text drop the NUL; the session takes the next segment',
+    apN.status === 200 && apN2.status === 200 && readN.json?.events?.[0]?.text === `终端输出${NUL}截断` && gotN.json?.summary === '摘要含空字符' && gotN.json?.length === 3 && ids(findN).has(SN),
+    [apN.status, apN.json, apN2.status, readN.json?.events?.[0], gotN.json?.summary, [...ids(findN)]])
 
   // ---------- other sessions ----------
   const S2 = randomUUID() // in the project's code workspace, no Issue
@@ -341,7 +385,6 @@ try {
     lisiS2.status === 403 && ownerS2.status === 200 && ownerS2.json.events.length === 1 && lisiS3.status === 403 && ownerS3.status === 403, [lisiS2.status, ownerS2.status, lisiS3.status, ownerS3.status])
   const lisiList = await call('GET', `${sync}/v1/sessions?project=proj_billing`, { token: L.token })
   const ownerList = await call('GET', `${sync}/v1/sessions?project=proj_billing`, { token: W.token })
-  const ids = (r: any) => new Set((r.json?.sessions ?? []).map((s: any) => s.id))
   step('the list filters by what each may read: 李四 sees S1 and his own S4; 王五 (owner) also S2; neither sees S3',
     conforms('api#/$defs/session_list', lisiList.json) && ids(lisiList).has(S1) && ids(lisiList).has(S4) && !ids(lisiList).has(S2) && !ids(lisiList).has(S3) &&
     ids(ownerList).has(S1) && ids(ownerList).has(S2) && !ids(ownerList).has(S3), [[...ids(lisiList)], [...ids(ownerList)]])
@@ -449,6 +492,24 @@ try {
   step('only the administrator deletes a session: it becomes a stub (purge_reason admin), its events are gone, audited session.delete',
     delMember.status === 401 && delSvc.status === 403 && del.status === 200 && conforms('api#/$defs/session', del.json) && del.json.purge_reason === 'admin' && after3.json?.events?.length === 0 && delAud.length === 1,
     [delMember.status, delSvc.status, del.json, after3.json, delAud.length])
+
+  // Purging a session while another session appends identical bytes: the bytes of the one that stays are never lost.
+  const raceFails: unknown[] = []
+  for (let i = 0; i < 12; i++) {
+    const same = [{ seq: 1, type: 'message', at: '2026-12-07T00:00:00.000Z', role: 'user', text: `同样的字节 ${i}` }]
+    const P = randomUUID(), Qs = randomUUID()
+    await call('PUT', `${sync}/v1/sessions/${P}`, { token: A.token, body: manifest({ title: `竞态 ${i}` }) })
+    await call('PUT', `${sync}/v1/sessions/${Qs}`, { token: A.token, body: manifest({ title: `竞态 ${i}` }) })
+    const aP = await append(A, P, 0, same)
+    const [delP, aQ] = await Promise.all([call('DELETE', `${sync}/v1/sessions/${P}`, { token: adminToken }), append(A, Qs, 0, same)])
+    const rQ = await call('GET', `${sync}/v1/sessions/${Qs}/events`, { token: A.token })
+    const h = aQ.json?.segment?.sha256 as string
+    const onDisk = !!h && existsSync(join(blobDir, h.slice(0, 2), h.slice(2, 4), h))
+    if (!(aP.status === 200 && delP.status === 200 && aQ.status === 200 && aP.json.segment.sha256 === h && rQ.status === 200 && rQ.json.events?.[0]?.text === same[0].text && onDisk))
+      raceFails.push({ i, aP: aP.status, delP: delP.status, aQ: aQ.status, rQ: rQ.status, onDisk })
+  }
+  step('12 rounds of an administrator delete racing an append of the same bytes to another session: that session always reads its event and its bytes stay on disk', raceFails.length === 0, raceFails)
+
   const allAudit = await call('GET', `${access}/v1/admin/audit?limit=1000`, { token: adminToken })
   step('every audit record written conforms to the audit-record contract', (allAudit.json ?? []).filter((r: any) => r.action.startsWith('session.')).every((r: any) => conforms('audit-record', r)))
 } catch (err) {
