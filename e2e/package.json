@@ -10,6 +10,7 @@
     "fake-wecom": "node fake-wecom.ts",
     "sync": "node sync.ts",
     "sessions": "node sessions.ts",
+    "sessions-board": "node sessions-board.ts",
     "c5": "node c5.ts",
     "c3": "node c3.ts",
     "bot": "node bot.ts",

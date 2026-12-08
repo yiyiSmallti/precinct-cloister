@@ -145,6 +145,11 @@ jobs:
         run: npm run e2e:web-board
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: The board shows a project's sessions to its members, not anyone's sessions on no project; search, diff and redaction marks in a real browser
+        if: always()
+        run: npm run e2e:sessions-board
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4
         if: always()
         with:

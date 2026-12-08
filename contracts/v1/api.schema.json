@@ -1489,6 +1489,32 @@
           "description": "The member has left the organization (shown as 「已离开」); the session stays.",
           "type": "boolean"
         },
+        "member_name": {
+          "description": "The member's display name in the directory, when it has one.",
+          "type": "string"
+        },
+        "scope_project": {
+          "description": "The project the session counts under for its members: its project, its Issue's, or the project whose code workspace it ran in. Absent when none.",
+          "type": "string"
+        },
+        "pr": {
+          "description": "The last pull request its events named (an artifact of kind pr).",
+          "type": "object",
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string"
+            }
+          }
+        },
         "created_at": {
           "$ref": "common.schema.json#/$defs/timestamp"
         },
