@@ -21,7 +21,7 @@ const REDACTED = {
 // {{KIND_xxxxxxxx}}: Gatehouse's placeholder (base32 of an HMAC, 8 characters); «secret:名字»: a key the device knew.
 const MARK_RE = /\{\{([A-Z][A-Z0-9_]*?)_([a-z2-7]{8})\}\}|«secret:([^»\n]{1,80})»/g
 const PAGE = 500
-const MAX_EVENTS = 5000
+const MAX_EVENTS = 2000
 
 export async function showSessions(main, ctx, { mine = false } = {}) {
   const { h, api, unauthorized, projects } = ctx
@@ -128,12 +128,14 @@ export function issueSessions(ctx, state) {
 
 export async function showSession(main, ctx, id) {
   const { h, api, unauthorized, icon } = ctx
-  main.replaceChildren(h('p', { class: 'release-note session-loading', text: '正在打开会话…' }))
+  const loading = h('p', { class: 'release-note session-loading', text: '正在打开会话…' })
+  main.replaceChildren(loading)
   let data
   try {
     data = await api('GET', '/v1/org/sessions/' + encodeURIComponent(id))
   } catch (e) {
-    if (unauthorized(e)) return
+    // Someone who went elsewhere while it loaded keeps the page they went to.
+    if (!loading.isConnected || unauthorized(e)) return
     const denied = /may not|权限|forbidden/i.test(e.message)
     main.replaceChildren(h('div', { class: 'center' }, h('div', { class: 'box' },
       h('h1', { text: denied ? '没有权限查看这个会话' : '会话没有打开' }),
@@ -141,6 +143,7 @@ export async function showSession(main, ctx, id) {
       h('a', { class: 'btn', href: '#/sessions', text: '回到会话' }))))
     return
   }
+  if (!loading.isConnected) return
   const s = data.session
   const events = []
   let length = s.length
@@ -156,7 +159,8 @@ export async function showSession(main, ctx, id) {
   async function page() {
     more.replaceChildren(h('p', { class: 'help', text: '正在读取会话记录…' }))
     try {
-      while (events.length < MAX_EVENTS) {
+      // At most MAX_EVENTS a turn; 「再读」 reads the next ones.
+      for (const stop = events.length + MAX_EVENTS; events.length < stop;) {
         const p = await api('GET', `/v1/org/sessions/${encodeURIComponent(id)}/events?offset=${events.length}&limit=${PAGE}`)
         length = p.length
         purged = purged || p.purged_at
@@ -164,7 +168,6 @@ export async function showSession(main, ctx, id) {
         events.push(...p.events)
         transcript.append(...p.events.map((e) => entry(ctx, e)))
         if (events.length >= length) break
-        if (events.length % 2000 === 0) break
       }
     } catch (e) {
       if (unauthorized(e)) return
@@ -173,7 +176,7 @@ export async function showSession(main, ctx, id) {
     }
     if (!view.isConnected) return
     more.replaceChildren(events.length < length
-      ? h('button', { class: 'btn quiet', text: `再读 ${Math.min(2000, length - events.length)} 条，还有 ${length - events.length} 条`, onclick: page })
+      ? h('button', { class: 'btn quiet', text: `再读 ${Math.min(MAX_EVENTS, length - events.length)} 条，还有 ${length - events.length} 条`, onclick: page })
       : h('p', { class: 'help end-note', text: purged ? '这个会话已过保留期或被管理员删除，只留下清单。' : events.length ? `共 ${events.length} 条，到底了。` : '这个会话还没有上传记录。' }))
     drawSide(ctx, side, s, events)
   }

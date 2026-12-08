@@ -197,12 +197,18 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     }
     return text
   }
-  /** The names of the projects and Issues sessions hang on. */
-  const sessionNames = async (rows: any[]) => {
+  /**
+   * The names of the projects and Issues sessions hang on, only those of projects the caller is a member of: a
+   * session's links are what its writer put in its manifest, so being able to read the session does not make a
+   * project's name or an Issue's title the caller's to read.
+   */
+  const sessionNames = async (rows: any[], actor: string) => {
     const pids = [...new Set(rows.flatMap(s => [s.scope_project, s.project_id]).filter((x): x is string => typeof x === 'string'))]
     const iids = [...new Set(rows.map(s => s.issue_id).filter((x): x is string => typeof x === 'string'))]
-    const projects = pids.length ? (await db.query('SELECT id, name FROM projects WHERE id = ANY($1)', [pids])).rows : []
-    const issues = iids.length ? (await db.query('SELECT id, project_id, title FROM issues WHERE id = ANY($1)', [iids])).rows : []
+    const projects = pids.length ? (await db.query(`SELECT p.id, p.name FROM projects p JOIN project_members m ON m.project_id = p.id AND m.user_id = $2
+      WHERE p.id = ANY($1)`, [pids, actor])).rows : []
+    const issues = iids.length ? (await db.query(`SELECT i.id, i.project_id, i.title FROM issues i JOIN project_members m ON m.project_id = i.project_id AND m.user_id = $2
+      WHERE i.id = ANY($1)`, [iids, actor])).rows : []
     return {
       projects: Object.fromEntries(projects.map(p => [p.id, p.name])),
       issues: Object.fromEntries(issues.map(i => [i.id, { title: i.title, project_id: i.project_id }]))
@@ -215,12 +221,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     for (const k of SESSION_FILTERS) if (typeof q[k] === 'string' && q[k]) out.set(k, q[k] as string)
     if (q.mine === '1') out.set('member', actor)
     const list = JSON.parse(await syncRead('/v1/sessions?' + out, actor))
-    return reply.header('cache-control', 'private, no-store').send({ ...list, ...(await sessionNames(list.sessions)) })
+    return reply.header('cache-control', 'private, no-store').send({ ...list, ...(await sessionNames(list.sessions, actor)) })
   })
   app.get('/v1/org/sessions/:id', async (req, reply) => {
     const actor = await user(req)
     const s = JSON.parse(await syncRead('/v1/sessions/' + encodeURIComponent(params(req).id), actor))
-    return reply.header('cache-control', 'private, no-store').send({ session: s, ...(await sessionNames([s])) })
+    return reply.header('cache-control', 'private, no-store').send({ session: s, ...(await sessionNames([s], actor)) })
   })
   app.get('/v1/org/sessions/:id/events', async (req, reply) => {
     const actor = await user(req)

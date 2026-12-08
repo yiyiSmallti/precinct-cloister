@@ -307,6 +307,17 @@ try {
   const zlRefused = await b.evaluate(`document.querySelector('.center h1').textContent`)
   step('赵六 (in no project) sees only their own session, and opening 张三\'s session on the Issue is refused',
     zlSees.length === 1 && zlSees[0] === zlAlone && /没有权限/.test(zlRefused), { zlSees, zlRefused })
+
+  // A session's links are whatever its writer put in the manifest: 赵六 hangs one of theirs on the 账单 Issue by its id.
+  const probe = await write(zl, manifest({ workspace_id: 'ws_zhaoliu', project_id: project, issue_id: issue, title: '赵六挂到别人 Issue 上的会话' }), [
+    { type: 'message', role: 'user', text: '看看能不能读到这条 Issue 的标题。' }
+  ])
+  const asZl = (path: string) => fetch(board + path, { headers: { cookie: cookies.zhaoliu } }).then(r => r.json())
+  const one = await asZl('/v1/org/sessions/' + probe)
+  const listed = await asZl('/v1/org/sessions?mine=1')
+  step('赵六 can hang their own session on 账单\'s Issue by its id and read the session, but the board does not hand them the project\'s name or the Issue\'s title',
+    one.session?.id === probe && Object.keys(one.projects ?? {}).length === 0 && Object.keys(one.issues ?? {}).length === 0 &&
+    Object.keys(listed.projects ?? {}).length === 0 && Object.keys(listed.issues ?? {}).length === 0 && !JSON.stringify([one, listed]).includes('账单导出改成分页'), { one, listed })
   failed = false
 } catch (e) {
   step('scenario ran to the end', false, String((e as Error).stack ?? e))
