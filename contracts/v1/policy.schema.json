@@ -138,6 +138,13 @@
                 "max_concurrent_runtimes": { "type": "integer", "minimum": 0 },
                 "idle_timeout_min": { "type": "integer", "minimum": 0 }
               }
+            },
+            "permission": {
+              "type": "object",
+              "description": "ADR 0018: the loosest permission tier a member's executors may run org work at; the Alcove plugin hands it to Alcove as PRECINCT_PERMISSION_MAX. Absent is workspace.",
+              "properties": {
+                "max": { "enum": ["read-only", "ask", "workspace", "full"], "default": "workspace" }
+              }
             }
           }
         },
