@@ -172,7 +172,7 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     workspace_id: r.workspace_id, project_id: r.project_id, issue_id: r.issue_id,
     kind: r.kind, runtime: r.runtime, executor: r.executor, mode: r.mode, model: r.model, title: r.title,
     status: r.status, usage: r.usage, started_at: iso(r.started_at), ended_at: iso(r.ended_at),
-    length: Number(r.length), bytes: Number(r.bytes), summary: r.summary, ner_state: r.ner_state, ner_hits: r.ner_hits,
+    length: Number(r.length), bytes: Number(r.bytes), summary: r.summary, summary_seq: r.summary_seq == null ? undefined : Number(r.summary_seq), ner_state: r.ner_state, ner_hits: r.ner_hits,
     member_left: !!r.member_left, member_name: r.member_name, scope_project: r.scope_project, pr: r.pr, created_at: iso(r.created_at), updated_at: iso(r.updated_at),
     purged_at: iso(r.purged_at), purge_reason: r.purge_reason
   })
@@ -374,11 +374,11 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       const sumEv = summary ? events[summary.seq - first] : undefined
       const sumText = sumEv ? noNul(sumEv.type === 'compaction' ? sumEv.text : reportText(sumEv)) : null
       const hitsJson = JSON.stringify(hits)
-      await c.query(`UPDATE sessions SET length = $2, bytes = bytes + $3, summary = COALESCE($4, summary),
+      await c.query(`UPDATE sessions SET length = $2, bytes = bytes + $3, summary = COALESCE($4, summary), summary_seq = CASE WHEN $4::text IS NULL THEN summary_seq ELSE $8 END,
           ner_state = CASE WHEN $5 THEN ner_state ELSE 'skipped' END, pr = COALESCE($7::jsonb, pr),
           ner_hits = (SELECT COALESCE(jsonb_object_agg(k, COALESCE((ner_hits->>k)::int, 0) + COALESCE((($6::jsonb)->>k)::int, 0)), '{}'::jsonb)
             FROM (SELECT jsonb_object_keys(ner_hits) AS k UNION SELECT jsonb_object_keys($6::jsonb)) ks),
-          updated_at = now() WHERE id = $1`, [id, last, stored.length, sumText, ner, hitsJson, pr ? JSON.stringify(pr) : null])
+          updated_at = now() WHERE id = $1`, [id, last, stored.length, sumText, ner, hitsJson, pr ? JSON.stringify(pr) : null, sumEv ? sumEv.seq : null])
       return { length: last, segment: { segment_id: segmentId, offset, first_seq: first, last_seq: last, sha256: sha, request_sha256: sha256(data) } }
     }))
     return reply.code(200).send(result)
@@ -501,7 +501,31 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     if (b.now !== undefined && (typeof b.now !== 'string' || Number.isNaN(Date.parse(b.now)))) throw new HttpError(400, 'invalid_request', 'now must be a timestamp')
     return sweepSessions(db, blobs, b.now ? new Date(b.now) : new Date())
   })
+
+  // ---------- as a source of knowledge (ADR 0013 第 8 节) ----------
+  /**
+   * The text of a session's range from its stored (masked) search text: every kind for a member who may read it all,
+   * only summaries and reports for the org bot (what it may read). At most EXCERPT_MAX characters.
+   */
+  async function excerpt(q: Queryable, id: string, from: number, to: number, summariesOnly: boolean) {
+    const rows = (await q.query(`SELECT seq, kind, text FROM session_text WHERE session_id = $1 AND seq BETWEEN $2 AND $3
+      ${summariesOnly ? "AND kind IN ('compaction', 'report')" : ''} ORDER BY seq`, [id, from, to])).rows
+    let out = ''
+    for (const r of rows) {
+      const label = { message: '消息', tool: '工具', compaction: '压缩摘要', report: '报告' }[r.kind as string] ?? r.kind
+      const line = `#${r.seq} ${label}：${r.text}\n`
+      // What does not fit is cut, not dropped: a range whose first entry alone is longer still shows its beginning.
+      if (out.length + line.length > EXCERPT_MAX) { out += line.slice(0, Math.max(0, EXCERPT_MAX - out.length)) + '…（摘录到此截断）\n'; break }
+      out += line
+    }
+    return out.trimEnd()
+  }
+  const memberReader = (user: string): Reader => ({ kind: 'member', user, device: '' })
+  return { access, auditRead, load, excerpt, memberReader, botReader: { kind: 'bot', user: 'org:bot' } as Reader }
 }
+export type SessionReaders = ReturnType<typeof registerSessions>
+export type { Reader }
+const EXCERPT_MAX = 8000
 
 /**
  * Removes a session's events, attachments and search text and keeps its row as the stub. The bytes go from the blob

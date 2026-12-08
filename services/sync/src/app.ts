@@ -111,14 +111,6 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
   }
 
   registerProjectRevisions(app, { db, blobs, isService, orgAuth })
-  registerKnowledge(
-    app,
-    db,
-    (req) => {
-      if (!isService(req)) throw new HttpError(401, 'unauthorized', 'service token required')
-    },
-    (req) => String(req.headers['x-cloister-on-behalf-of'] ?? '')
-  )
 
   /** Raw body as a buffer, at most `max` bytes. */
   async function rawBody(req: FastifyRequest, max: number): Promise<Buffer> {
@@ -133,7 +125,16 @@ export function buildApp({ cfg, db, events, blobs }: AppDeps) {
     return Buffer.concat(parts)
   }
 
-  registerSessions(app, { cfg, db, blobs, orgAuth, isService, validate: body, rawBody })
+  const sessionReaders = registerSessions(app, { cfg, db, blobs, orgAuth, isService, validate: body, rawBody })
+  registerKnowledge(
+    app,
+    db,
+    (req) => {
+      if (!isService(req)) throw new HttpError(401, 'unauthorized', 'service token required')
+    },
+    (req) => String(req.headers['x-cloister-on-behalf-of'] ?? ''),
+    sessionReaders
+  )
 
   // ---------- leases ----------
   const iso = (d: Date) => new Date(d).toISOString()

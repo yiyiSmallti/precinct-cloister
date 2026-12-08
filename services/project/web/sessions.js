@@ -151,9 +151,10 @@ export async function showSession(main, ctx, id) {
   const transcript = h('ol', { class: 'transcript', 'aria-label': '会话记录' })
   const side = h('aside', { class: 'session-side', 'aria-label': '摘要、审批与产物' })
   const more = h('div', { class: 'more-rows' })
+  const pick = suggestForm(ctx, s, transcript)
   const view = h('section', { class: 'session-view', 'aria-label': '会话' },
     header(ctx, s, data),
-    h('div', { class: 'session-body' }, h('div', { class: 'session-main' }, transcript, more), side))
+    h('div', { class: 'session-body' }, h('div', { class: 'session-main' }, pick, transcript, more), side))
   main.replaceChildren(view)
 
   async function page() {
@@ -182,6 +183,62 @@ export async function showSession(main, ctx, id) {
     drawSide(ctx, side, s, events)
   }
   await page()
+}
+
+/**
+ * 「提为知识」 (ADR 0013 第 8 节): the member picks a range of this session — clicking an entry's number sets where it
+ * starts, a second click where it ends — names the knowledge entry it belongs in and sends it. The org bot drafts a
+ * pending revision from it, with this range as its source; nothing becomes knowledge until it is approved on 知识.
+ */
+function suggestForm(ctx, s, transcript) {
+  const { h, api } = ctx
+  const say = (text, tone) => (ctx.toast ? ctx.toast(text, tone) : (status.textContent = text))
+  let id = crypto.randomUUID()
+  const num = (name, label) => h('label', {}, label, h('input', { type: 'number', min: '1', step: '1', name, class: 'seq-input', oninput: mark }))
+  const from = num('from_seq', '从第'), to = num('to_seq', '到第')
+  const target = h('input', { type: 'text', name: 'target', maxlength: '256', placeholder: '知识条目，例如 faq/报价', 'aria-label': '知识条目' })
+  const noteBox = h('textarea', { name: 'note', rows: '2', maxlength: '4000', placeholder: '想沉淀什么（可不填）', 'aria-label': '说明' })
+  const status = h('p', { class: 'help', role: 'status' })
+  const form = h('form', { class: 'suggest-form', hidden: true, 'aria-label': '提为知识',
+    onsubmit: async (e) => {
+      e.preventDefault()
+      const a = Number(from.querySelector('input').value), b = Number(to.querySelector('input').value || a)
+      if (!(a >= 1) || !(b >= a)) return say('先点会话记录里的条目编号，选出起止条目', 'danger')
+      if (!target.value.trim()) return say('写上要整理进哪个知识条目', 'danger')
+      try {
+        await api('POST', '/v1/org/knowledge/suggestions', { id, session_id: s.id, from_seq: a, to_seq: b, target: target.value.trim(), note: noteBox.value })
+        id = crypto.randomUUID()
+        status.textContent = `已交给总 bot：第 ${a}–${b} 条，条目「${target.value.trim()}」。它起草的修订会出现在「知识」页签等评审。`
+        say('已提为知识，等总 bot 起草')
+      } catch (err) {
+        if (!ctx.unauthorized(err)) say('没有提交：' + err.message, 'danger')
+      }
+    } },
+    h('p', { class: 'help', text: '点会话记录里条目左边的编号选起点，再点一次选终点。总 bot 会据此起草一条知识修订，评审通过前不会成为知识。' }),
+    h('div', { class: 'row' }, from, to, target),
+    noteBox,
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit', text: '交给总 bot 起草' }),
+      h('button', { class: 'btn quiet', type: 'button', text: '取消', onclick: () => { form.hidden = true; toggle.setAttribute('aria-expanded', 'false'); mark() } })),
+    status)
+  const toggle = h('button', { class: 'btn', type: 'button', 'aria-expanded': 'false', text: '提为知识',
+    onclick: () => { form.hidden = !form.hidden; toggle.setAttribute('aria-expanded', String(!form.hidden)); mark() } })
+  function mark() {
+    const a = Number(from.querySelector('input').value), b = Number(to.querySelector('input').value || a)
+    for (const el of transcript.querySelectorAll('.ev')) {
+      const n = Number(el.dataset.seq)
+      el.classList.toggle('picked', !form.hidden && a >= 1 && n >= a && n <= b)
+    }
+  }
+  transcript.addEventListener('click', (e) => {
+    const seq = e.target.closest?.('.seq')
+    if (!seq || form.hidden) return
+    const n = Number(seq.closest('.ev')?.dataset.seq)
+    if (!(n >= 1)) return
+    const fi = from.querySelector('input'), ti = to.querySelector('input')
+    if (!fi.value || ti.value) { fi.value = String(n); ti.value = '' } else if (n < Number(fi.value)) { ti.value = fi.value; fi.value = String(n) } else ti.value = String(n)
+    mark()
+  })
+  return h('div', { class: 'suggest' }, h('div', { class: 'row' }, toggle), form)
 }
 
 function header(ctx, s, names) {

@@ -45,7 +45,8 @@ export async function showKnowledge(main, { h, api, toast, unauthorized }) {
       h('div', { class: 'release-repo' },
         h('p', { text: r.reason }),
         h('p', { class: 'release-note', text: '由 ' + r.author + (Number.isNaN(+at) ? '' : ' 于 ' + at.toLocaleString('zh-CN')) + ' 提交' }),
-        r.changed_since_write && h('span', { class: 'chip', 'data-tone': 'stuck', text: '内容已在提交后变化' })),
+        r.changed_since_write && h('span', { class: 'chip', 'data-tone': 'stuck', text: '内容已在提交后变化' }),
+        r.source_count > 0 && h('span', { class: 'chip', text: `来源：${r.source_count} 段会话` })),
       detail)
     return article
   }
@@ -71,10 +72,28 @@ export async function showKnowledge(main, { h, api, toast, unauthorized }) {
     const actions = d.revision.state === 'proposed' && mayReview && h('div', { class: 'knowledge-actions' },
       h('button', { class: 'btn primary', text: '批准', onclick: () => decide(r, 'approve') }),
       h('button', { class: 'btn danger', text: '驳回', onclick: () => decide(r, 'reject') }))
-    detail.replaceChildren(
+    // replaceChildren would print a false or null as text: only what is there goes in.
+    detail.replaceChildren(...[
       d.changed_since_write && note('这一条提交之后，条目又被改过：批准会用下面右侧的内容整份替换现在的内容。'),
       h('div', { class: 'knowledge-diff' }, pane(d.current ? '现在的内容' : '现在没有这个条目', d.current?.content), pane('提交的内容', d.revision.content)),
-      actions || (d.revision.state === 'proposed' && note('需要知识评审权限才能批准或驳回，请联系组织管理员。')))
+      sources(d.sources ?? []),
+      actions || (d.revision.state === 'proposed' && note('需要知识评审权限才能批准或驳回，请联系组织管理员。'))].filter(Boolean))
+  }
+
+  // ADR 0013 第 8 节: where the revision came from. Everyone reviewing sees the excerpt; the session itself opens only
+  // for whoever may read it — the others see 「只能看摘录」 and no address.
+  function sources(list) {
+    if (!list.length) return null
+    return h('section', { class: 'knowledge-sources', 'aria-label': '来源' },
+      h('h3', { text: '来源' }),
+      ...list.map((s) => h('div', { class: 'knowledge-source', 'data-can-open': s.can_open ? 'true' : 'false' },
+        h('p', { class: 'release-note' },
+          s.can_open
+            ? h('a', { href: '#/s/' + encodeURIComponent(s.session_id), class: 'source-link', text: `会话「${s.session_title || s.session_id}」第 ${s.from_seq}–${s.to_seq} 条` })
+            : h('span', { text: `一段会话的第 ${s.from_seq}–${s.to_seq} 条` }),
+          h('span', { text: s.from === 'suggestion' ? '（成员在会话里提为知识）' : '（总 bot 读的会话摘要）' }),
+          !s.can_open && h('span', { class: 'chip', text: '你没有这个会话的查看权限，只能看摘录' })),
+        h('pre', { class: 'excerpt', text: s.excerpt }))))
   }
 
   async function decide(r, action) {

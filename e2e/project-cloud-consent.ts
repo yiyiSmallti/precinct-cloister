@@ -23,3 +23,13 @@ export async function chooseCloud(databaseUrl: string, issueId: string, assignee
     await db.end()
   }
 }
+
+/** The browser decision 「在这台设备上开始」 for an external receiver (the same implementation as the board's POST). */
+export async function chooseReceiver(databaseUrl: string, offerId: string, assignee: string, receiver: string) {
+  const db = connect(databaseUrl)
+  try {
+    return await decideOffer(db, new Flow(new EventHub(db, databaseUrl)), offerId, assignee, receiver, 'start')
+  } finally {
+    await db.end()
+  }
+}
