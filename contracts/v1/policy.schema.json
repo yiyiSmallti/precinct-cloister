@@ -223,7 +223,29 @@
             "allowed": { "description": "Allowlist; empty means unrestricted.", "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_ref" } },
             "required": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/package_ref" } },
             "require_signature": { "type": "boolean" },
-            "org_public_keys": { "description": "Ed25519 public keys (base64) trusted for org-signed packages (Dovetail SPEC 2).", "type": "array", "items": { "type": "string" } }
+            "org_public_keys": { "description": "Ed25519 public keys (base64) trusted for org-signed packages (Dovetail SPEC 2) and for the bots alcove_bots.bots distributes (Charter ADR 0012 design 8).", "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "alcove_bots": {
+          "description": "Bots on members' Alcove (Charter ADR 0012 design 8). enabled and import hold back the member's own brains (bots they made or imported); devices keeps every bot's work to the member's own devices; bots are the organisation's bots, each a .alcovebot signed with a key of alcove_plugins.org_public_keys, offered on the member's add-contact page with source 组织.",
+          "type": "object",
+          "properties": {
+            "enabled": { "description": "false: the member's own bots (made or imported) do not run on their devices and show as disabled; first-party and the organisation's bots are not affected.", "type": "boolean", "default": true },
+            "import": { "description": "deny: no .alcovebot can be imported.", "enum": ["allow", "deny"], "default": "allow" },
+            "devices": { "description": "own: bots work only on the member's own devices (the bot's home and same-account devices), never on devices only paired with a code.", "enum": ["all", "own"], "default": "all" },
+            "bots": {
+              "description": "The bots the organisation distributes. The whole policy reaches Alcove only within 1 MiB: past that the cloister plugin leaves bots out and sets bots_error, the other rules still apply.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["package", "sig"],
+                "properties": {
+                  "package": { "description": "The .alcovebot (zip of bot.json, SOUL.md, skills/, scripts/, examples/; no memory/ or home/), base64; at most 512 KiB before encoding.", "type": "string", "contentEncoding": "base64", "maxLength": 699052 },
+                  "sig": { "description": "Ed25519 signature (base64) over the SHA-256 of the decoded package.", "type": "string" }
+                }
+              }
+            },
+            "bots_error": { "description": "Set by the cloister plugin on the device, never by Cloister: why bots did not come with this policy (it would not fit 1 MiB).", "type": "string" }
           }
         },
         "dsh_bundles": {
