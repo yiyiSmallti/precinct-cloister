@@ -501,6 +501,26 @@
               }
             },
             {
+              "description": "ADR 0013 第 8 节: the Issue completed (its delivery was accepted). Reaches the org bot only, with the summaries of the Issue's sessions.",
+              "type": "object",
+              "required": ["expected_ticket_id", "kind"],
+              "properties": {
+                "expected_ticket_id": {
+                  "anyOf": [
+                    { "$ref": "common.schema.json#/$defs/id" },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": { "const": "issue.completed" },
+                "title": {
+                  "type": "string",
+                  "maxLength": 1024
+                }
+              }
+            },
+            {
               "type": "object",
               "required": ["expected_ticket_id", "kind", "text"],
               "properties": {
@@ -1469,6 +1489,11 @@
         "summary": {
           "description": "The last compaction summary or report, as text.",
           "type": "string"
+        },
+        "summary_seq": {
+          "description": "1.11.0: the seq of the event the summary was taken from, so the org bot (which reads summaries, not events) can cite the range it drew from.",
+          "type": "integer",
+          "minimum": 1
         },
         "ner_state": {
           "description": "done: every stored segment went through server-side NER; skipped: at least one did not (NER off by policy, no detector configured, or the detector failed).",

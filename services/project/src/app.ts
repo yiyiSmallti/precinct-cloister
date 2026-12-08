@@ -179,6 +179,24 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return syncCall('POST', `/internal/v1/sync/knowledge/revisions/${encodeURIComponent(id)}/${action}`, actor, {})
   })
 
+  // ADR 0013 第 8 节「提为知识」: a member picks a range of a session they may read in full and the knowledge entry it
+  // belongs in. bothost asks sync (in the member's name: it checks the session access and audits the read) and passes it
+  // to the org bot, which drafts the pending revision; nothing here writes knowledge.
+  app.post('/v1/org/knowledge/suggestions', async (req, reply) => {
+    const actor = await user(req)
+    const b = (req.body ?? {}) as Record<string, unknown>
+    const r = await fetch(cfg.bothostUrl + '/internal/v1/bot/knowledge/suggestions', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + cfg.serviceToken, 'content-type': 'application/json' },
+      body: JSON.stringify({ member: actor, id: b.id, session_id: b.session_id, from_seq: b.from_seq, to_seq: b.to_seq, target: b.target,
+        ...(typeof b.note === 'string' && b.note.trim() ? { note: b.note.trim() } : {}) }),
+      signal: AbortSignal.timeout(15000)
+    })
+    const json = await r.json().catch(() => undefined)
+    if (r.status >= 400) throw new Problem([400, 403, 404, 409].includes(r.status) ? r.status : 502, json?.message ?? 'knowledge suggestion failed')
+    return reply.code(202).send(json)
+  })
+
   // ADR 0013 S3: the board's 会话 pages. sync decides who sees what and audits every read of someone else's session;
   // this only forwards in the signed-in member's name, passes sync's answer through (403 stays 403) and adds the
   // names of the projects and Issues the sessions hang on, for the rows to show.

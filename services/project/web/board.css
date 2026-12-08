@@ -532,3 +532,19 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
   .session-body { grid-template-columns: minmax(0, 1fr); }
   .session-side { position: static; order: -1; }
 }
+
+/* ADR 0013 S4: 「提为知识」 in the session view, and sources on the 知识 tab. */
+.suggest { margin-bottom: 12px; display: grid; gap: 8px; }
+.suggest-form { display: grid; gap: 8px; padding: 12px 14px; background: var(--paper); border: 1px solid var(--line); border-radius: 10px; }
+.suggest-form .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.suggest-form label { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink2); }
+.suggest-form .seq-input { width: 6em; }
+.suggest-form input[name=target] { flex: 1 1 16em; min-width: 12em; }
+.suggest-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.suggest-form:not([hidden]) ~ .transcript .ev .seq, .session-main:has(.suggest-form:not([hidden])) .ev .seq { cursor: pointer; text-decoration: underline dotted; }
+.ev.picked { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.knowledge-sources { margin-top: 12px; display: grid; gap: 10px; }
+.knowledge-source { border-left: 3px solid var(--line); padding-left: 10px; }
+.knowledge-source[data-can-open=false] { border-left-color: color-mix(in srgb, var(--ink3) 50%, var(--line)); }
+.knowledge-source .release-note { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.knowledge-source pre.excerpt { white-space: pre-wrap; word-break: break-word; max-height: 18em; overflow: auto; margin: 4px 0 0; }

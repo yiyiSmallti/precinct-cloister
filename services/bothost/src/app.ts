@@ -422,7 +422,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     onCloudLeft: user => { orch('DELETE', `/internal/v1/daily/${encodeURIComponent(user)}`).catch(e => app.log.warn(`stop daily runner of ${user}: ${(e as Error).message}`)) }
   })
 
-  const project = registerProject(app, { cfg, db, bot, orch, body, serviceAuth, deviceAuth, validateTask: spec => contracts.validate('task-spec', spec) })
+  const project = registerProject(app, { cfg, db, bot, orch, syncAs, body, serviceAuth, deviceAuth, validateTask: spec => contracts.validate('task-spec', spec) })
 
   // ---------- watchdog (internal: service token) ----------
   // The watchdog paused one of the user's cloud tasks (task_id), or found one of their bot's tickets going nowhere

@@ -815,7 +815,13 @@ export class DailyHost {
         // ADR 0008: always a pending revision; members with knowledge.review approve it. No write skips review.
         if (!(await this.orgCaps()).knowledge_write) throw new RpcError(E.unsupported, 'the org bot may not write knowledge')
         for (const k of ['id', 'target', 'content', 'reason']) if (typeof p[k] !== 'string') throw new RpcError(E.params, `${k} is required`)
-        const r = await this.d.syncAs(ORG_BOT, 'POST', '/v1/sync/knowledge/revisions', { id: p.id, target: p.target, content: p.content, reason: p.reason })
+        // ADR 0013 第 8 节: the session ranges it drew from; sync checks them and copies their excerpts.
+        if (p.sources !== undefined && !Array.isArray(p.sources)) throw new RpcError(E.params, 'sources is a list of session ranges')
+        const r = await this.d.syncAs(ORG_BOT, 'POST', '/v1/sync/knowledge/revisions', { id: p.id, target: p.target, content: p.content, reason: p.reason,
+          ...(Array.isArray(p.sources) ? { sources: p.sources } : {}) }).catch((e: any) => {
+          if (e?.status === 400 || e?.status === 403) throw new RpcError(E.params, e.message)
+          throw e
+        })
         if (!r || typeof r.revision !== 'string') throw new RpcError(E.retry, 'sync did not accept the knowledge revision')
         return { revision: r.revision }
       }

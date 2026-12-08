@@ -102,6 +102,11 @@ export type ProjectCommand = {
     }
   | {
       expected_ticket_id: string | null
+      kind: 'issue.completed'
+      title?: string
+    }
+  | {
+      expected_ticket_id: string | null
       kind: 'issue.notify'
       text: string
     }
@@ -935,6 +940,10 @@ export interface Session {
    * The last compaction summary or report, as text.
    */
   summary?: string
+  /**
+   * 1.11.0: the seq of the event the summary was taken from, so the org bot (which reads summaries, not events) can cite the range it drew from.
+   */
+  summary_seq?: number
   /**
    * done: every stored segment went through server-side NER; skipped: at least one did not (NER off by policy, no detector configured, or the detector failed).
    */

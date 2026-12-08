@@ -189,6 +189,9 @@ export class Flow {
       await c.query('SELECT sync_discard_project_proposals($1,$1,$2)', [i.project_id, i.id])
     await this.record(c, i, outcome === 'merged' ? 'completed' : 'closed', outcome, actor, detail)
     await this.notice(c, i, i.creator, outcome === 'merged' ? '已完成' : '已关闭')
+    // ADR 0013 第 8 节: the org bot hears of every completed Issue, however it was delivered (cloud, device or external
+    // receiver), with its sessions' summaries, and may draft knowledge from them.
+    if (outcome === 'merged') await this.command(c, i, 'issue.completed', 'project', { title: i.title })
     // ADR 0008 决定 3: downstream Issues blocked on this one unblock once every blocker is done.
     if (outcome === 'merged') {
       const dependents = (
