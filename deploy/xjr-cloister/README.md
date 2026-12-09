@@ -44,6 +44,7 @@ ssh -F /path/to/ssh-config xjr \
 tar --disable-copyfile --no-xattrs --no-acls --exclude=node_modules -czf - \
   package.json package-lock.json contracts fake/package.json e2e/package.json \
   services/access services/project services/sync services/bothost \
+  services/gitea-mcp/instance.mjs deploy/xjr-cloister/instance.json \
   deploy/xjr-cloister/compose.yaml deploy/xjr-cloister/launch.sh |
   ssh -F /path/to/ssh-config xjr 'sudo /srv/cloister/release.sh project'
 ```
