@@ -71,6 +71,11 @@ jobs:
         run: npm run e2e:invite
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Member claims (Charter ADR 0012 B7)
+        if: always()
+        run: npm run e2e:member-claim
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: Sync and leases (M2)
         if: always()
         run: npm run e2e:sync

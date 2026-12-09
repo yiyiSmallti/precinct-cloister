@@ -5,7 +5,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
 import { audit } from './audit.ts'
 import type { Config } from './config.ts'
-import { id, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
+import { id, rawPublicKey, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
 import { decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
 import { registerDirectory } from './directory.ts'
@@ -47,6 +47,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   const app = Fastify({ logger: process.env.LOG_LEVEL ? { level: process.env.LOG_LEVEL } : false, bodyLimit: 1 << 20 })
   const contracts = loadContracts()
   const signer = new TokenSigner(cfg.signingKeyPem)
+  const claimKey = rawPublicKey(signer.publicKey)
 
   const body = <T = any>(req: FastifyRequest, ref: string): T => {
     const r = contracts.validate(ref, req.body ?? {})
@@ -356,7 +357,42 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
     reply.header('etag', `"${snap.policy_version}"`)
     if (req.headers['if-none-match'] === `"${snap.policy_version}"`) return reply.code(304).send()
-    return snap
+    // The keys member claims are checked with (POST /v1/access/member-claim) come with the policy: the device
+    // fetched it over its org_token, so they are the organisation's.
+    return { ...snap, member_claim_keys: [claimKey] }
+  })
+
+  // ---------- member claims (Charter ADR 0012 design 8, B7) ----------
+  // What the member's Alcove shows its other devices to prove which organisation and member it belongs to. The
+  // first claim binds the device to that Alcove's mesh identity; a claim for another one is refused, and a mesh
+  // device already bound to another device in use cannot be claimed (the partial unique index, migration 013).
+  app.post('/v1/access/member-claim', async req => {
+    const a = await orgAuth(req)
+    const b = body<{ mesh_device_id: string; mesh_public_key: string }>(req, 'api#/$defs/member_claim_request')
+    const conflict = (why: string) => new HttpError(409, 'mesh_binding_conflict', why)
+    const row = await tx(db, async c => {
+      const d = (await c.query('SELECT state, org_user_id, mesh_device_id, mesh_public_key FROM devices WHERE device_id = $1 FOR UPDATE', [a.device])).rows[0]
+      if (!d || d.state === 'revoked' || d.state === 'rejected') throw new HttpError(401, 'revoked', `device ${d?.state ?? 'unknown'}`, { wipe: true })
+      if (d.state !== 'approved') throw new HttpError(403, 'device_pending', 'device awaits approval')
+      if (d.mesh_device_id == null) {
+        const taken = (await c.query("SELECT 1 FROM devices WHERE mesh_device_id = $1 AND device_id <> $2 AND state NOT IN ('revoked', 'rejected')", [b.mesh_device_id, a.device])).rowCount
+        if (taken) throw conflict('this Alcove device is bound to another device of the organization')
+        await c.query('UPDATE devices SET mesh_device_id = $2, mesh_public_key = $3 WHERE device_id = $1', [a.device, b.mesh_device_id, b.mesh_public_key])
+        await audit(c, { origin: 'access', actor: d.org_user_id, action: 'device.mesh_bind', resource: `device:${a.device}`, reason: `mesh device ${b.mesh_device_id}` })
+      }
+      return d
+    }).catch(e => {
+      // Two devices binding one mesh id at once: the loser hits the unique index.
+      if (e?.code === '23505') throw conflict('this Alcove device is bound to another device of the organization')
+      throw e
+    })
+    if (row.mesh_device_id != null && (row.mesh_device_id !== b.mesh_device_id || row.mesh_public_key !== b.mesh_public_key)) {
+      await audit(db, { origin: 'access', actor: row.org_user_id, action: 'member.claim', resource: `device:${a.device}`, result: 'denied', reason: `bound to mesh device ${row.mesh_device_id}, asked for ${b.mesh_device_id}` })
+      throw conflict('this device is bound to another Alcove device; leave the organization and join again from that one')
+    }
+    const now = Math.floor(Date.now() / 1000), exp = now + (cfg.memberClaimTtlS ?? 12 * 3600)
+    const claim = signer.signMemberClaim({ v: 1, iss: 'cloister', org_id: cfg.orgId, org_user_id: row.org_user_id, device_id: a.device, mesh_device_id: b.mesh_device_id, mesh_public_key: b.mesh_public_key, iat: now, exp })
+    return { claim, expires_at: new Date(exp * 1000).toISOString() }
   })
 
   app.get('/v1/access/stream', async (req, reply) => {

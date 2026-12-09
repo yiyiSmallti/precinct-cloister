@@ -28,6 +28,10 @@ export interface PolicySnapshot {
    */
   issued_at: string
   /**
+   * Ed25519 public keys (standard base64 of the 32 raw bytes) that sign member claims (POST /v1/access/member-claim; Charter ADR 0012 design 8, B7). Alcove checks a peer device's claim against these before it shares the organisation's bots with it. Set by Cloister, never by an admin.
+   */
+  member_claim_keys?: string[]
+  /**
    * Which layer versions this snapshot was merged from.
    */
   layers?: {
