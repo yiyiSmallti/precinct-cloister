@@ -9,8 +9,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httputil"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/daily"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/orch"
@@ -276,8 +280,54 @@ func (a *API) Handler() http.Handler {
 		w.WriteHeader(200)
 		_, _ = w.Write(buf.Bytes())
 	}))
+	mux.HandleFunc("/internal/v1/tasks/{id}/preview/{rest...}", a.auth(a.servePreview))
+	mux.HandleFunc("/internal/v1/tasks/{id}/preview", a.auth(a.servePreview))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "not_found", "message": "no route " + r.Method + " " + r.URL.Path})
 	})
 	return mux
+}
+
+// servePreview proxies controlled inbound HTTP preview requests into a running task's
+// Unix socket (/run/cloister/gw/preview.sock inside the sandbox). The sandbox remains
+// loopback-only with no outbound network and no external debug ports.
+func (a *API) servePreview(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sockPath, err := a.M.PreviewSocket(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	prefix := "/internal/v1/tasks/" + id + "/preview"
+	targetPath := strings.TrimPrefix(r.URL.Path, prefix)
+	if targetPath == "" {
+		targetPath = "/"
+	}
+	if !strings.HasPrefix(targetPath, "/") {
+		targetPath = "/" + targetPath
+	}
+	proxy := &httputil.ReverseProxy{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+			ResponseHeaderTimeout: 30 * time.Second,
+		},
+		Director: func(req *http.Request) {
+			req.URL.Scheme = "http"
+			req.URL.Host = "sandbox.preview"
+			req.URL.Path = targetPath
+			req.URL.RawPath = ""
+			// Never forward internal Cloister service credentials into the sandbox.
+			req.Header.Del("Authorization")
+		},
+		ErrorHandler: func(rw http.ResponseWriter, _ *http.Request, proxyErr error) {
+			writeJSON(rw, http.StatusBadGateway, map[string]string{
+				"error":   "preview_bad_gateway",
+				"message": proxyErr.Error(),
+			})
+		},
+	}
+	proxy.ServeHTTP(w, r)
 }

@@ -715,6 +715,7 @@ function round(d, latest) {
     h('div', { class: 'top' }, h('b', { text: `第 ${d.round} 轮` }), chip(DELIVERY[d.state] ?? [d.state]), ci,
       h('div', { class: 'row' },
         d.kind === 'file' && ref.proposal_id && h('button', { class: 'btn', text: S.diff?.delivery === d.id ? '收起差异' : '查看文件差异', onclick: () => toggleDiff(d) }),
+        d.kind === 'code' && d.preview_state === 'ready' && /^https?:\/\//.test(d.preview_url ?? '') && h('a', { class: 'btn', href: d.preview_url, target: '_blank', rel: 'noopener noreferrer', text: '打开预览' }),
         d.kind === 'code' && /^https?:\/\//.test(ref.url ?? '') && h('a', { class: 'btn primary', href: ref.url, target: '_blank', rel: 'noopener noreferrer', text: '在 Gitea 打开 PR' }))),
     body)
 }

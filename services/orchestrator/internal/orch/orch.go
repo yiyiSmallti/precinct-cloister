@@ -71,6 +71,7 @@ type run struct {
 	h         executor.Handle
 	gw        *gateway.Gateway
 	dir       string // TaskDir/<run id>
+	sockDir   string // shared host<->sandbox socket dir mounted at /run/cloister/gw
 	secrets   string // SecretsRoot/<run id>
 	cancel    context.CancelFunc
 	stopping  bool
@@ -305,6 +306,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	if sp.Project == nil {
 		go m.renewLease(rctx, t.TaskID)
 	}
+	r.sockDir = sock
 	if r.gw, err = gateway.Start(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams); err != nil {
 		return fmt.Errorf("gateway: %w", err)
 	}
@@ -313,6 +315,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		"CLOISTER_TASK_ID=" + t.TaskID, "CLOISTER_SESSION_ID=" + t.SessionID,
 		"CLOISTER_TASK_FILE=" + executor.HomeMount + "/.cloister/task.json",
 		"CLOISTER_SECRETS_DIR=" + executor.SecretsMount, "CLOISTER_GATEWAY_SOCKET=" + executor.SocketMount + "/api.sock",
+		"CLOISTER_PREVIEW_SOCKET=" + executor.SocketMount + "/preview.sock",
 		"DSH_PROFILE=" + sp.Profile, "DSH_VERSION=" + sp.DshVersion,
 	}
 	wrapper := ""
@@ -761,6 +764,34 @@ func (m *Manager) task(ctx context.Context, id string) (*store.Task, error) {
 }
 
 func (m *Manager) Task(ctx context.Context, id string) (*store.Task, error) { return m.task(ctx, id) }
+
+// RegisterPreviewSocketForTest binds a host socket directory to a synthetic running task for tests.
+func (m *Manager) RegisterPreviewSocketForTest(id, sockDir string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs[id] = &run{id: id, sockDir: sockDir}
+}
+
+// PreviewSocket returns the host path to a running task's preview Unix socket.
+// Returns 404 when the task is not running and 503 when the sandbox has not opened preview.sock.
+func (m *Manager) PreviewSocket(id string) (string, error) {
+	m.mu.Lock()
+	r := m.runs[id]
+	var sockDir string
+	if r != nil && !r.stopping {
+		sockDir = r.sockDir
+	}
+	m.mu.Unlock()
+	if sockDir == "" {
+		return "", &Error{Status: 404, Code: "not_running", Msg: "task is not running"}
+	}
+	sockPath := filepath.Join(sockDir, "preview.sock")
+	info, err := os.Stat(sockPath)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return "", &Error{Status: 503, Code: "preview_unavailable", Msg: "session preview socket is not listening"}
+	}
+	return sockPath, nil
+}
 
 // Recover cleans up after a previous process: sandboxes are removed and their tasks marked failed.
 func (m *Manager) Recover(ctx context.Context) error {

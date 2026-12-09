@@ -1,10 +1,18 @@
 import { type Client, Flow, lockIssue } from './flow.ts'
 import { deliver, nextRound } from './deliveries.ts'
 import type { GiteaEvent } from './gitea-events.ts'
+import type { PreviewConfig } from './config.ts'
+import { reconcileDeliveryPreview } from './previews.ts'
 
 // Gitea owns the PR head and its approval/CI state. The worker's ready report alone
 // cannot advance a code Issue or resurrect a rejected/merged head.
-export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent, forgeUrl = process.env.GITEA_PUBLIC_URL || process.env.GITEA_URL) {
+export async function applyGiteaEvent(
+  c: Client,
+  flow: Flow,
+  e: GiteaEvent,
+  forgeUrl = process.env.GITEA_PUBLIC_URL || process.env.GITEA_URL,
+  preview?: PreviewConfig
+) {
   const i = await lockIssue(c, e.project_id, e.issue_id)
   if (
     i.kind !== 'code' ||
@@ -31,11 +39,15 @@ export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent, forg
     )
   ).rows[0]
   if (!d || ((e.type === 'opened' || e.type === 'sync') && d.reference.sha !== e.sha)) {
-    if (d)
-      await c.query(
-        "UPDATE deliveries SET state='changes_requested' WHERE id=$1 AND state IN ('approved','open')",
-        [d.id]
-      )
+    if (d) {
+      const superseded = (
+        await c.query(
+          "UPDATE deliveries SET state='changes_requested' WHERE id=$1 AND state IN ('approved','open') RETURNING *",
+          [d.id]
+        )
+      ).rows[0]
+      if (superseded) await reconcileDeliveryPreview(c, i, superseded, preview)
+    }
     await deliver(c, flow, i, await nextRound(c, i), e.id, ref)
     d = (
       await c.query(
@@ -76,4 +88,7 @@ export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent, forg
       await flow.finish(c, i, e.type, e.actor, detail)
       break
   }
+  const latestDelivery = (await c.query('SELECT * FROM deliveries WHERE id=$1', [d.id])).rows[0]
+  const latestIssue = (await c.query('SELECT id,project_id,state FROM issues WHERE id=$1', [i.id])).rows[0]
+  if (latestDelivery && latestIssue) await reconcileDeliveryPreview(c, latestIssue, latestDelivery, preview)
 }

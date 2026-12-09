@@ -2,6 +2,14 @@ import { readFileSync } from 'node:fs'
 import { optionalInstance } from '../../gitea-mcp/instance.mjs'
 import { loadBoardMembers } from './board-members.ts'
 
+export interface PreviewConfig {
+  mode: 'cookie-switch' | 'subdomain'
+  controllerUrl: string
+  publicOrigin: string
+  enterPath: string
+  defaultAppPath: string
+}
+
 export function loadConfig(env = process.env) {
   const site = optionalInstance(env)
   function required(name: string) {
@@ -41,6 +49,16 @@ export function loadConfig(env = process.env) {
   }
   const tokenKeyPem = pem('CLOISTER_SIGNING_PUBLIC_KEY') ?? pem('CLOISTER_SIGNING_KEY')
   if (!tokenKeyPem) throw new Error('missing org_token verification key')
+  const previewController = env.CLOISTER_PREVIEW_CONTROLLER_URL ?? site?.preview?.controllerUrl
+  const previewMode = (env.CLOISTER_PREVIEW_MODE ?? site?.preview?.mode ?? 'cookie-switch') as 'cookie-switch' | 'subdomain'
+  if (!['cookie-switch', 'subdomain'].includes(previewMode)) throw new Error('unsupported CLOISTER_PREVIEW_MODE')
+  const preview: PreviewConfig | undefined = previewController ? {
+    mode: previewMode,
+    controllerUrl: previewController.replace(/\/$/, ''),
+    publicOrigin: new URL(env.CLOISTER_PREVIEW_PUBLIC_ORIGIN ?? site?.preview?.publicOrigin ?? boardUrl ?? previewController).origin,
+    enterPath: env.CLOISTER_PREVIEW_ENTER_PATH ?? site?.preview?.enterPath ?? '/__preview/enter',
+    defaultAppPath: env.CLOISTER_PREVIEW_DEFAULT_APP_PATH ?? site?.preview?.defaultAppPath ?? '/'
+  } : undefined
   return {
     host: env.HOST ?? '0.0.0.0',
     port: Number(env.PORT ?? 8085),
@@ -60,7 +78,8 @@ export function loadConfig(env = process.env) {
     mcpUrl: publicMcp ? mcpUrl(publicMcp) : undefined,
     cloudDispatchEnabled: env.CLOISTER_DISPATCH_CLOUD_ENABLED !== 'false',
     forgeLogin,
-    accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, '')
+    accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, ''),
+    preview
   }
 }
 export type Config = ReturnType<typeof loadConfig>
