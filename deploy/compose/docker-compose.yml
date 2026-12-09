@@ -1,5 +1,5 @@
-# Single-machine deployment (PRD 5). This revision runs Postgres, access and sync;
-# bothost, orchestrator and the rest join as they land.
+# Single-machine deployment (PRD 5). This stack runs Postgres, Access and Sync.
+# When running Bothost and Orchestrator separately, pass the same CLOISTER_TIMEZONE to both.
 # Secrets come from .env next to this file (see .env.example). `--profile fake-wecom` adds the
 # fake WeCom for trials without a real self-built app.
 services:

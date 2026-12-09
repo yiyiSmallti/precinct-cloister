@@ -35,21 +35,31 @@ async function run(tmp) {
   const source = join(tmp, 'source');
   const archive = join(tmp, 'receiver.tar.gz');
   const {privateKey, publicKey} = generateKeyPairSync('ed25519');
+  const repoName = 'fixture/cloister-receivers';
+  const profile = {version:1, publicOrigin:'https://receiver.fixture.invalid:8443',
+    receiver:{repo:repoName, publicKey:publicKey.export({type:'spki',format:'pem'})}};
+  const instanceFile = join(tmp, 'instance.json');
+  const foreignFile = join(tmp, 'foreign.json');
+  const disabledFile = join(tmp, 'disabled.json');
+  fs.writeFileSync(instanceFile, JSON.stringify(profile));
+  fs.writeFileSync(foreignFile, JSON.stringify({...profile, publicOrigin:'https://other.fixture.invalid'}));
+  fs.writeFileSync(disabledFile, JSON.stringify({version:1, publicOrigin:profile.publicOrigin}));
   for (const adapter of ['agent-inbox', 'agent-channels']) {
     const input = join(repo, 'services', adapter);
     const dir = join(source, 'services', adapter);
     fs.mkdirSync(join(dir, 'npm'), {recursive: true});
     const entries = fs.readFileSync(join(input, 'RELEASE_FILES'), 'utf8').trim().split('\n');
-    for (const name of [...entries, 'RELEASE_FILES']) fs.copyFileSync(join(input, name), join(dir, name));
+    for (const name of [...entries, 'RELEASE_FILES']) {
+      if (name !== 'receiver-instance.mjs') fs.copyFileSync(join(input, name), join(dir, name));
+    }
   }
   const inbox = join(source, 'services/agent-inbox');
   // Exercise both real lockfiles and prove lifecycle hooks are suppressed.
   const npmPackage = join(inbox, 'npm/package.json');
   const pkg = JSON.parse(fs.readFileSync(npmPackage));
   fs.writeFileSync(npmPackage, JSON.stringify({...pkg, scripts: {...pkg.scripts, postinstall: 'exit 1'}}));
-  fs.writeFileSync(join(inbox, 'release-key.mjs'), 'export const releasePublicKey = ' +
-    JSON.stringify(publicKey.export({type: 'spki', format: 'pem'})) + ';\n');
   fs.cpSync(join(source, 'services'), root, {recursive: true});
+  fs.writeFileSync(join(root, 'agent-inbox/receiver-instance.mjs'), 'export default ' + JSON.stringify(profile) + ';\n');
   const helper = join(root, 'agent-inbox/bin/keychain');
   fs.mkdirSync(dirname(helper));
   fs.writeFileSync(helper, 'original helper', {mode: 0o500});
@@ -57,13 +67,14 @@ async function run(tmp) {
   const {checkForUpdate, activeInstall} = await load(root);
   assert.equal(activeInstall(root), null);
   assert.ok(!fs.existsSync(join(root, '.cloister-updates')));
-  const pack = () => {
-    execFileSync('python3', [join(repo, 'deploy/xjr-cloister/package-receivers.py'), archive, '--source-root', source]);
+  const pack = (file = instanceFile) => {
+    execFileSync('python3', [join(repo, 'deploy/xjr-cloister/package-receivers.py'), archive,
+      '--source-root', source, '--instance-file', file]);
     return fs.readFileSync(archive);
   };
   const first = pack();
   const manifest = (bytes, tag, id) => ({
-    schema: 1, repo: 'yiyiSmallti/precinct-cloister', tag, commit: 'a'.repeat(40),
+    schema: 1, repo: repoName, tag, commit: 'a'.repeat(40),
     release_id: id, sha256: hash(bytes), size: bytes.length
   });
   const envelope = (raw, key = privateKey) => ({
@@ -112,6 +123,31 @@ async function run(tmp) {
     rejected++;
   }
   const next = {...v2, tag: 'v0.2.0', release_id: 21};
+  for (const file of [foreignFile, disabledFile]) {
+    const bytes = pack(file);
+    await reject(apply(manifest(bytes, next.tag, next.release_id), bytes), /different instance or release issuer/);
+  }
+  assert.equal(downloads, 3);
+  const disabledRoot = join(tmp, 'no-updates');
+  fs.mkdirSync(disabledRoot);
+  const disabledArchive = join(tmp, 'disabled.tar.gz');
+  fs.writeFileSync(disabledArchive, pack(disabledFile));
+  execFileSync('tar', ['-xzf', disabledArchive, '-C', disabledRoot]);
+  assert.equal(await checkForUpdate({installRoot:disabledRoot, call(){
+    assert.fail('an installation with no release issuer must not ask the remote for one');
+  }}), null);
+  assert.equal(activeInstall(disabledRoot), null);
+  assert.ok(!fs.existsSync(join(disabledRoot, '.cloister-updates')));
+  const bootstrapFile = join(disabledRoot, 'agent-inbox/receiver-instance.mjs');
+  const loader = pathToFileURL(join(disabledRoot, 'agent-inbox/instance.mjs')).href;
+  const readProfile = [process.execPath, '--input-type=module', '-e',
+    'const {loadInstance}=await import(process.argv[1]);console.log(JSON.stringify(loadInstance()));', loader];
+  const loaderOptions = {encoding:'utf8', env:{...process.env,CLOISTER_INSTANCE_FILE:foreignFile}};
+  assert.equal(JSON.parse(execFileSync(readProfile[0], readProfile.slice(1), loaderOptions)).publicOrigin,
+    profile.publicOrigin, 'installed receivers use their packaged profile');
+  fs.unlinkSync(bootstrapFile);
+  assert.throws(() => execFileSync(readProfile[0], readProfile.slice(1), {...loaderOptions, stdio:'pipe'}),
+    /Receiver instance bootstrap is missing/);
   const good = signed(next);
   for (const env of [
     {...good, payload: good.payload + '\n'}, {...good, signature: good.signature.slice(0, -2)},
@@ -127,7 +163,7 @@ async function run(tmp) {
     {tag: 'v0.3.0', release_id: 20}, {size: next.size + 1}]) {
     await reject(check(signed({...next, ...change})), /rollback|identity changed|size changed/);
   }
-  assert.equal(downloads, 1);
+  assert.equal(downloads, 3);
   await reject(checkForUpdate({installRoot: root, call: () => {throw Error('private remote detail');}}),
     /^Error: Cannot check receiver release$/);
   console.log('PASS signature, strict encoding/schema, replay, tag replacement, safe remote error');

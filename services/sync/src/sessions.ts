@@ -361,8 +361,16 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       // reclaiming identical bytes of another session either removed them before (and they are written again here) or
       // waits and then sees this segment. The member's attachments are held the same way against their removal.
       await lockDigest(c, sha)
+      if (arts.length) {
+        // Each attachment must be the member's uploaded blob, its reference locked here before the segment's bytes are
+        // written. A purge releasing it (releaseBytes) may have removed the reference while this waited: the bytes are
+        // going, so the member uploads them again.
+        const shas = [...new Set(arts.map(x => x.a!.sha))]
+        const have = new Set((await c.query('SELECT sha256 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2) FOR KEY SHARE', [a.user, shas])).rows.map(r => r.sha256))
+        const missing = shas.filter(h => !have.has(h))
+        if (missing.length) throw new HttpError(400, 'invalid_request', `attachment blobs not uploaded (upload them, then send the segment again): ${missing.slice(0, 20).join(', ')}${missing.length > 20 ? ' …' : ''}`)
+      }
       await blobs.putBuffer(stored)
-      if (arts.length) await c.query('SELECT 1 FROM blob_refs WHERE org_user_id = $1 AND sha256 = ANY($2) FOR KEY SHARE', [a.user, arts.map(x => x.a!.sha)])
       const lastSeg = (await c.query('SELECT idx FROM session_segments WHERE session_id = $1 ORDER BY idx DESC LIMIT 1', [id])).rows[0]
       await c.query(`INSERT INTO session_segments(session_id, idx, off, length, bytes, sha256, segment_id, first_seq, last_seq, request_sha256, ner)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, [id, lastSeg ? lastSeg.idx + 1 : 0, offset, events.length, stored.length, sha, segmentId, first, last, sha256(data), ner])

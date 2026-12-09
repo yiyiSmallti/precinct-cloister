@@ -1,10 +1,12 @@
 """Run the receiver publisher, Project and member MCP against isolated local fixtures."""
+import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +31,17 @@ def publish(root, live):
 
 
 def acceptance(stage):
+    run(sys.executable, "-IB", HERE / "receiver-activation.py")
+    for name in ("old", "next"):
+        package = stage / (name + ".tar.gz")
+        with tarfile.open(package, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
+            data = name.encode()
+            member = tarfile.TarInfo("agent-inbox/README.md")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        # gzip permits trailing zero padding. Exercise the API's exact size limit.
+        with package.open("ab") as stream:
+            stream.truncate(receiver_feed.MAX_PACKAGE)
     socket = stage / "socket"
     socket.mkdir()
     db = stage / "pg"
@@ -54,7 +67,9 @@ def acceptance(stage):
             shutil.copy(module, app / "services/cloister-mcp")
         shared = app / "services/gitea-mcp"
         shared.mkdir()
-        shutil.copy(REPO / "services/gitea-mcp/oauth-store.mjs", shared)
+        for name in ("oauth-store.mjs", "instance.mjs", "site-fingerprint.mjs"):
+            shutil.copy(REPO / "services/gitea-mcp" / name, shared)
+        env["CLOISTER_INSTANCE_FILE"] = str(REPO / "deploy/xjr-cloister/instance.json")
         run("node", HERE / "receiver-release.mjs", stage, sys.executable, env=env)
     finally:
         run("pg_ctl", "-D", db, "-w", "-m", "fast", "stop", stdout=subprocess.DEVNULL, env=env)

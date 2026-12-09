@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { instance } from '../gitea-mcp/instance.mjs';
 
 const project = z.string().uuid();
 const user = z.string().min(1).max(128);
@@ -32,11 +33,12 @@ async function readReceiverResponse(response, limit) {
   }
 }
 
-export function projectClient(session, base = 'http://127.0.0.1:18085', receiverProof) {
+export function projectClient(session, base = instance().projectUrl, receiverProof) {
   if (typeof session !== 'string' || !/^wbs_[\w-]{43}$/.test(session)) throw new ProjectError('需要重新登录连廊');
+  const upstream = base.replace(/\/$/, '');
   return async (method, path, body) => {
     if (!/^\/v1\/(?:projects|project)(?:\/|\?|$)/.test(path)) throw new ProjectError('无效的连廊项目接口');
-    const result = await fetch(base + path, {
+    const result = await fetch(upstream + path, {
       method, redirect: 'error', signal: AbortSignal.timeout(15000),
       headers: {cookie:'cloister_board=' + session, 'x-cloister-web':'1','content-type':'application/json',
         ...(receiverProof && path.startsWith('/v1/project/dispatch/') ? {'x-cloister-receiver-proof':receiverProof} : {})},

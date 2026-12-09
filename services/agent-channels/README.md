@@ -7,7 +7,7 @@
 ## 接入边界
 
 - 使用相邻 `services/agent-inbox` 的 `openState`、`exclusive`、`connectRemote` 和 `cycle`。共享代码维护该成员的 OAuth、receiver、持久 proof、轮询、claim 和 ACK。本目录没有 OAuth 端点、服务端提交器、独立数据库或 approval 工具。
-- 邀请内容白名单为固定提示、派单 UUID、代次及 `https://xjrckj.com:18081/board/dispatch/<offer>/<receiver>`。实际链接与当前绑定逐字比较。标题、描述、proof 和认证数据不进入提示。浏览器按本人会话校验授权，模型的任何答复都不能调用决策。
+- 邀请内容白名单为固定提示、派单 UUID、代次及安装站点上的 `/board/dispatch/<offer>/<receiver>` 确认链接。实际链接与当前绑定逐字比较。标题、描述、proof 和认证数据不进入提示。浏览器按本人会话校验授权，模型的任何答复都不能调用决策。
 - 只有共享接收器拿到服务端 claim，验证成员、receiver、派单和代次后，宿主才接收正文。Pi 在空闲时立即显示邀请且不启动模型回合。批准后的新任务进入绑定对话。适配器提供呈现和展示回执，不根据模型的自然语言自动标记业务任务完成。
 - Pi 在空闲对话中插入消息后返回展示回执，忙碌时让共享接收器等待。Claude Channel 发送成功只证明写入 stdio，官方协议没有展示回执，因此该通道发送后保留未确认展示状态。浏览器确认及 claim 仍由服务端处理。
 - 启动器要求显式指定已绑定的 profile、conversation、CLI 和绝对工作目录。Pi 要求实际 TUI 和 `--no-session`，会话切换、退出或重载时停止。已提交但展示状态不明的事件会由共享接收器暂停，避免跨会话重发。
@@ -18,7 +18,7 @@
 
 ```sh
 ./install.sh
-./qa/check.sh
+CLOISTER_INSTANCE_FILE=/absolute/path/to/instance.json ./qa/check.sh
 ```
 
 QA 使用合成事件和临时目录，输出只包含断言结果。Claude 的 MCP stdio 检查核对握手、通知、方法权限和错误身份拒绝。共享接收器检查调用真正的 `cycle`，使用离线的服务响应证明仅展示邀请不会执行 claim。Pi 检查启动本机真正的 Pi TUI，并通过标准 MCP `resources/subscribe` 和 `notifications/resources/updated` 在没有敲入提示的情况下把邀请送到对话中。QA 验证模型回合数为零，并确认合成的私有标题和正文均未进入显示。

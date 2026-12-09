@@ -86,6 +86,12 @@ export interface Rules {
       max_concurrent_runtimes?: number
       idle_timeout_min?: number
     }
+    /**
+     * ADR 0018: the loosest permission tier a member's executors may run org work at; the Alcove plugin hands it to Alcove as PRECINCT_PERMISSION_MAX. Absent is workspace.
+     */
+    permission?: {
+      max?: 'read-only' | 'ask' | 'workspace' | 'full'
+    }
   }
   devices?: {
     require_admin_approval?: boolean

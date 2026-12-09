@@ -1,8 +1,13 @@
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'parse5';
 import { CookieJar } from 'tough-cookie';
+import { loadInstance } from '../../gitea-mcp/instance.mjs';
 
-export const origin = 'https://xjrckj.com:18081';
+const defaultProfile = fileURLToPath(new URL('../../../deploy/xjr-cloister/instance.json', import.meta.url));
+export const site = loadInstance(process.env.CLOISTER_INSTANCE_FILE ?? defaultProfile);
+export const origin = site.publicOrigin;
+const forgeOrigin = new URL(site.gitea.webUrl).origin;
 export const resource = new URL('/cloister-mcp', origin);
 export const forgeMcp = new URL('/gitea-mcp', origin);
 export const boardCallback = '/v1/project/web/gitea/callback';
@@ -46,7 +51,8 @@ const type = node => (attr(node, 'type') ?? (node.tagName === 'button' ? 'submit
 const controls = form => [...visit(form, 'input'), ...visit(form, 'button')].filter(n => attr(n, 'disabled') === undefined);
 
 function formRequest(form, button, current) {
-  const target = sameSite(new URL(attr(button, 'formaction') ?? attr(form, 'action') ?? current.href, current));
+  const target = browserUrl(new URL(attr(button, 'formaction') ?? attr(form, 'action') ?? current.href, current));
+  check(target.origin === current.origin, '表单目标与原页面跨源');
   const method = (attr(button, 'formmethod') ?? attr(form, 'method') ?? 'get').toUpperCase();
   const encoding = attr(button, 'formenctype') ?? attr(form, 'enctype') ?? 'application/x-www-form-urlencoded';
   check(method === 'POST' && encoding === 'application/x-www-form-urlencoded' && !target.hash, '实际网页表单使用了未支持的提交方式');
@@ -81,10 +87,16 @@ function refusal(button) {
   );
 }
 
-const nativeSignIn = '/gitea/user/login';
-const nativeAuthorize = '/gitea/login/oauth/authorize';
-const nativeGrant = '/gitea/login/oauth/grant';
+const forgePath = suffix => new URL(site.gitea.webUrl + suffix).pathname;
+const nativeSignIn = forgePath('/user/login');
+const nativeAuthorize = forgePath('/login/oauth/authorize');
+const nativeGrant = forgePath('/login/oauth/grant');
 const nativePaths = new Set([nativeSignIn, nativeAuthorize, nativeGrant]);
+const forgePage = url => url.origin === forgeOrigin && nativePaths.has(url.pathname);
+function browserUrl(raw) {
+  const url = new URL(raw);
+  return forgePage(url) && !url.username && !url.password ? url : sameSite(raw);
+}
 const projectWeb = '/v1/project/web/';
 const safeWebPath = path => path.startsWith('/cloister-mcp/') || path.startsWith(projectWeb) || /^\/board(?:\/|$)/.test(path);
 const allowedForms = path => safeWebPath(path) && !/(?:^|\/)(?:register|token|callback|logout|me)(?:\/|$)/.test(path);
@@ -92,7 +104,7 @@ const allowedForms = path => safeWebPath(path) && !/(?:^|\/)(?:register|token|ca
 export function readForm(html, current, account, expected) {
   const page = parse(html);
   const forms = visit(page, 'form');
-  if (current.pathname === nativeSignIn) {
+  if (forgePage(current) && current.pathname === nativeSignIn) {
     const loginForms = forms.filter(form => controls(form).some(input => type(input) === 'password'));
     check(loginForms.length === 1, '实际 Gitea 登录表单缺失或不唯一');
     const form = loginForms[0], inputs = controls(form);
@@ -104,8 +116,8 @@ export function readForm(html, current, account, expected) {
     return { ...request, action: 'login', loginField: attr(user, 'name'), passwordField: attr(pass, 'name') };
   }
 
-  const forge = current.pathname === nativeAuthorize;
-  check(forge || safeWebPath(current.pathname), '收到未知的网页授权流程');
+  const forge = forgePage(current) && current.pathname === nativeAuthorize;
+  check(forge || (current.origin === origin && safeWebPath(current.pathname)), '收到未知的网页授权流程');
   const declines = expected.decline && current.pathname === initialConsent;
   const candidates = forms.flatMap(form => controls(form).filter(declines ? refusal : approval)
     .map(button => ({ form, button })));
@@ -120,7 +132,7 @@ export function readForm(html, current, account, expected) {
       content.includes(resource.href) && /授权范围/.test(content) &&
       visit(main, 'code').some(node => text(node).trim() === 'mcp'), 'Cloister 的实际确认页缺少客户端、回调、资源或 mcp 范围');
     if (current.pathname === memberConsent) {
-      check(visit(main, 'code').some(node => text(node).trim() === account.login),
+      check(visit(main, 'code').some(node => text(node).trim() === account.member),
         '最终确认页的 Cloister 成员与当前验收账号不同');
     }
   }
@@ -130,12 +142,12 @@ export function readForm(html, current, account, expected) {
 export function createBrowser() {
   const jar = new CookieJar();
   async function request(raw, body, source, { method = body ? 'POST' : 'GET', headerFields } = {}) {
-    const target = sameSite(raw);
+    const target = browserUrl(raw);
     const headers = new Headers({ 'accept-language': 'en-US,en;q=0.9', accept: '*/*', ...headerFields });
     const cookies = await jar.getCookieString(target.href);
     if (cookies) headers.set('cookie', cookies);
     if (method === 'POST') {
-      headers.set('origin', origin);
+      headers.set('origin', source.origin);
       headers.set('referer', source.origin + source.pathname);
       headers.set('sec-fetch-site', 'same-origin');
     }
@@ -181,16 +193,18 @@ export async function followConsent({ browser, start, callback, account, clientN
       check(receipt.status === 200, '本机回调绑定校验失败');
       return;
     }
-    sameSite(current);
+    browserUrl(current);
     const path = current.pathname;
-    check(nativePaths.has(path) || safeWebPath(path), '登录被重定向到未授权的同源服务');
-    if (path.startsWith(projectWeb) || nativePaths.has(path)) {
+    const isForge = forgePage(current);
+    const isBoard = current.origin === origin && path.startsWith(projectWeb);
+    check(isForge || (current.origin === origin && safeWebPath(path)), '登录被重定向到未授权的站点或路径');
+    if (isBoard || isForge) {
       check(scenario !== 'decline', '主动拒绝后试图访问看板或 Gitea，未发出该请求');
       check(submitted.has('cloister-consent ' + initialConsent), 'Cloister 在初次确认之前跳转到了看板或 Gitea');
     }
-    if (path.startsWith(projectWeb)) boardRoute = true;
+    if (isBoard) boardRoute = true;
     if (path === projectWeb + 'login' && current.searchParams.has('mcp_attempt')) mcpAttempt=current.searchParams.get('mcp_attempt');
-    if (path === nativeAuthorize) {
+    if (isForge && path === nativeAuthorize) {
       const redirect = current.searchParams.get('redirect_uri');
       if (redirect) check(boardRoute && new URL(redirect).href === origin + boardCallback &&
         current.searchParams.get('scope') === 'read:user', 'Gitea 授权未绑定到 Cloister 看板 IdP 回调或请求范围不符');

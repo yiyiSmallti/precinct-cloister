@@ -1,6 +1,6 @@
 # xjrckj 连廊自动更新
 
-连廊跟随私有 GitHub 仓库 `yiyiSmallti/precinct-cloister` 的正式 Release。以仓库所有者的个人账号发布 `vX.Y.Z`，标签须指向通过 PR 合入 `main` 的确切提交。仅合入 PR、推送标签、保存草稿或发布预览版都不会上线。
+连廊跟随 GitHub 仓库 `yiyiSmallti/precinct-cloister` 的正式 Release。以仓库所有者的个人账号发布 `vX.Y.Z`，标签须指向通过 PR 合入 `main` 的确切提交。仅合入 PR、推送标签、保存草稿或发布预览版都不会上线。
 
 ## 发布
 
@@ -10,6 +10,10 @@
 4. 在 Actions 的 **Cloister release reconciliation** 查看签名清单的发送结果。服务器约每分钟检查一次清单。若发布通知漏送，GitHub Actions 每六小时重新核对仓库。
 
 一次更新包括 Access、Sync、Bothost、Project、成员 MCP、对应站点文件和看板上的 Agent 收件端下载包。已接入自动更新的桌面收件端使用原成员授权读取签名清单和安装包，在原会话内切换收件代码。旧安装的一次接入步骤见[桌面收件端说明](../../../services/agent-inbox/README.md)。
+
+## 第一次启用实例配置
+
+发布包含实例配置的首个版本前，在站点从同一已审查版本运行 `sudo bash deploy/xjr-cloister/update/install.sh`。安装器持更新锁，备份旧文件并更新宿主机的控制器与收件端打包脚本。新控制器为 Project 和成员 MCP 选择 xjr 的公开配置，新打包器从同一份配置生成桌面包。旧脚本无法生成包里的 `receiver-instance.mjs`。站点的账号映射、凭据、数据库和发布信任配置继续由现有目录提供。
 
 ## 服务器检查
 

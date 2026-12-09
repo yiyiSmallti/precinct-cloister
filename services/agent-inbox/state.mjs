@@ -4,9 +4,10 @@ import {privateDirectory,readPrivate,verifyFile} from './storage.mjs';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {join} from 'node:path';
 import {uuid,eventId} from './codex.mjs';
+import {assertProfileOrigin,decisionURL,loadInstance} from './instance.mjs';
 
-export const origin='https://xjrckj.com:18081';
 export function openState(dir) {
+  const {publicOrigin}=loadInstance();
   process.umask(0o077);
   privateDirectory(dir);
   for(const f of ['receiver.sqlite','receiver.sqlite-journal','receiver.sqlite-wal','receiver.sqlite-shm'])verifyFile(join(dir,f));
@@ -19,16 +20,32 @@ export function openState(dir) {
   const set=(k,v)=>db.prepare('INSERT OR REPLACE INTO settings VALUES (?,?)').run(k,JSON.stringify(v));
   const get=k=>JSON.parse(db.prepare('SELECT v FROM settings WHERE k=?').get(k)?.v??'null');
   const proofFile=join(dir,'receiver.proof');
-  if(!get('receiver')){
-    if(!verifyFile(proofFile)){
-      try{writeFileSync(proofFile,randomBytes(32).toString('base64url'),{flag:'wx',mode:0o600});}
-      catch(e){if(e.code!=='EEXIST')throw e;}
+  try {
+    if(get('publicOrigin')===null){
+      db.exec('BEGIN IMMEDIATE');
+      if(get('publicOrigin')===null){
+        const old=get('receiver') || get('member') || get('binding') || get('credentialStore') ||
+          verifyFile(proofFile) || verifyFile(join(dir,'oauth.json'));
+        if(old)assertProfileOrigin({get},publicOrigin);
+        set('publicOrigin',publicOrigin);
+      }
+      db.exec('COMMIT');
     }
-    db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run('receiver',JSON.stringify(randomUUID()));
+    assertProfileOrigin({get},publicOrigin);
+    if(!get('receiver')){
+      if(!verifyFile(proofFile)){
+        try{writeFileSync(proofFile,randomBytes(32).toString('base64url'),{flag:'wx',mode:0o600});}
+        catch(e){if(e.code!=='EEXIST')throw e;}
+      }
+      db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run('receiver',JSON.stringify(randomUUID()));
+    }
+    const receiver=get('receiver'),proof=readPrivate(proofFile);
+    if(!/^[\w-]{43}$/.test(proof))throw Error('Invalid receiver proof');
+    return {db,dir,receiver,proof,set,get};
+  } catch(error) {
+    db.close();
+    throw error;
   }
-  const receiver=get('receiver'),proof=readPrivate(proofFile);
-  if(!/^[\w-]{43}$/.test(proof))throw Error('Invalid receiver proof');
-  return {db,dir,receiver,proof,set,get};
 }
 export async function exclusive(state){
   const path=join(state.dir,'owner.sqlite');
@@ -39,6 +56,8 @@ export async function exclusive(state){
   return ()=>lock.close();
 }
 export async function cycle(state, remote, adapter, onlyOffer) {
+  const {publicOrigin}=loadInstance();
+  assertProfileOrigin(state,publicOrigin);
   const db=state.db, receiver=state.receiver, member=state.get('member'), conversation=state.get('binding').conversation;
   const who=await remote('whoami',{});
   if(!member || who.member!==member || who.platform!=='cloister')throw Error('MCP member mismatch');
@@ -49,7 +68,7 @@ export async function cycle(state, remote, adapter, onlyOffer) {
     if(onlyOffer && item.id!==onlyOffer)continue;
     const {id,phase,project_id,issue_id,generation}=item;
     if(![id,project_id,issue_id].every(x=>typeof x==='string' && uuid.test(x)) || !['offer','start'].includes(phase) ||
-      !Number.isSafeInteger(generation)||generation<0 || item.decision_url!==origin+'/board/dispatch/'+id+'/'+receiver)
+      !Number.isSafeInteger(generation)||generation<0 || item.decision_url!==decisionURL(publicOrigin,id,receiver))
       throw Error('Invalid offer envelope or destination');
     const key=eventId(member,receiver,conversation,id,generation,phase);
     const previous=db.prepare('SELECT generation,project_id,issue_id FROM delivery WHERE id=? LIMIT 1').get(id);
@@ -70,7 +89,7 @@ export async function cycle(state, remote, adapter, onlyOffer) {
     const {key,id,generation,phase,project_id,issue_id}=row;
     // No fields from an untrusted title/body or URL reach the pre-consent adapter.
     const e={key,id,generation,phase,member,receiver,conversation,project_id,issue_id,
-      decision_url:origin+'/board/dispatch/'+id+'/'+receiver};
+      decision_url:decisionURL(publicOrigin,id,receiver)};
     const observed=await adapter.observe(e);
     const args={id,receiver};
     if(observed.status==='missing'){

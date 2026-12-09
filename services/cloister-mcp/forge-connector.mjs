@@ -2,7 +2,6 @@ import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
 import {ProjectError} from './project.mjs';
 
-const api = 'http://127.0.0.1:13000/api/v1';
 const component = '[A-Za-z0-9][A-Za-z0-9_.-]{0,79}';
 export const fullName = z.string().regex(new RegExp('^' + component + '/' + component + '$'));
 export const orgName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,35}$/);
@@ -25,7 +24,7 @@ export function requireForge(ok, message) {
   if (!ok) throw new ProjectError(message);
 }
 
-export async function grantFor(member, projectId) {
+export async function grantFor(member, projectId, gitea) {
   let config;
   try {
     const file = process.env.CLOISTER_MCP_FORGE_GRANTS_FILE || '/run/cloister-mcp/forge/grants.json';
@@ -41,11 +40,13 @@ export async function grantFor(member, projectId) {
   }
   const grant = config.grants.find(g => g.member === member && g.projectId === projectId);
   requireForge(grant,'当前成员在该项目没有 Git 自动化委派');
-  requireForge([2,3,4,13,20,24].includes(grant.actorId),'Git 读取必须使用指定服务身份');
+  requireForge(gitea.readerIds.includes(grant.actorId) &&
+    !gitea.humans.some(human => human.id === grant.actorId || human.login.toLowerCase() === grant.actor.toLowerCase()),'Git 读取必须使用指定服务身份');
   return grant;
 }
 
-export async function forgeRead(grant,path) {
+export async function forgeRead(gitea,grant,path) {
+  const api = gitea.apiUrl.replace(/\/$/, '') + '/api/v1';
   const result = await fetch(api+path,{
     headers:{Authorization:'token '+grant.token}, redirect:'error', signal:AbortSignal.timeout(15000)
   });

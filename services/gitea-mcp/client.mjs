@@ -2,20 +2,24 @@
 import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { instance } from './instance.mjs';
+import { keychainService } from './keychain-profile.mjs';
 
-export const endpoint = 'https://xjrckj.com:18081/gitea-mcp';
+export const endpoint = instance().publicOrigin + '/gitea-mcp';
 export function keychainPat(login) {
-  return execFileSync('/usr/bin/security',['find-generic-password','-a',login,'-s','Precinct Gitea MCP PAT','-w'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+  return execFileSync('/usr/bin/security',['find-generic-password','-a',login,'-s',keychainService('Precinct Gitea MCP PAT'),'-w'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
 }
-export async function exchange(getPat) {
+export async function exchange(getPat, expectedLogin) {
   const res = await fetch(endpoint+'/login',{method:'POST',headers:{Authorization:'token '+getPat()},redirect:'error'});
   if (!res.ok) throw Error('Gitea credential exchange failed ('+res.status+')');
-  return res.json();
+  const session = await res.json();
+  if (expectedLogin !== undefined && session.login !== expectedLogin) throw Error('PAT belongs to a different Gitea login');
+  return session;
 }
-export async function connect(getPat) {
+export async function connect(getPat, expectedLogin) {
   let bearer, expires = 0;
   async function login() {
-    const auth = await exchange(getPat);
+    const auth = await exchange(getPat, expectedLogin);
     bearer = auth.access_token;
     expires = Date.now() + (auth.expires_in-60)*1000;
   }

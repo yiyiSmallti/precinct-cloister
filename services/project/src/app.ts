@@ -55,9 +55,9 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     })
   })
   app.get('/v1/health', async () => ({ status: 'ok' }))
-  if (cfg.webBoardUrl && cfg.receiverArchive) {
-    registerReceiverRelease(app, db, cfg.receiverArchive, cfg.webBoardUrl, serviceToken)
-  }
+  const receiverAgentInstall = cfg.webBoardUrl && cfg.receiverArchive && cfg.receiverTrust
+    ? registerReceiverRelease(app, db, cfg.receiverArchive, cfg.webBoardUrl, serviceToken, cfg.receiverTrust)
+    : false
   app.get('/v1/projects', async (req) => {
     const actor = await user(req)
     return {
@@ -672,7 +672,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   })
   registerFileReads(app, db, cfg, user)
   registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
-  registerWeb(app, db, cfg, flow)
+  registerWeb(app, db, cfg, flow, receiverAgentInstall)
   return app
 }
 

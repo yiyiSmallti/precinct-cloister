@@ -31,7 +31,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm ci --prefix services/cloister-mcp/npm --workspaces=false --ignore-scripts
+      - name: Install the pinned dependencies for both MCP services and the receiver
+        run: |
+          for service in cloister-mcp gitea-mcp agent-inbox; do
+            npm ci --prefix "services/$service/npm" --workspaces=false --ignore-scripts
+            test -e "services/$service/node_modules" || ln -s npm/node_modules "services/$service/node_modules"
+          done
       - name: Sign and serve the healthy receiver package to an approved member
         run: |
           export PATH="$(pg_config --bindir):$PATH"
@@ -40,6 +45,17 @@ jobs:
         run: |
           npm ci --prefix services/cloister-mcp/acceptance --workspaces=false --ignore-scripts
           sh e2e/browser-enrollment.sh
+      - name: Check the second instance's member dispatch and repository permissions
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          node e2e/instance-dispatch.ts
+          node services/cloister-mcp/acceptance/instance-forge.mjs
+          node e2e/instance-project-policy.ts
+          node services/cloister-mcp/acceptance/oauth-instance.mjs
+          node services/gitea-mcp/state-acceptance.mjs
+          for profile in deploy/xjr-cloister/instance.json services/gitea-mcp/test/second-instance.json; do
+            CLOISTER_INSTANCE_FILE="$PWD/$profile" node services/gitea-mcp/acceptance.mjs
+          done
       - name: Retain member authorization across an upstream restart
         run: sh services/cloister-mcp/auth-acceptance.sh
       - name: Verify and install releases while retaining the previous working copy

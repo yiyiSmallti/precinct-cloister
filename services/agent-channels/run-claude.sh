@@ -26,10 +26,12 @@ import {join} from 'node:path';
 const [, , dir, root] = process.argv;
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const {CLOISTER_INBOX_PROFILE,CLOISTER_INBOX_CONVERSATION,CLOISTER_CLAUDE_GATE} = process.env;
+const instanceFile = process.env.CLOISTER_INSTANCE_FILE;
 const write = (name, data) => writeFileSync(join(root,name),JSON.stringify(data),{mode:0o600,flag:'wx'});
 write('mcp.json',{mcpServers:{'cloister-dispatch':{
   command:process.execPath, args:[join(dir,'claude.mjs')],
-  env:{CLOISTER_INBOX_PROFILE,CLOISTER_INBOX_CONVERSATION,CLOISTER_CLAUDE_GATE}
+  env:{CLOISTER_INBOX_PROFILE,CLOISTER_INBOX_CONVERSATION,CLOISTER_CLAUDE_GATE,
+    ...(instanceFile && {CLOISTER_INSTANCE_FILE:instanceFile})}
 }}});
 write('settings.json',{hooks:{PreToolUse:[{matcher:'*',hooks:[{
   type:'command',

@@ -2,18 +2,16 @@ import {spawnSync,spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {randomBytes} from 'node:crypto';
-import {basename,dirname,isAbsolute,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {isAbsolute,join} from 'node:path';
 import {lstatSync,unlinkSync} from 'node:fs';
 import {readPrivate,atomicPrivate,verifyFile} from './storage.mjs';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {UnauthorizedError} from '@modelcontextprotocol/sdk/client/auth.js';
-import {origin} from './state.mjs';
+import {assertProfileOrigin,loadInstance,stableInstallRoot} from './instance.mjs';
+import {isLegacyOrigin} from './legacy-instance.mjs';
 
-const endpoint=new URL(origin+'/cloister-mcp'),issuer=endpoint.href+'/oauth';
-const allowed=new Set([endpoint.href,issuer+'/token',issuer+'/register',
-  origin+'/.well-known/oauth-protected-resource/cloister-mcp',origin+'/.well-known/oauth-authorization-server/cloister-mcp/oauth']);
+export {stableInstallRoot} from './instance.mjs';
 const stages=new Set(['credential_read','loopback_listener','initialize','browser_helper','browser_callback','code_exchange','authenticated_initialize','member_verification','credential_storage','cloister_inbox','codex_adapter_init','ready_receipt','qa_setup','offer_selection','delivery','qa_cleanup']);
 const reasons=new Set(['timeout','network_unavailable','unexpected_destination','invalid_grant','invalid_target','invalid_client','invalid_scope','access_denied','missing_code','missing_token','member_mismatch','invalid_response','login_required','helper_failed','keychain_locked','keychain_missing','keychain_unavailable','private_storage_error','tool_rejected','rpc_rejected','rpc_timeout','invalid_binding','adapter_disconnected','receipt_exists','protocol_error','http_400','http_401','http_403','http_404','http_409','http_429','http_5xx']);
 export function diagnostic(stage,reason){
@@ -44,14 +42,6 @@ export function safeFailure(stage,error){
   }
   return diagnostic(stages.has(error?.inboxStage)?error.inboxStage:stage,reasonFor(error));
 }
-// Release modules can live several levels below the original unpacked clients.
-export function stableInstallRoot(fileURL=import.meta.url) {
-  const root=dirname(dirname(fileURLToPath(fileURL)));
-  const parent=dirname(root);
-  const store=basename(root)==='bootstrap'?parent:
-    /^[a-f0-9]{64}$/.test(basename(root)) && basename(parent)==='versions'?dirname(parent):null;
-  return store && basename(store)==='.cloister-updates'?dirname(store):root;
-}
 const keychainHelper=join(stableInstallRoot(),'agent-inbox','bin','keychain');
 function vault(state,operation,value){
   const backend=state.get('credentialStore') ?? (process.platform==='darwin'?'keychain':null);
@@ -71,19 +61,23 @@ function vault(state,operation,value){
     p.error?.code==='ENOENT'?'keychain_missing':p.status===4?'keychain_locked':p.error?.code==='ETIMEDOUT'?'timeout':'keychain_unavailable');
   return operation==='get'?JSON.parse(p.stdout):undefined;
 }
-export const forget=state=>vault(state,'delete');
+export function forget(state){
+  assertProfileOrigin(state,loadInstance().publicOrigin);
+  return vault(state,'delete');
+}
 
-async function callback(expected) {
+async function callback(expected,issuer) {
   let settle;
   const result=new Promise(resolve=>{settle=resolve;});
   let used=false;
   const server=createServer((req,res)=>{
     let valid=false, code;
     try{
-      const u=new URL(req.url,'http://127.0.0.1');
-      valid=!used && req.method==='GET' && req.headers.host==='127.0.0.1:'+server.address().port &&
+      const host='127.0.0.1:'+server.address().port;
+      const u=new URL(req.url,'http://'+host);
+      valid=!used && req.method==='GET' && req.headers.host===host && u.origin==='http://'+host &&
         u.pathname==='/callback' && u.searchParams.getAll('state').length===1 && u.searchParams.get('state')===expected &&
-        u.searchParams.get('iss')===issuer;
+        u.searchParams.getAll('iss').length===1 && u.searchParams.get('iss')===issuer;
       if(valid && !u.searchParams.has('error') && u.searchParams.getAll('code').length===1)code=u.searchParams.get('code');
     }catch{}
     res.writeHead(valid?200:400,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
@@ -109,16 +103,27 @@ function launchBrowser(url,helper) {
 }
 
 export async function connectRemote(state,interactive=false,loginHelper=null,onStage=()=>{},{preparing=false}={}) {
+  const {publicOrigin:origin}=loadInstance();
+  assertProfileOrigin(state,origin);
+  const endpoint=new URL(origin+'/cloister-mcp'),issuer=endpoint.href+'/oauth';
+  const resourceMetadata=origin+'/.well-known/oauth-protected-resource/cloister-mcp';
+  const allowed=new Set([endpoint.href,issuer+'/token',issuer+'/register',
+    resourceMetadata,origin+'/.well-known/oauth-authorization-server/cloister-mcp/oauth']);
   let stage='credential_read',lastHttpReason;
   function enter(next){stage=next;lastHttpReason=undefined;onStage(next);}
   enter('credential_read');
   let data,loop;
   try {data=vault(state,'get');}catch(e){throw safeFailure(stage,e);}
+  if (!data || typeof data!=='object' || Array.isArray(data)) throw diagnostic(stage,'invalid_response');
+  if (data.publicOrigin!==origin &&
+      !(data.publicOrigin===undefined && (!Object.keys(data).length || isLegacyOrigin(origin))))
+    throw diagnostic(stage,'unexpected_destination');
+  data.publicOrigin=origin;
   const nonce=randomBytes(32).toString('base64url');
   if(!interactive && !data.tokens)throw diagnostic(stage,'login_required');
   if(interactive){
     enter('loopback_listener');
-    try {loop=await callback(nonce);}catch(e){throw safeFailure(stage,e);}
+    try {loop=await callback(nonce,issuer);}catch(e){throw safeFailure(stage,e);}
   }
   if(interactive){delete data.tokens;data.redirect=loop.url;}
   let verifier,discovery,authorization,browserChild,consented=!interactive;
@@ -132,10 +137,19 @@ export async function connectRemote(state,interactive=false,loginHelper=null,onS
     // Return immediately. The SDK must finish anonymous initialize before the user spends
     // time in a browser. Waiting here consumes the SDK's initialization RPC timeout.
     redirectToAuthorization(value){
-      if(!loop || value.origin!==origin || value.pathname!=='/cloister-mcp/oauth/authorize')throw Error('Interactive login required');
+      if(!loop || value.href!==issuer+'/authorize'+value.search)throw diagnostic(stage,'unexpected_destination');
       authorization=value;
     },
-    discoveryState:()=>discovery,saveDiscoveryState:v=>{discovery=v;},
+    discoveryState:()=>discovery,
+    saveDiscoveryState(value){
+      const {resourceMetadata:resource,authorizationServerMetadata:auth}=value;
+      if (value.authorizationServerUrl!==issuer || (value.resourceMetadataUrl && value.resourceMetadataUrl!==resourceMetadata) ||
+          resource?.resource!==endpoint.href || resource.authorization_servers?.length!==1 ||
+          resource.authorization_servers[0]!==issuer || auth?.issuer!==issuer ||
+          auth.authorization_endpoint!==issuer+'/authorize' || auth.token_endpoint!==issuer+'/token' ||
+          auth.registration_endpoint!==issuer+'/register') throw diagnostic(stage,'unexpected_destination');
+      discovery=value;
+    },
     invalidateCredentials(scope){
       if(!interactive)throw diagnostic(stage,'login_required');
       if(scope==='all'||scope==='tokens')delete data.tokens;

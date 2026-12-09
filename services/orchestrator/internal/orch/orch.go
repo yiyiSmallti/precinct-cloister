@@ -34,6 +34,7 @@ type Config struct {
 	ProjectArgs []string // optional entry point for the project worker JSONL adapter
 	UID, GID    uint32   // unprivileged user inside the sandbox
 	Upstreams   gateway.Upstreams
+	Timezone    string // sandbox TZ (defaults to Asia/Shanghai)
 	StopGrace   time.Duration
 	LeaseRenew  time.Duration
 	Bundles     []spec.PackagePin // recorded in snapshot profile_lock
@@ -78,6 +79,9 @@ type run struct {
 }
 
 func New(cfg Config, st *store.Store, sc *syncclient.Client, ex executor.Executor, iss *tokens.Issuer) *Manager {
+	if cfg.Timezone == "" {
+		cfg.Timezone = "Asia/Shanghai"
+	}
 	if cfg.StopGrace == 0 {
 		cfg.StopGrace = 10 * time.Second
 	}
@@ -305,7 +309,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		return fmt.Errorf("gateway: %w", err)
 	}
 	env := []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + executor.HomeMount, "LANG=C.UTF-8", "TZ=Asia/Shanghai",
+		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + executor.HomeMount, "LANG=C.UTF-8", "TZ=" + m.cfg.Timezone,
 		"CLOISTER_TASK_ID=" + t.TaskID, "CLOISTER_SESSION_ID=" + t.SessionID,
 		"CLOISTER_TASK_FILE=" + executor.HomeMount + "/.cloister/task.json",
 		"CLOISTER_SECRETS_DIR=" + executor.SecretsMount, "CLOISTER_GATEWAY_SOCKET=" + executor.SocketMount + "/api.sock",

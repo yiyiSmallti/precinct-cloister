@@ -1,10 +1,12 @@
 // One-time handover for the official v0.1.0/v0.1.1 installers. Their receivers
 // have no update loop. Keep executable names, Keychain helper and state in place.
 import {createHash, randomUUID} from 'node:crypto';
-import {closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync,
+import {closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync,
   openSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {assertProfileOrigin, bootstrapName, loadInstance, packagedInstance, sameInstance} from './instance.mjs';
+import {legacyInstance, readLegacyOrigin} from './legacy-instance.mjs';
 import {checkForUpdate} from './update.mjs';
 
 const entries = new Map([
@@ -49,6 +51,22 @@ function inspect(root) {
 function syncDir(dir) {
   const fd = openSync(dir, 'r');
   try {fsyncSync(fd);} finally {closeSync(fd);}
+}
+
+function installBootstrap(inbox, instance) {
+  const target = join(inbox, bootstrapName);
+  const tmp = join(inbox, '.' + bootstrapName + '.' + randomUUID());
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(fd, 'export default ' + JSON.stringify({version:1, ...instance}) + ';\n');
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    try { linkSync(tmp, target); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    syncDir(inbox);
+    if (!sameInstance(packagedInstance(inbox), instance)) throw Error('旧版接入的原站点配置不符。');
+  } finally { unlinkSync(tmp); }
 }
 
 function linkEntries(root, installed) {
@@ -98,7 +116,11 @@ async function main() {
   const profile = options['--profile'];
   if (!/^[\w-]{1,50}$/.test(profile ?? '')) throw Error(help);
   const root = realpathSync(directory);
+  const instance = loadInstance();
+  const inbox = join(root, 'agent-inbox');
   inspect(root);
+  if (!legacyInstance(instance) || readLegacyOrigin(inbox) !== instance.publicOrigin)
+    throw Error('旧版接入只支持原 xjr 连廊实例及其正式发布。');
   const fromLegacy = name => import(pathToFileURL(join(root, 'agent-inbox', name)).href);
   const {defaultStateDir} = await fromLegacy('storage.mjs');
   const dir = options['--state-dir'] ?? defaultStateDir(profile);
@@ -113,6 +135,8 @@ async function main() {
     if (!state.get('member') || !state.get('binding')) throw Error('请指定已登录并绑定对话的原 profile。');
     try {unlock = await exclusive(state);}
     catch {throw Error('请先让该 profile 的旧收件进程退出，再重试。');}
+    assertProfileOrigin(state, instance.publicOrigin);
+    installBootstrap(inbox, instance);
     remote = await connectRemote(state);
     const installed = await checkForUpdate({installRoot:root, call:remote.call});
     if (!installed) throw Error('当前没有可验证的正式版收件包。');
@@ -125,7 +149,7 @@ async function main() {
 main().catch(err => {
   // Dependencies can include URLs or credentials in errors. Only print our own diagnostics.
   const message=String(err.message);
-  const known=['用法：','安装目录或文件','安装入口','更新目录','旧入口','找不到原','请指定','请先让','当前没有'];
+  const known=['用法：','安装目录或文件','安装入口','更新目录','旧入口','找不到原','请指定','请先让','当前没有','旧版接入','Receiver profile belongs'];
   console.error(known.some(s=>message.startsWith(s)) ? message : '未能接入自动更新，请检查已绑定账号、网络和原安装目录后重试。');
   process.exitCode=1;
 });

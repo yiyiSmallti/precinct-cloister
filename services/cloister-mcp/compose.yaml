@@ -1,8 +1,6 @@
-name: xjr-cloister-member-mcp
 services:
   mcp:
-    image: xjr-cloister/mcp:${MCP_IMAGE:?}
-    container_name: xjr-cloister-mcp
+    image: "${MCP_IMAGE:?set the member MCP image reference}"
     user: "${MCP_UID:?}:${MCP_GID:?}"
     environment:
       CLOISTER_MCP_FORGE_GRANTS_FILE: /secret/forge/grants.json
@@ -15,10 +13,28 @@ services:
     pids_limit: 64
     restart: unless-stopped
     volumes:
-      - /srv/cloister/mcp/state:/state
-      - /srv/cloister/mcp/secret:/secret:ro
+      - type: bind
+        source: "${CLOISTER_INSTANCE_FILE:?set the absolute path to this site profile}"
+        target: /etc/cloister/instance.json
+        read_only: true
+        bind: {create_host_path: false}
+      - "${MCP_STATE_DIR:?set the state directory}:/state"
+      - "${MCP_SECRET_DIR:?set the credentials directory}:/secret:ro"
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:13742/.well-known/oauth-protected-resource/cloister-mcp').then(async r=>{if(!r.ok || (await r.json()).resource!=='https://xjrckj.com:18081/cloister-mcp')process.exit(1)}).catch(()=>process.exit(1))"]
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - |
+          import { instance } from './services/gitea-mcp/instance.mjs';
+          try {
+            const resource = instance().publicOrigin + '/cloister-mcp';
+            const response = await fetch('http://127.0.0.1:13742/.well-known/oauth-protected-resource/cloister-mcp', {redirect: 'error'});
+            if (!response.ok || (await response.json()).resource !== resource) process.exitCode = 1;
+          } catch {
+            process.exitCode = 1;
+          }
       interval: 10s
       timeout: 4s
       retries: 5

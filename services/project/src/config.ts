@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs'
+import { optionalInstance } from '../../gitea-mcp/instance.mjs'
+import { loadBoardMembers } from './board-members.ts'
 
 export function loadConfig(env = process.env) {
+  const site = optionalInstance(env)
   function required(name: string) {
     const value = env[name]
     if (!value) throw new Error('missing ' + name)
@@ -22,15 +25,14 @@ export function loadConfig(env = process.env) {
       throw new Error('invalid Gitea sign-in origin')
     return url.href.replace(/\/$/, '')
   }
+  const boardUrl = env.CLOISTER_WEB_BOARD_URL ?? site?.publicOrigin
+  const publicMcp = env.CLOISTER_MCP_PUBLIC_URL ?? (site && site.publicOrigin + '/cloister-mcp')
   const forgeLogin = provider === 'gitea' ? {
-    publicUrl: forgeUrl(forgeSetting('URL')),
-    apiUrl: forgeUrl(env.CLOISTER_WEB_GITEA_API_URL || forgeSetting('URL')),
+    publicUrl: forgeUrl(pem('CLOISTER_WEB_GITEA_URL') || site?.gitea.webUrl || forgeSetting('URL')),
+    apiUrl: forgeUrl(env.CLOISTER_WEB_GITEA_API_URL || site?.gitea.apiUrl || forgeSetting('URL')),
     clientId: forgeSetting('CLIENT_ID'), clientSecret: forgeSetting('CLIENT_SECRET'),
-    members: JSON.parse(forgeSetting('MEMBERS')) as Record<string, string>
+    members: loadBoardMembers(env, site)
   } : undefined
-  if (forgeLogin && (!forgeLogin.members || Array.isArray(forgeLogin.members) || typeof forgeLogin.members !== 'object' ||
-      Object.entries(forgeLogin.members).some(([id, user]) => !/^[1-9]\d*$/.test(id) || typeof user !== 'string' || !user.trim())))
-    throw new Error('invalid CLOISTER_WEB_GITEA_MEMBERS')
   function mcpUrl(raw: string) {
     const url = new URL(raw)
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('CLOISTER_MCP_PUBLIC_URL must be https')
@@ -51,13 +53,14 @@ export function loadConfig(env = process.env) {
     orchestratorUrl: required('CLOISTER_ORCHESTRATOR_URL').replace(/\/$/, ''),
     // The web board at /board: its public origin (the session cookie is marked Secure on https) and where its sign-in
     // starts (access). Without CLOISTER_WEB_BOARD_URL the board and its sessions are off.
-    webBoardUrl: env.CLOISTER_WEB_BOARD_URL ? new URL(env.CLOISTER_WEB_BOARD_URL).origin : undefined,
+    webBoardUrl: boardUrl ? new URL(boardUrl).origin : undefined,
     receiverArchive: env.CLOISTER_RECEIVER_ARCHIVE,
+    receiverTrust: site?.receiver,
     // The remote MCP the board's 接入 Agent page tells members' agents to add. Unset, the page says it is not offered.
-    mcpUrl: env.CLOISTER_MCP_PUBLIC_URL ? mcpUrl(env.CLOISTER_MCP_PUBLIC_URL) : undefined,
+    mcpUrl: publicMcp ? mcpUrl(publicMcp) : undefined,
     cloudDispatchEnabled: env.CLOISTER_DISPATCH_CLOUD_ENABLED !== 'false',
     forgeLogin,
-    accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? env.CLOISTER_WEB_BOARD_URL ?? '').replace(/\/$/, '')
+    accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, '')
   }
 }
 export type Config = ReturnType<typeof loadConfig>

@@ -16,9 +16,11 @@ const updates = inbox.receiverUpdates();
 methods(updates, ['atBoundary', 'check', 'disconnect', 'close']);
 methods(updates.core, ['cycle', 'connectRemote', 'createAdapter']);
 methods(await load('agent-inbox/update.mjs'), ['activeInstall', 'checkForUpdate']);
-const {releasePublicKey} = await load('agent-inbox/release-key.mjs');
-const key = createPublicKey(releasePublicKey).export({type: 'spki', format: 'der'});
-if (key.toString('base64') !== process.argv[2]) throw Error('Incompatible release key');
+if (process.argv[2]) {
+  const {releasePublicKey} = await load('agent-inbox/release-key.mjs');
+  const key = createPublicKey(releasePublicKey).export({type: 'spki', format: 'der'});
+  if (key.toString('base64') !== process.argv[2]) throw Error('Incompatible release key');
+}
 
 methods(await load('agent-channels/inbox-bridge.mjs'), ['startReceiver']);
 methods(await load('agent-channels/claude-channel.mjs'), ['runClaudeChannel']);
