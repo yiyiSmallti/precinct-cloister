@@ -1,10 +1,10 @@
 # Real Gitea instance acceptance
 
-From the repository root, install the workspace dependencies and both MCP services' dependencies. Use Node.js 24, Gitea with SQLite support, tea, Git, OpenSSL, Chrome or Chromium and local PostgreSQL tools.
+From the repository root, install the workspace dependencies and both MCP services’ and the receiver’s dependencies. Use Node.js 24, Gitea with SQLite support, tea, Git, OpenSSL, Chrome or Chromium and local PostgreSQL tools.
 
 ```sh
 npm ci
-for service in gitea-mcp cloister-mcp; do
+for service in gitea-mcp cloister-mcp agent-inbox; do
   npm ci --prefix "services/$service/npm"
   if [ ! -e "services/$service/node_modules" ]; then
     ln -s npm/node_modules "services/$service/node_modules"

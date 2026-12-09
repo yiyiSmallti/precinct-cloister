@@ -2,7 +2,7 @@
 
 ## 本地实例验收
 
-在仓库根目录安装工作区依赖和 `services/cloister-mcp/npm` 依赖。运行环境需要 Node.js 24、PostgreSQL 工具和可启动临时 PostgreSQL 的本机账号。源码运行需让 `services/cloister-mcp/node_modules` 指向 `npm/node_modules`。
+在仓库根目录执行 `npm ci`。对 `cloister-mcp`、`gitea-mcp` 和 `agent-inbox` 三个服务，分别执行 `npm ci --prefix services/<服务>/npm --workspaces=false --ignore-scripts`，并在服务目录创建 `node_modules` 指向 `npm/node_modules` 的符号链接。运行环境需要 Node.js 24、PostgreSQL 工具和可启动临时 PostgreSQL 的本机账号。
 
 ```sh
 CLOISTER_INSTANCE_FILE="$PWD/deploy/xjr-cloister/instance.json" node services/cloister-mcp/auth-acceptance.mjs
