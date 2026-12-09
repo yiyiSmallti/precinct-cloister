@@ -66,7 +66,10 @@ function pinnedCallbacks(dir, file, valid) {
   return new Set(entries);
 }
 function loadRedirectPolicy(secretDir) {
-  const https=pinnedCallbacks(secretDir,'oauth-https-redirects.json',value=>canonicalCallback(value)?.protocol==='https:');
+  const https=new Set([
+    'https://antigravity.google/oauth-callback',
+    ...pinnedCallbacks(secretDir,'oauth-https-redirects.json',value=>canonicalCallback(value)?.protocol==='https:')
+  ]);
   const native=pinnedCallbacks(secretDir,'oauth-native-redirects.json',nativeCallback);
   const pinned=value=>https.has(value) || native.has(value);
   return {

@@ -27,7 +27,7 @@ codex mcp login cloister
 
 MCP 授权与原生看板会话绑定。退出对应看板会话、组织成员退出、成员访问被撤销或项目权限变化，都会影响后续工具调用。桌面客户端可以使用 HTTP 或 HTTPS 回环回调，主机为 `localhost`、`127.0.0.1` 或 `[::1]`，例如 `https://localhost:43821/oauth/callback`。授权时，回环监听端口可以变化，协议、主机和路径仍须与注册记录一致。HTTPS 监听器的证书由客户端负责。
 
-机构使用远端 HTTPS 回调时，把完整 URI 登记在 `/secret/oauth-https-redirects.json`。桌面应用使用操作系统注册的私有协议时，把该应用提供的完整回调登记在 `/secret/oauth-native-redirects.json`。两个文件均为 JSON 字符串数组，重启成员 MCP 后生效。例如，下面是私有协议文件的格式，请以客户端实际使用的地址替换示例：
+机构使用远端 HTTPS 回调时，把完整 URI 登记在 `/secret/oauth-https-redirects.json`（默认已内置放行 `https://antigravity.google/oauth-callback`）。桌面应用使用操作系统注册的私有协议时，把该应用提供的完整回调登记在 `/secret/oauth-native-redirects.json`。两个文件均为 JSON 字符串数组，重启成员 MCP 后生效。例如，下面是私有协议文件的格式，请以客户端实际使用的地址替换示例：
 
 ```json
 ["workbuddy://oauth/callback"]
