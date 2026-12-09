@@ -8,19 +8,36 @@
 
 ## 安装和登录
 
-需要 Node.js 24 或更高、npm。macOS 需 Apple Command Line Tools，登录默认使用 Mac 登录钥匙串。Linux 需桌面浏览器及 xdg-open，首次使用私有文件存储须显式同意。实际 Codex 终端验收在 macOS、Codex CLI 0.172.0 上完成。Linux 的 POSIX 文件存储有权限检查，尚无 Linux 真机全流程验收。Windows 尚不支持。
+需要 Node.js 24 或更高、npm，支持 **macOS / Linux / Windows**。macOS 需 Apple Command Line Tools，登录默认使用 Mac 登录钥匙串；Linux 与 Windows 需桌面浏览器，首次登录须显式指定 `--credential-store file` 将凭据保存在当前用户的私有目录（Windows 为 `%LOCALAPPDATA%\Cloister Agent Inbox\<profile>`，Linux 为 `~/.local/state/cloister-agent-inbox/<profile>`）。
 
-进入下载包的 agent-inbox 目录：
+进入下载包的 agent-inbox 目录，跨平台运行（macOS/Linux 也可继续使用 `./install.sh`）：
 
 ```sh
-./install.sh
+node install.mjs
 node inbox.mjs login --profile my-inbox
 ```
 
-Linux 将登录命令换成：
+Linux / Windows 将登录命令换成：
 
 ```sh
 node inbox.mjs login --profile my-inbox --credential-store file
+```
+
+### 常驻运行与系统启动项（须经用户同意）
+
+桌面收件端需要常驻后台轮询以持续接收连廊派单通知。**在征得用户明确同意后**，可使用跨平台服务管理工具将其添加到当前用户的系统开机启动项 / 后台服务中（`install` 会先展示将创建的服务名称、触发方式与启动命令并要求确认，未经同意不会写入任何系统配置）：
+
+- **Windows**：注册当前用户的登录触发计划任务（`schtasks /Create /SC ONLOGON /RL LIMITED`，无需管理员权限）
+- **macOS**：注册用户级 LaunchAgent（`~/Library/LaunchAgents/com.cloister.agent-inbox.<profile>.plist`）
+- **Linux**：注册用户级 systemd 服务（`~/.config/systemd/user/cloister-agent-inbox-<profile>.service`）
+
+```sh
+# 交互确认后添加为当前用户的系统启动项 / 服务（Agent 自动化需先征得用户同意再追加 --yes）
+node service.mjs install --profile my-inbox
+
+# 查看状态或卸载移除
+node service.mjs status --profile my-inbox
+node service.mjs uninstall --profile my-inbox
 ```
 
 安装脚本使用本目录 npm/package-lock.json 单独执行 npm ci。macOS 会编译本地钥匙串助手。接收器在线时检查正式版更新。

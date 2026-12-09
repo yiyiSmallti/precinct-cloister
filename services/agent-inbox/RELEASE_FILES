@@ -1,5 +1,7 @@
 README.md
 install.sh
+install.mjs
+service.mjs
 inbox.mjs
 oauth.mjs
 codex.mjs

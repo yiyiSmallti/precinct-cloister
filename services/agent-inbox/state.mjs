@@ -8,7 +8,7 @@ import {assertProfileOrigin,decisionURL,loadInstance} from './instance.mjs';
 
 export function openState(dir) {
   const {publicOrigin}=loadInstance();
-  process.umask(0o077);
+  if(process.platform!=='win32') process.umask(0o077);
   privateDirectory(dir);
   for(const f of ['receiver.sqlite','receiver.sqlite-journal','receiver.sqlite-wal','receiver.sqlite-shm'])verifyFile(join(dir,f));
   const db=new DatabaseSync(join(dir,'receiver.sqlite'));

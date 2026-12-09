@@ -1,5 +1,6 @@
 README.md
 install.sh
+install.mjs
 run-pi.sh
 run-claude.sh
 run-agy.sh
