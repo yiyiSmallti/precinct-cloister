@@ -27,6 +27,7 @@ let orchStubServer: Server
 
 const runnerCalls: Array<{ action: string; target_id: string }> = []
 let prAppUrl = ''
+let upstreamSseClosed = false
 const org = orgSigner()
 
 function listen(server: Server): Promise<string> {
@@ -69,6 +70,14 @@ before(async () => {
   const defaultUrl = await listen(defaultAppServer)
 
   prAppServer = createServer((req, res) => {
+    if (req.url === '/app/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+      res.write('data: hello\n\n')
+      req.on('close', () => {
+        upstreamSseClosed = true
+      })
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(`<html><body><h1>PR PREVIEW APP</h1><p>path=${req.url}</p><p>cookie=${req.headers.cookie ?? ''}</p></body></html>`)
   })
@@ -291,6 +300,30 @@ test('PR preview opens only when both CI and review approve, switches via cookie
   const target3 = buildPrPreviewTarget(12, sha1, 3, d3.id)
   const reapprovedRow = (await t.db.query('SELECT state FROM delivery_previews WHERE target_id=$1', [target3])).rows[0]
   assert.equal(reapprovedRow.state, 'ready')
+
+  // Closing an SSE stream on the browser side cancels the upstream connection
+  upstreamSseClosed = false
+  const ac = new AbortController()
+  const sseRes = await fetch(`${gwBase}/app/events`, {
+    headers: { cookie: `cloister_board=${bobCookie}; preview_target=${target3}`, accept: 'text/event-stream' },
+    signal: ac.signal
+  })
+  assert.equal(sseRes.status, 200)
+  const reader = sseRes.body!.getReader()
+  const firstChunk = await reader.read()
+  assert.ok(Buffer.from(firstChunk.value ?? []).toString('utf8').includes('data: hello'))
+  ac.abort()
+  await new Promise((r) => setTimeout(r, 150))
+  assert.equal(upstreamSseClosed, true, 'upstream SSE connection must close when client disconnects')
+
+  // Disabling projects in edition policy blocks PR preview authorization (403)
+  await t.db.query(`UPDATE policy_layers SET rules = rules || '{"projects":{"enabled":false}}'::jsonb WHERE level='edition'`)
+  const disabledRes = await fetch(`${gwBase}/__preview/enter?target=${target3}&next=/app/`, {
+    headers: { cookie: `cloister_board=${bobCookie}` },
+    redirect: 'manual'
+  })
+  assert.equal(disabledRes.status, 403)
+  await t.db.query(`UPDATE policy_layers SET rules = rules || '{"projects":{"enabled":true}}'::jsonb WHERE level='edition'`)
 
   // Default traffic without preview_target cookie falls through to main test environment
   const mainPage = await fetch(`${gwBase}/app/home`, { headers: { accept: 'text/html' } })

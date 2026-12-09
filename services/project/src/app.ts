@@ -4,7 +4,7 @@ import { orgTokenPublicKey } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
-import { device, field, member, obj, Problem, webMember } from './access.ts'
+import { device, field, member, obj, Problem, requireProjectsEnabled, webMember } from './access.ts'
 import { revokeIssuePreviews } from './previews.ts'
 import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
@@ -395,6 +395,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     }
 
     if (target.startsWith('pr-')) {
+      await requireProjectsEnabled(db)
       const preview = (
         await db.query(
           `SELECT p.target_id, p.project_id, p.issue_id, p.delivery_id, p.repo, p.pr, p.sha, p.state,
