@@ -263,7 +263,9 @@ export async function startCloud(name: string, opts: {
     })
     await ready(access, acc)
     const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {
-      ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub
+      ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
+      // The administrator reads the session repository too (GET /v1/sessions as admin).
+      CLOISTER_ADMIN_TOKEN: adminToken
     })
     await ready(sync, syn)
     if (sandbox) {
