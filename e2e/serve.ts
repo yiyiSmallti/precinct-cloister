@@ -27,13 +27,35 @@
 // CLOISTER_E2E_REAL_BOT=<file with WECOM_BOT_ID and WECOM_BOT_SECRET> puts a real smart bot in its place for trying the
 // chain by hand in real WeCom, with CLOISTER_E2E_MEMBER the userid of whoever talks to it (enrolled as usual, e.g. with
 // an invite code) and usually CLOISTER_E2E_ENGINE=1, so the member's cloud bot answers.
+// CLOISTER_E2E_GITEA=1 adds an organisation code Issue's Gitea side (ADR 0011 C5; fake-gitea.ts): a fake Gitea that
+// owns one repository acme/app (a real bare repository, default branch main, a tiny Go module), the project service
+// wired to it (GITEA_URL, so /v1/projects/{p}/issues/{id}/branch and /v1/project/gitea/webhook exist), a second
+// member, the creator and reviewer A (WeCom userid lisi, Gitea alice; enrolled here with a device of their own), and a
+// project `app` with A as owner, the member above as B (Gitea bob) and acme/app bound (reviewer A). Then the variables
+// file also has:
+//   CLOISTER_E2E_GITEA           the fake Gitea's base URL; its control endpoints are under /_e2e/ (fake-gitea.ts:
+//                                POST /_e2e/pulls, /_e2e/pulls/{n}/reviews, /_e2e/pulls/{n}/merge, /_e2e/pulls/{n}/close,
+//                                /_e2e/sync, GET /_e2e/state, and POST /_e2e/creator-token below)
+//   CLOISTER_E2E_REPO            acme/app
+//   CLOISTER_E2E_REPO_DIR        the bare repository's folder (git push <dir> HEAD:refs/heads/issue-… works as well as
+//                                the clone_url /branch answers, <gitea>/acme/app.git, over smart HTTP)
+//   CLOISTER_E2E_APP_PROJECT     the project's id
+//   CLOISTER_E2E_CREATOR_ID      A's user id; CLOISTER_E2E_MEMBER_ID B's (= CLOISTER_E2E_USER), for assigning
+//   CLOISTER_E2E_CREATOR_TOKEN   an org token of A's device for the project API (create, assign, review). It lasts 15
+//                                minutes: POST <gitea>/_e2e/creator-token answers {token} with a fresh one.
+//   CLOISTER_E2E_DATABASE_URL    this run's database, for drivers that assert on state no API shows (project_outbox)
+// B is a project member before B ever joins (their users row is made here; joining fills in the rest). Gitea logins:
+// GITEA_USER_MAP {lisi: alice, <B>: bob}, so a review by alice on the PR's head counts as A's.
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
+import { randomBytes } from 'node:crypto'
 import { chownSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { startCloud, type CloudEnv } from './cloud-env.ts'
+import pg from 'pg'
+import { call, startCloud, type CloudEnv } from './cloud-env.ts'
+import { GITEA_USERS, startFakeGitea } from './fake-gitea.ts'
 import { hostToken } from './engine.ts'
 import { launchEngine, prepareEngine, startFakeModel, type EngineKit, type RunningEngine, type ToolCall } from './real-engine.ts'
 
@@ -50,6 +72,9 @@ let stopping = false, asked = false
 let bot: { kit: EngineKit; work: string; model: Awaited<ReturnType<typeof startFakeModel>>; engine?: RunningEngine; watch?: NodeJS.Timeout } | undefined
 /** Every engine started, for CLOISTER_E2E_LOG_DIR. */
 const engines: RunningEngine[] = []
+/** CLOISTER_E2E_GITEA=1: the fake Gitea, and A, the second member who creates and reviews the code Issue. */
+let gitea: Awaited<ReturnType<typeof startFakeGitea>> | undefined
+const CREATOR = USER === 'lisi' ? 'wangwu' : 'lisi'
 /** The time of day, before each line this prints about the engine. */
 const at = () => new Date().toISOString().slice(11, 23)
 /** Writes the logs to CLOISTER_E2E_LOG_DIR; best effort, a run that failed is not to fail again here. */
@@ -72,6 +97,7 @@ const stop = async (code: number) => {
     rmSync(bot.work, { recursive: true, force: true })
   }
   await env.stop().catch(e => { console.error(e); code = 1 })
+  await gitea?.close().catch(e => { console.error(e); code = 1 })
   keepLogs()
   process.exit(code)
 }
@@ -133,17 +159,62 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
 }
 
 const sandbox = process.env.CLOISTER_E2E_SANDBOX === '1'
-env = await startCloud('serve', {
-  bothost: true, project: true, sandbox, fakeOrch: true, fastPresence: true,
-  members: [{ userid: USER, name: '张三', department: [2] }],
-  gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
-  // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
-  ...process.env.CLOISTER_E2E_DAILY_IDLE_S ? { bothostEnv: { CLOISTER_DAILY_IDLE_S: process.env.CLOISTER_E2E_DAILY_IDLE_S } } : {}
+// The project service reads the integration at start, so the fake Gitea comes first; webhooks go to it once it is up.
+let projectEnv: Record<string, string> | undefined
+if (process.env.CLOISTER_E2E_GITEA === '1') {
+  const tokenKey = randomBytes(32).toString('base64'), pat = 'e2e-reader-' + randomBytes(16).toString('hex')
+  gitea = await startFakeGitea({ tokenKey, pat, routes: { 'POST /_e2e/creator-token': async () => ({ token: await creatorToken() }) } })
+  projectEnv = {
+    GITEA_URL: gitea.url, GITEA_PUBLIC_URL: gitea.url, GITEA_BOT: 'cloister-bot', GITEA_BOT_UID: '7', GITEA_READONLY_PAT: pat, GITEA_TOKEN_KEY: tokenKey,
+    GITEA_USER_MAP: JSON.stringify({ [CREATOR]: GITEA_USERS.alice.login, [USER]: GITEA_USERS.bob.login })
+  }
+}
+/** A's refresh token; each refresh hands out the next one, so refreshes take turns. */
+let creatorRefresh = '', refreshing: Promise<string> = Promise.resolve('')
+const creatorToken = () => refreshing = refreshing.catch(() => '').then(async () => {
+  const g = await call('POST', `${env!.access}/v1/access/refresh`, { body: { refresh_token: creatorRefresh } })
+  if (g.status !== 200) throw new Error(`refreshing the creator's token: ${g.status} ${g.bytes}`)
+  creatorRefresh = g.json.refresh_token
+  return g.json.org_token as string
 })
+try {
+  env = await startCloud('serve', {
+    bothost: true, project: true, sandbox, fakeOrch: true, fastPresence: true,
+    members: [{ userid: USER, name: '张三', department: [2] }, ...gitea ? [{ userid: CREATOR, name: '李四', department: [2] }] : []],
+    ...projectEnv ? { projectEnv } : {},
+    gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
+    // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
+    ...process.env.CLOISTER_E2E_DAILY_IDLE_S ? { bothostEnv: { CLOISTER_DAILY_IDLE_S: process.env.CLOISTER_E2E_DAILY_IDLE_S } } : {}
+  })
+} catch (e) {
+  // startCloud has stopped what it started; the fake Gitea is this file's.
+  await gitea?.close().catch(() => {})
+  throw e
+}
 if (asked) await stop(0)
 // From here on everything is up, so nothing may fail without taking it down again: a variables file that cannot be
 // written (a folder that is not there, no permission) would otherwise leave the services and the database behind.
 try {
+  let app: Record<string, string> = {}
+  if (gitea) {
+    gitea.setHook(`${env.project}/v1/project/gitea/webhook`)
+    // A joins with a device of their own (the WeCom sign-in below is B's from then on), creates the project, makes B a
+    // member and the operator binds acme/app to it, as Gitea knows it (upstream id), with A as its reviewer.
+    const a = await env.enroll(CREATOR, '李四的笔记本')
+    creatorRefresh = a.refresh
+    const created = await call('POST', `${env.project}/v1/projects`, { token: a.token, body: { name: 'app' } })
+    if (created.status !== 201) throw new Error(`creating project app: ${created.status} ${created.bytes}`)
+    const db = new pg.Client({ connectionString: env.databaseUrl })
+    await db.connect()
+    try {
+      await db.query("INSERT INTO users(org_user_id, display_name, department) VALUES ($1, '张三', '2') ON CONFLICT DO NOTHING", [USER])
+      const added = await call('POST', `${env.project}/v1/projects/${created.json.id}/members`, { token: a.token, body: { user_id: USER } })
+      if (added.status !== 200) throw new Error(`adding ${USER} to project app: ${added.status} ${added.bytes}`)
+      await db.query('INSERT INTO project_repos(project_id, repo, upstream_id, reviewer) VALUES ($1, $2, $3, $4)', [created.json.id, gitea.repo, gitea.repoId, CREATOR])
+    } finally { await db.end() }
+    app = { CLOISTER_E2E_GITEA: gitea.url, CLOISTER_E2E_REPO: gitea.repo, CLOISTER_E2E_REPO_DIR: gitea.dir, CLOISTER_E2E_APP_PROJECT: created.json.id,
+      CLOISTER_E2E_CREATOR_ID: CREATOR, CLOISTER_E2E_CREATOR_TOKEN: a.token, CLOISTER_E2E_MEMBER_ID: USER, CLOISTER_E2E_DATABASE_URL: env.databaseUrl }
+  }
   // The fake WeCom signs in this member for every authorize round trip the driver makes.
   env.wecom.setLogin(USER)
   const vars: Record<string, string> = {
@@ -151,7 +222,8 @@ try {
     CLOISTER_E2E_USER: USER, CLOISTER_E2E_GATEWAY_SECRET: env.gatewaySecret, CLOISTER_E2E_DAILY_HOST: env.dailyHost,
     CLOISTER_E2E_SERVICE_TOKEN: env.serviceToken, CLOISTER_E2E_ORG: 'org_e2e', CLOISTER_E2E_WECOM: env.wecom.url,
     ...bot ? { CLOISTER_E2E_MODEL: bot.model.url } : {},
-    ...sandbox ? { CLOISTER_E2E_TASKS: '1' } : {}
+    ...sandbox ? { CLOISTER_E2E_TASKS: '1' } : {},
+    ...app
   }
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
   writeFileSync(file + '.tmp', Object.entries(vars).map(([k, v]) => `export ${k}=${quote(v)}\n`).join(''), { mode: 0o600 })
@@ -160,7 +232,7 @@ try {
   renameSync(file + '.tmp', file)
   console.log(`cloud up: access ${env.access}, bothost ${env.bothost}, sync ${env.sync}; variables in ${file}`)
 } catch (e) {
-  console.error(`could not publish the variables to ${file}: ${(e as Error).message}`)
+  console.error(`could not set up or publish the variables to ${file}: ${(e as Error).message}`)
   await stop(1)
 }
 

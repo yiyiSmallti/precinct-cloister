@@ -1,0 +1,331 @@
+// Fake Gitea for e2e (ADR 0011 C5): the read API the project service's Gitea integration calls (gitea-client.ts,
+// gitea-sync.ts, gitea.ts), smart HTTP Git for the one repository it owns, and signed webhooks to the project service,
+// so a driver can play the members on Gitea's side: push a branch, open a PR, review it, merge it.
+//
+// One repository, acme/app (id REPO_ID), whose git data is a real bare repository in a temporary folder (default
+// branch main, an initial commit with a tiny Go module). Commit SHAs, branch heads and PR heads are read from it.
+//   GET  /api/v1/user                                        the project reader (non-admin bot)
+//   GET  /api/v1/repos/acme/app                              the repository
+//   GET  /api/v1/repos/acme/app/branches/{name}              a branch (unprotected: no required status checks)
+//   GET  /api/v1/repos/acme/app/pulls[?state=]               PRs, one page (no Link: rel="next")
+//   GET  /api/v1/repos/acme/app/pulls/{n}                    a PR
+//   GET  /api/v1/repos/acme/app/pulls/{n}/reviews            its reviews (stale once the head moved past them)
+//   GET  /api/v1/repos/acme/app/pulls/{n}/reviews/{id}/comments, /issues/{n}/comments, /commits/{sha}/statuses: []
+// /api/v1 answers 401 without the reader's `authorization: token <pat>`.
+//   GET  /acme/app.git/info/refs, POST /acme/app.git/git-upload-pack, /git-receive-pack: smart HTTP through
+//        `git http-backend`. Fetching is anonymous; pushing (service=git-receive-pack) needs a member's own Basic
+//        credentials (login and the password GET /_e2e/credentials gives, fresh each run) and answers 401 with
+//        WWW-Authenticate otherwise, as Gitea does. The bare repository's folder (dir) is the same repository, for a
+//        plain `git push <dir> HEAD:refs/heads/…`.
+// Webhooks go to setHook(url), signed as Gitea signs them: x-gitea-signature is the hex HMAC-SHA256 of the raw body
+// keyed by hookKey(repo id) = hex HMAC-SHA256(tokenKey, 'webhook/' + id) (gitea-client.ts), with x-gitea-delivery
+// and x-gitea-event-type. They are sent one at a time, in order.
+// Control, for the driver (JSON in and out):
+//   POST /_e2e/pulls {head, base?, title, body?, user}         a member opens a PR from the compare page: the head's
+//        sha from the bare repo, the `pull_request` opened webhook → {number, html_url, head_sha, webhook}
+//   POST /_e2e/pulls/{n}/reviews {user, state, body?}          state REQUEST_CHANGES | APPROVED | COMMENT, on the PR's
+//        current head; the pull_request_review_{rejected,approved,comment} webhook → {id, commit_id, webhook}
+//   POST /_e2e/pulls/{n}/merge {user}                          a real merge commit on the base branch (409 on a
+//        conflict); the pull_request closed webhook with merged → {merge_commit_sha, webhook}
+//   POST /_e2e/pulls/{n}/close {user}                          closes it unmerged → {webhook}
+//   POST /_e2e/sync                                            looks at the branch heads now (a watcher does every
+//        500 ms): an open PR whose head branch moved gets pull_request_sync synchronized → {synced: [{number, head_sha}]}
+//   GET  /_e2e/state  {repo, branches, pulls, reviews, webhooks, requests}: webhooks as sent with the receiver's
+//        HTTP status; requests are every request other than /_e2e/ (method, path, status, auth: whether it bore the
+//        reader's token, user: the member whose Basic credentials it bore, "" for none), i.e. what the project
+//        service and git clients asked.
+//   GET  /_e2e/credentials {alice, bob}: each member's git password for pushing.
+// `routes` adds more control endpoints by 'METHOD /path' (serve.ts hands out a fresh creator token this way).
+import { execFile, spawn } from 'node:child_process'
+import { createHmac, randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+export const REPO = 'acme/app', REPO_ID = 4242
+/** The Gitea accounts: the project reader, and the two members (ids clear of legacyMachineUsers in gitea-client.ts). */
+export const BOT = { id: 7, login: 'cloister-bot' }
+export const GITEA_USERS: Record<string, { id: number; login: string }> = { alice: { id: 101, login: 'alice' }, bob: { id: 102, login: 'bob' } }
+/** git without the user's own configuration (url rewrites, credential helpers, signing). */
+export const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+  GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' }
+export const git = async (args: string[], cwd?: string) => (await run('git', args, { cwd, env: gitEnv, maxBuffer: 16 << 20 })).stdout.trim()
+
+type User = { id: number; login: string }
+interface Pr { number: number; state: 'open' | 'closed'; merged: boolean; merged_by: User | null; merge_commit_sha: string | null
+  title: string; body: string; user: User; head: { ref: string; sha: string }; base: { ref: string; sha: string }; created_at: string; updated_at: string }
+interface Review { id: number; pr: number; user: User; state: string; body: string; commit_id: string; submitted_at: string }
+
+export interface FakeGiteaOptions {
+  /** Base64 of the 32-byte GITEA_TOKEN_KEY the project service holds. */
+  tokenKey: string
+  /** The project reader's GITEA_READONLY_PAT. */
+  pat: string
+  routes?: Record<string, (body: any) => Promise<unknown>>
+}
+
+export async function startFakeGitea(opts: FakeGiteaOptions) {
+  const root = mkdtempSync(join(tmpdir(), 'fake-gitea-'))
+  const dir = join(root, 'repos', REPO + '.git')
+  mkdirSync(dir, { recursive: true })
+  await git(['init', '--bare', '-q', '-b', 'main', dir])
+  await git(['config', 'http.receivepack', 'true'], dir)
+  // The initial commit, made in a scratch clone and pushed.
+  const seed = join(root, 'seed')
+  await git(['init', '-q', '-b', 'main', seed])
+  writeFileSync(join(seed, 'go.mod'), 'module example.com/acme/app\n\ngo 1.22\n')
+  writeFileSync(join(seed, 'greet.go'), 'package app\n\n// Greet says hello.\nfunc Greet() string { return "hello" }\n')
+  await git(['add', '.'], seed)
+  await git(['commit', '-q', '-m', 'initial commit'], seed)
+  await git(['push', '-q', dir, 'main'], seed)
+  rmSync(seed, { recursive: true, force: true })
+
+  const hookKey = createHmac('sha256', Buffer.from(opts.tokenKey, 'base64')).update('webhook/' + REPO_ID).digest('hex')
+  let target: string | undefined
+  let base = ''
+  const pulls = new Map<number, Pr>()
+  const reviews: Review[] = []
+  const webhooks: { delivery: string; event: string; action?: string; pr?: number; status: number; error?: string; at: string }[] = []
+  const requests: { method: string; path: string; status: number; auth: boolean; user: string }[] = []
+  // Each member's git password, fresh each run: a push is the member's own (ADR 0011 C5).
+  const passwords: Record<string, string> = Object.fromEntries(Object.keys(GITEA_USERS).map(login => [login, randomUUID()]))
+  const basicUser = (header: string | undefined) => {
+    const m = /^Basic (.+)$/i.exec(header ?? '')
+    if (!m) return ''
+    const plain = Buffer.from(m[1], 'base64').toString()
+    const i = plain.indexOf(':')
+    const login = plain.slice(0, i), pw = plain.slice(i + 1)
+    return i > 0 && passwords[login] !== undefined && passwords[login] === pw ? login : ''
+  }
+  let nextNumber = 1, nextReview = 1
+  const now = () => new Date().toISOString()
+  const userOf = (login: unknown) => typeof login === 'string' ? GITEA_USERS[login] : undefined
+
+  const heads = async () => {
+    const out = await git(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], dir)
+    return Object.fromEntries(out.split('\n').filter(Boolean).map(l => l.split(' ')))
+  }
+  const repoJson = () => ({ id: REPO_ID, name: 'app', full_name: REPO, owner: { id: 100, login: 'acme' }, private: true, default_branch: 'main',
+    html_url: `${base}/${REPO}`, clone_url: `${base}/${REPO}.git`, ssh_url: `git@fake-gitea:${REPO}.git`, permissions: { admin: false, push: false, pull: true } })
+  const prJson = (p: Pr) => ({
+    id: 1000 + p.number, number: p.number, state: p.state, title: p.title, body: p.body, user: p.user,
+    merged: p.merged, merged_by: p.merged_by, merge_commit_sha: p.merge_commit_sha, mergeable: p.state === 'open',
+    html_url: `${base}/${REPO}/pulls/${p.number}`, url: `${base}/api/v1/repos/${REPO}/pulls/${p.number}`,
+    head: { label: p.head.ref, ref: p.head.ref, sha: p.head.sha, repo_id: REPO_ID, repo: repoJson() },
+    base: { label: p.base.ref, ref: p.base.ref, sha: p.base.sha, repo_id: REPO_ID, repo: repoJson() },
+    created_at: p.created_at, updated_at: p.updated_at, closed_at: p.state === 'closed' ? p.updated_at : null, merged_at: p.merged ? p.updated_at : null
+  })
+  const reviewJson = (r: Review) => {
+    const head = pulls.get(r.pr)?.head.sha
+    return { id: r.id, user: r.user, state: r.state, body: r.body, commit_id: r.commit_id, submitted_at: r.submitted_at,
+      official: r.state !== 'COMMENT', stale: r.commit_id !== head, dismissed: false, comments_count: 0,
+      html_url: `${base}/${REPO}/pulls/${r.pr}#issuecomment-${r.id}`, pull_request_url: `${base}/${REPO}/pulls/${r.pr}` }
+  }
+
+  // Webhooks, one at a time and in order, as Gitea's hook queue sends them.
+  let queue: Promise<unknown> = Promise.resolve()
+  const hook = (event: string, payload: Record<string, any>, sender: User) => {
+    const sent = queue.then(async () => {
+      const raw = Buffer.from(JSON.stringify({ ...payload, repository: repoJson(), sender }))
+      const delivery = randomUUID()
+      const rec: (typeof webhooks)[number] = { delivery, event, action: payload.action, pr: payload.number, status: 0, at: now() }
+      webhooks.push(rec)
+      if (!target) { rec.error = 'no webhook target'; return rec }
+      try {
+        const r = await fetch(target, { method: 'POST', body: raw, signal: AbortSignal.timeout(30000), headers: {
+          'content-type': 'application/json', 'x-gitea-signature': createHmac('sha256', hookKey).update(raw).digest('hex'),
+          'x-gitea-delivery': delivery, 'x-gitea-event-type': event, 'x-gitea-event': event.replace(/^pull_request_review_/, 'pull_request_') } })
+        rec.status = r.status
+        if (!r.ok) rec.error = (await r.text()).slice(0, 500)
+      } catch (e) { rec.error = (e as Error).message }
+      return rec
+    })
+    queue = sent.catch(() => {})
+    return sent
+  }
+
+  // Pushes: an open PR whose head branch moved is synchronized.
+  let scanning: Promise<{ number: number; head_sha: string }[]> | undefined
+  const scan = () => scanning ??= (async () => {
+    try {
+      const now_ = await heads(), moved: { number: number; head_sha: string }[] = []
+      for (const p of pulls.values()) {
+        const sha = now_[p.head.ref]
+        if (p.state !== 'open' || !sha || sha === p.head.sha) continue
+        p.head.sha = sha; p.updated_at = now()
+        moved.push({ number: p.number, head_sha: sha })
+        await hook('pull_request_sync', { action: 'synchronized', number: p.number, pull_request: prJson(p) }, p.user)
+      }
+      return moved
+    } finally { scanning = undefined }
+  })()
+  const watch = setInterval(() => { scan().catch(() => {}) }, 500)
+
+  // Smart HTTP through git http-backend (CGI); bodies are small, so both ways are buffered.
+  const backend = (req: IncomingMessage, res: ServerResponse, url: URL, body: Buffer) => new Promise<number>((resolve) => {
+    const p = spawn('git', ['http-backend'], { env: { ...gitEnv, GIT_PROJECT_ROOT: join(root, 'repos'), GIT_HTTP_EXPORT_ALL: '1',
+      REQUEST_METHOD: req.method ?? 'GET', PATH_INFO: url.pathname, QUERY_STRING: url.search.slice(1), REMOTE_ADDR: '127.0.0.1',
+      CONTENT_TYPE: req.headers['content-type'] ?? '', CONTENT_LENGTH: String(body.length),
+      ...(req.headers['content-encoding'] ? { HTTP_CONTENT_ENCODING: String(req.headers['content-encoding']) } : {}),
+      ...(req.headers['git-protocol'] ? { GIT_PROTOCOL: String(req.headers['git-protocol']) } : {}) } })
+    const out: Buffer[] = []
+    p.stdout.on('data', d => out.push(d))
+    p.stderr.on('data', () => {})
+    p.stdin.end(body)
+    p.on('close', () => {
+      const all = Buffer.concat(out)
+      let cut = all.indexOf('\r\n\r\n'), skip = 4
+      if (cut < 0) { cut = all.indexOf('\n\n'); skip = 2 }
+      if (cut < 0) { res.statusCode = 500; res.end('git http-backend gave no headers'); return resolve(500) }
+      let status = 200
+      for (const line of all.subarray(0, cut).toString().split(/\r?\n/)) {
+        const i = line.indexOf(':')
+        if (i < 0) continue
+        const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim()
+        if (k.toLowerCase() === 'status') status = Number(v.split(' ')[0])
+        else res.setHeader(k, v)
+      }
+      res.statusCode = status
+      res.end(all.subarray(cut + skip))
+      resolve(status)
+    })
+  })
+
+  const control = async (method: string, path: string, b: any): Promise<[number, unknown]> => {
+    let m
+    if (method === 'GET' && path === '/_e2e/state')
+      return [200, { repo: { ...repoJson(), dir }, branches: await heads(), pulls: [...pulls.values()].map(prJson),
+        reviews: reviews.map(reviewJson), webhooks, requests }]
+    if (method === 'GET' && path === '/_e2e/credentials') return [200, passwords]
+    if (method === 'POST' && path === '/_e2e/sync') return [200, { synced: await scan() }]
+    if (method === 'POST' && path === '/_e2e/pulls') {
+      const user = userOf(b.user), head = b.head, baseRef = b.base ?? 'main'
+      if (!user || typeof head !== 'string' || typeof b.title !== 'string' || !b.title) return [422, { message: 'user (alice|bob), head and title are required' }]
+      const h = await heads()
+      if (!h[head] || !h[baseRef]) return [404, { message: 'no such branch' }]
+      if ([...pulls.values()].some(p => p.state === 'open' && p.head.ref === head)) return [409, { message: 'a PR from this branch is already open' }]
+      // Gitea moves the PR's view of the branch as it opens: a push that came just before is its head, not a sync.
+      await scan()
+      const p: Pr = { number: nextNumber++, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, title: b.title, body: b.body ?? '',
+        user, head: { ref: head, sha: h[head] }, base: { ref: baseRef, sha: h[baseRef] }, created_at: now(), updated_at: now() }
+      pulls.set(p.number, p)
+      const webhook = await hook('pull_request', { action: 'opened', number: p.number, pull_request: prJson(p) }, user)
+      return [201, { number: p.number, html_url: `${base}/${REPO}/pulls/${p.number}`, head_sha: p.head.sha, webhook }]
+    }
+    if ((m = /^\/_e2e\/pulls\/(\d+)\/(reviews|merge|close)$/.exec(path)) && method === 'POST') {
+      const p = pulls.get(Number(m[1])), user = userOf(b.user)
+      if (!p) return [404, { message: 'no such PR' }]
+      if (!user) return [422, { message: 'user must be alice or bob' }]
+      if (m[2] === 'reviews') {
+        const kinds: Record<string, string> = { REQUEST_CHANGES: 'rejected', APPROVED: 'approved', COMMENT: 'comment' }
+        if (!kinds[b.state]) return [422, { message: 'state must be REQUEST_CHANGES, APPROVED or COMMENT' }]
+        if (p.state !== 'open') return [409, { message: 'the PR is closed' }]
+        const r: Review = { id: nextReview++, pr: p.number, user, state: b.state, body: b.body ?? '', commit_id: p.head.sha, submitted_at: now() }
+        reviews.push(r)
+        p.updated_at = now()
+        const webhook = await hook('pull_request_review_' + kinds[b.state], { action: 'reviewed', number: p.number, pull_request: prJson(p),
+          review: { type: 'pull_request_review_' + kinds[b.state], content: r.body } }, user)
+        return [201, { id: r.id, commit_id: r.commit_id, webhook }]
+      }
+      if (p.state !== 'open') return [409, { message: 'the PR is closed' }]
+      if (m[2] === 'merge') {
+        const h = await heads(), from = h[p.base.ref], head = h[p.head.ref] ?? p.head.sha
+        let tree
+        try { tree = (await git(['merge-tree', '--write-tree', from, head], dir)).split('\n')[0] }
+        catch { return [409, { message: 'merge conflict' }] }
+        const commit = await git(['commit-tree', tree, '-p', from, '-p', head, '-m', `Merge pull request '${p.title}' (#${p.number})`], dir)
+        await git(['update-ref', 'refs/heads/' + p.base.ref, commit, from], dir)
+        Object.assign(p, { state: 'closed', merged: true, merged_by: user, merge_commit_sha: commit, updated_at: now() })
+        const webhook = await hook('pull_request', { action: 'closed', number: p.number, pull_request: prJson(p) }, user)
+        return [200, { merge_commit_sha: commit, webhook }]
+      }
+      Object.assign(p, { state: 'closed', updated_at: now() })
+      return [200, { webhook: await hook('pull_request', { action: 'closed', number: p.number, pull_request: prJson(p) }, user) }]
+    }
+    const extra = opts.routes?.[method + ' ' + path]
+    if (extra) return [200, await extra(b)]
+    return [404, { message: `fake Gitea has no ${method} ${path}` }]
+  }
+
+  const api = async (method: string, p: string, q: URLSearchParams): Promise<[number, unknown]> => {
+    if (method !== 'GET') return [405, { message: 'the fake Gitea API is read-only' }]
+    const r = '/repos/' + REPO
+    // Listings are one page: no Link rel="next", and a later page is empty.
+    const list = (rows: unknown[]): [number, unknown] => [200, Number(q.get('page') ?? 1) > 1 ? [] : rows]
+    let m
+    if (p === '/user') return [200, { ...BOT, is_admin: false }]
+    if (p === r) return [200, repoJson()]
+    if ((m = new RegExp(`^${r}/branches/(.+)$`).exec(p))) {
+      const name = decodeURIComponent(m[1]), sha = (await heads())[name]
+      return sha ? [200, { name, commit: { id: sha }, protected: false, enable_status_check: false, status_check_contexts: [] }] : [404, { message: 'branch not found' }]
+    }
+    if (p === r + '/pulls') {
+      const state = q.get('state') ?? 'open'
+      return list([...pulls.values()].filter(x => state === 'all' || x.state === state).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(prJson))
+    }
+    if ((m = new RegExp(`^${r}/pulls/(\\d+)$`).exec(p))) {
+      const pr = pulls.get(Number(m[1]))
+      return pr ? [200, prJson(pr)] : [404, { message: 'pull request not found' }]
+    }
+    if ((m = new RegExp(`^${r}/pulls/(\\d+)/reviews$`).exec(p)))
+      return list(reviews.filter(x => x.pr === Number(m![1])).map(reviewJson))
+    if ((new RegExp(`^${r}/pulls/\\d+/reviews/\\d+/comments$`).test(p) || new RegExp(`^${r}/issues/\\d+/comments$`).test(p) ||
+        new RegExp(`^${r}/commits/[0-9a-f]{40}/statuses$`).test(p)))
+      return list([])
+    return [404, { message: 'not found' }]
+  }
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x')
+    const chunks: Buffer[] = []
+    for await (const c of req) chunks.push(c as Buffer)
+    const body = Buffer.concat(chunks)
+    const send = (code: number, v: unknown) => { res.statusCode = code; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(v)); return code }
+    try {
+      if (url.pathname.startsWith('/_e2e/')) {
+        let b: any = {}
+        try { b = body.length ? JSON.parse(body.toString()) : {} } catch { return send(400, { message: 'invalid JSON' }) }
+        const [code, v] = await control(req.method ?? 'GET', url.pathname, b)
+        return send(code, v)
+      }
+      const auth = req.headers.authorization === 'token ' + opts.pat
+      const user = basicUser(req.headers.authorization)
+      const rec = { method: req.method ?? 'GET', path: url.pathname + url.search, status: 0, auth, user }
+      requests.push(rec)
+      if (url.pathname.startsWith(`/${REPO}.git/`)) {
+        const pushing = url.searchParams.get('service') === 'git-receive-pack' || url.pathname.endsWith('/git-receive-pack')
+        if (pushing && !user) {
+          res.setHeader('www-authenticate', 'Basic realm="Gitea"')
+          return rec.status = send(401, { message: 'pushing needs a member\'s credentials' })
+        }
+        rec.status = await backend(req, res, url, body)
+        return
+      }
+      if (url.pathname.startsWith('/api/v1/')) {
+        if (!auth) return rec.status = send(401, { message: 'token is required' })
+        const [code, v] = await api(req.method ?? 'GET', url.pathname.slice('/api/v1'.length), url.searchParams)
+        return rec.status = send(code, v)
+      }
+      rec.status = send(404, { message: 'not found' })
+    } catch (e) {
+      if (!res.headersSent) send(500, { message: (e as Error).message })
+    }
+  })
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  return {
+    url: base, dir, repo: REPO, repoId: REPO_ID,
+    /** Where webhooks go: the project service's /v1/project/gitea/webhook. */
+    setHook(url: string) { target = url },
+    async close() {
+      clearInterval(watch)
+      await scanning?.catch(() => {})
+      await queue
+      await new Promise<void>(r => { server.close(() => r()); server.closeAllConnections() })
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+}

@@ -44,6 +44,7 @@
     "e2e:member-claim": "npm run member-claim -w @precinct/cloister-e2e",
     "e2e:c4": "npm run c4 -w @precinct/cloister-e2e",
     "e2e:serve-check": "npm run serve-check -w @precinct/cloister-e2e",
+    "e2e:gitea-serve-check": "npm run gitea-serve-check -w @precinct/cloister-e2e",
     "project": "npm start -w @precinct/cloister-project",
     "e2e:c9": "npm run c9 -w @precinct/cloister-e2e",
     "e2e:c10": "npm run c10 -w @precinct/cloister-e2e",

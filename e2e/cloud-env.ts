@@ -263,7 +263,9 @@ export async function startCloud(name: string, opts: {
     })
     await ready(access, acc)
     const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {
-      ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub
+      ...common, PORT: String(port + 1), CLOISTER_BLOB_DIR: join(work, 'blobs'), CLOISTER_SERVICE_TOKEN: serviceToken, CLOISTER_SIGNING_PUBLIC_KEY: orgPub,
+      // The administrator reads the session repository too (GET /v1/sessions as admin).
+      CLOISTER_ADMIN_TOKEN: adminToken
     })
     await ready(sync, syn)
     if (sandbox) {
@@ -320,6 +322,8 @@ export async function startCloud(name: string, opts: {
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(), CLOISTER_PROJECT_URL: project,
         CLOISTER_BOTHOST_URL: bothost, CLOISTER_SYNC_URL: sync, CLOISTER_ORCHESTRATOR_URL: orch,
         CLOISTER_WEB_BOARD_URL: project, CLOISTER_ACCESS_PUBLIC_URL: access,
+        // Its own address, which a Gitea integration (GITEA_URL in projectEnv) requires; unread without one.
+        CLOISTER_PROJECT_PUBLIC_URL: project,
         ...opts.projectEnv
       })
       await ready(project, prj)

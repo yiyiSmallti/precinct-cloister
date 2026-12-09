@@ -5,7 +5,7 @@
 // every read of someone else's session; nothing here filters. Texts from the server only ever go in as text.
 
 const STATUS = {
-  running: ['进行中', 'running', 'run'], done: ['已完成', 'done', 'done'], failed: ['失败', 'danger', 'fail'],
+  running: ['进行中', 'running', 'run'], idle: ['等下一轮', 'waiting', 'wait'], done: ['已完成', 'done', 'done'], failed: ['失败', 'danger', 'fail'],
   cancelled: ['已取消', null, 'stop'], abandoned: ['已放弃', null, 'stop']
 }
 const KIND = { task: '任务', 'issue-run': 'Issue 执行', 'code-owner': '编码主理', 'code-review': '编码审查', terminal: '终端', shell: 'Shell' }
@@ -401,7 +401,7 @@ const when = (at) => {
   const d = new Date(at)
   return isNaN(d) ? '' : d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
-const span = (s) => when(s.started_at) + (s.ended_at ? ' – ' + when(s.ended_at) : s.status === 'running' ? ' 起' : '')
+const span = (s) => when(s.started_at) + (s.ended_at ? ' – ' + when(s.ended_at) : s.status === 'running' || s.status === 'idle' ? ' 起' : '')
 function duration(s) {
   if (!s.ended_at) return ''
   const m = Math.round((new Date(s.ended_at) - new Date(s.started_at)) / 60000)

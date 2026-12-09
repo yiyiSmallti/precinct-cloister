@@ -280,6 +280,8 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       if (!cur) throw new HttpError(404, 'not_found', 'no such session')
       requireWriter(cur, a, 'end')
       if (Date.parse(b.ended_at) < new Date(cur.started_at).getTime()) throw new HttpError(400, 'invalid_request', 'ended_at is before started_at')
+      // idle is between turns, not an end (1.13.0).
+      if (b.status === 'idle') throw new HttpError(400, 'invalid_request', 'idle is not an ending status')
       await c.query(`UPDATE sessions SET ended_at = $2, status = $3, usage = COALESCE($4, usage),
           manifest = manifest || jsonb_strip_nulls(jsonb_build_object('status', $3::text, 'usage', $4::jsonb)), updated_at = now() WHERE id = $1`,
         [id, b.ended_at, b.status, b.usage === undefined ? null : JSON.stringify(b.usage)])
