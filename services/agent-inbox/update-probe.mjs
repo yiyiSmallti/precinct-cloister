@@ -24,6 +24,7 @@ if (process.argv[2]) {
 
 methods(await load('agent-channels/inbox-bridge.mjs'), ['startReceiver']);
 methods(await load('agent-channels/claude-channel.mjs'), ['runClaudeChannel']);
+methods(await load('agent-channels/agy.mjs'), ['runAgyChannel', 'handleAgyRequest']);
 const pi = await load('agent-channels/pi-extension.mjs');
 methods(pi, ['default', 'activatePi']);
 const hooks = new Map();

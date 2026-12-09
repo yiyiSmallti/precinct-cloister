@@ -2,10 +2,12 @@ README.md
 install.sh
 run-pi.sh
 run-claude.sh
+run-agy.sh
 pi-extension.mjs
 claude.mjs
 claude-channel.mjs
 claude-gate.mjs
+agy.mjs
 presentation.mjs
 inbox-bridge.mjs
 npm/package.json

@@ -7,6 +7,7 @@ import {projectClient,ProjectError,registerProjectTools} from './project.mjs';
 import {registerDispatchTools} from './dispatch.mjs';
 import {registerDirectoryTools} from './directory.mjs';
 import {registerForgeTools} from './forge.mjs';
+import {registerCloisterApp} from './ui-app.mjs';
 
 const endpoint = '/cloister-mcp';
 
@@ -39,11 +40,12 @@ export function createApp({projectUrl=instance().projectUrl,...authOptions}={}) 
     const server = new McpServer({name:'cloister',version:'1.0.0'});
     const ctx = {
       member:grant.member, session:grant.session, project,
-      tool(name,description,inputSchema,execute) {
-        server.registerTool(name,{description,inputSchema},async args => {
+      tool(name,description,inputSchema,execute,meta) {
+        server.registerTool(name,{description,inputSchema,...(meta ? {_meta:meta} : {})},async args => {
           try {
             const result = await execute(args);
-            return {content:[{type:'text',text:JSON.stringify(result ?? null)}]};
+            const structured = result && typeof result === 'object' && !Array.isArray(result) ? {structuredContent:result} : {};
+            return {content:[{type:'text',text:JSON.stringify(result ?? null)}],...structured};
           } catch (error) {
             const message = error instanceof ProjectError ? error.message : '操作未完成，请核对连廊记录后再重试。';
             return {isError:true,content:[{type:'text',text:message}]};
@@ -55,6 +57,7 @@ export function createApp({projectUrl=instance().projectUrl,...authOptions}={}) 
     registerDispatchTools(ctx);
     registerDirectoryTools(server,ctx,accessUrl);
     registerForgeTools(server,ctx,gitea);
+    registerCloisterApp(server,ctx,publicOrigin);
     const transport = new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.on('close',() => { void transport.close(); void server.close(); });
     await server.connect(transport);

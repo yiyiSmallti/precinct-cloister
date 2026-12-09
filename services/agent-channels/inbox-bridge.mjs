@@ -9,15 +9,20 @@ import { defaultStateDir } from '../agent-inbox/storage.mjs';
 const installRoot = stableInstallRoot(import.meta.url);
 const hostEntrypoint = {
   claude: join(installRoot, 'agent-channels', 'claude.mjs'),
-  pi: join(installRoot, 'agent-channels', 'pi-extension.mjs')
+  pi: join(installRoot, 'agent-channels', 'pi-extension.mjs'),
+  agy: join(installRoot, 'agent-channels', 'agy.mjs')
 };
 
 // The launchers consult the local pointer once before opening a new host.
 // On a missing or unreadable pointer the pinned launcher's own copy is usable.
 if (import.meta.main) {
   const runtime = process.argv[2];
-  const entry = runtime === 'claude' ? 'claude-channel.mjs' : 'pi-extension.mjs';
-  const start = runtime === 'claude' ? 'runClaudeChannel' : 'activatePi';
+  const target = {
+    claude: ['claude-channel.mjs', 'runClaudeChannel'],
+    pi: ['pi-extension.mjs', 'activatePi'],
+    agy: ['agy.mjs', 'runAgyChannel']
+  }[runtime] ?? ['pi-extension.mjs', 'activatePi'];
+  const [entry, start] = target;
   const directory = await loadActiveReceiverEntry('agent-channels/' + entry, async (module, root) => {
     if (typeof module[start] !== 'function') throw Error('Incompatible channel entry');
     const bridge = await import(pathToFileURL(join(root, 'agent-channels', 'inbox-bridge.mjs')).href);

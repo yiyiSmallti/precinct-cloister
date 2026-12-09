@@ -40,6 +40,7 @@ Claude Code 和 Pi 共用桌面收件端的正式版更新。在线时，收件�
 | --- | --- | --- |
 | Pi | `/path/to/agent-channels/pi-extension.mjs` | `agent-channels/run-pi.sh PROFILE CONVERSATION /absolute/path/to/pi /absolute/workdir` |
 | Claude Code | `/path/to/agent-channels/claude.mjs` | `agent-channels/run-claude.sh PROFILE CONVERSATION /absolute/path/to/claude /absolute/workdir` |
+| Antigravity (agy) | `/path/to/agent-channels/agy.mjs` | `agent-channels/run-agy.sh PROFILE CONVERSATION [PROJECT_ID]`（也可直接用 `inbox.mjs run` 驱动 `agy.mjs`） |
 
 ```sh
 node ./agent-inbox/inbox.mjs login --profile my-pi
@@ -60,10 +61,12 @@ README.md
 install.sh
 run-pi.sh
 run-claude.sh
+run-agy.sh
 pi-extension.mjs
 claude.mjs
 claude-channel.mjs
 claude-gate.mjs
+agy.mjs
 presentation.mjs
 inbox-bridge.mjs
 npm/package.json
