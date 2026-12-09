@@ -602,7 +602,8 @@ try {
   await detector?.close()
   await wecom.close()
   await db.end()
-  await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`)
+  // All clients are closing. A forced drop can interrupt a pool socket's final shutdown.
+  await admin.query(`DROP DATABASE IF EXISTS ${dbName}`)
   await admin.end()
   rmSync(blobDir, { recursive: true, force: true })
 }
