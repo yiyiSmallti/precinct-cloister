@@ -1260,8 +1260,10 @@
       }
     },
     "session_status": {
+      "description": "running: a turn is under way; idle (1.12.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.12.0 send running for both of the first two.",
       "enum": [
         "running",
+        "idle",
         "done",
         "failed",
         "cancelled",

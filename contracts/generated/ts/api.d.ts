@@ -127,10 +127,12 @@ export type ProjectCommand = {
     }
 )
 /**
+ * running: a turn is under way; idle (1.12.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.12.0 send running for both of the first two.
+ *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "session_status".
  */
-export type SessionStatus = 'running' | 'done' | 'failed' | 'cancelled' | 'abandoned'
+export type SessionStatus = 'running' | 'idle' | 'done' | 'failed' | 'cancelled' | 'abandoned'
 
 /**
  * Bodies of the HTTP API in api.md that are not one of the core contracts. Each $def is referenced from api.md.

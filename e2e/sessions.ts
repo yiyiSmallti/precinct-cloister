@@ -213,8 +213,8 @@ try {
   t0 = Date.now()
   const health = await call('GET', `${sync}/v1/health`)
   const accHealth = await call('GET', `${access}/v1/health`)
-  step('sync and access report API version 1.11.0 on /v1/health; sync logs the session repository as on, keyed from the service token, with NER',
-    health.json?.version === '1.11.0' && accHealth.json?.version === '1.11.0' && /session repository on \(redaction key srk_[0-9a-f]{16} from CLOISTER_SERVICE_TOKEN; NER via 127\.0\.0\.1:/.test(syn.log), [health.json, accHealth.json, syn.log])
+  step('sync and access report API version 1.12.0 on /v1/health; sync logs the session repository as on, keyed from the service token, with NER',
+    health.json?.version === '1.12.0' && accHealth.json?.version === '1.12.0' && /session repository on \(redaction key srk_[0-9a-f]{16} from CLOISTER_SERVICE_TOKEN; NER via 127\.0\.0\.1:/.test(syn.log), [health.json, accHealth.json, syn.log])
 
   const A = await enroll('zhangsan', '张三的笔记本')
   const A2 = await enroll('zhangsan', '张三的台式机')
@@ -260,6 +260,15 @@ try {
     put1b.status === 200 && put1b.json.title === '账单导出改分页（续）', [put1.status, put1.json, put1b.status])
   const badManifest = await call('PUT', `${sync}/v1/sessions/${randomUUID()}`, { token: A.token, body: { ...manifest(), status: 'paused' } })
   step('a manifest that does not conform (unknown status) → 400', badManifest.status === 400 && conforms('api#/$defs/error', badManifest.json), badManifest.json)
+  // 1.12.0: idle is a session between turns — kept, listed and filtered as such; it is not an end.
+  const SI = randomUUID()
+  const idlePut = await call('PUT', `${sync}/v1/sessions/${SI}`, { token: A.token, body: manifest({ status: 'idle' }) })
+  const idleList = await call('GET', `${sync}/v1/sessions?status=idle`, { token: A.token })
+  const idleEnd = await call('PUT', `${sync}/v1/sessions/${SI}/end`, { token: A.token, body: { ended_at: new Date().toISOString(), status: 'idle' } })
+  const runPut = await call('PUT', `${sync}/v1/sessions/${SI}`, { token: A.token, body: manifest({ status: 'running' }) })
+  step('a session between turns is idle (1.12.0): its manifest is kept as idle and listed under status=idle; idle is no ending status (end → 400); the next turn makes it running again',
+    idlePut.status === 201 && idlePut.json.status === 'idle' && idleList.json?.sessions?.some((x: any) => x.id === SI && x.status === 'idle') &&
+    idleEnd.status === 400 && runPut.status === 200 && runPut.json.status === 'running', [idlePut.status, idlePut.json?.status, idleList.status, idleEnd.status, idleEnd.json, runPut.json?.status])
 
   const e1 = [ev.message(1, 'user', '请王小明确认账单导出的分页方案'), ev.tool(2, 'read_file', { path: 'src/export.ts', note: '王小明写的' }, '…'), ev.message(3, 'assistant', '好的，改成每页 500 行')]
   const second = await call('PUT', `${sync}/v1/sessions/${S1}`, { token: A2.token, body: manifest() })

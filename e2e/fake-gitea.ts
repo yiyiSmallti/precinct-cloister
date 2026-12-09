@@ -13,8 +13,10 @@
 //   GET  /api/v1/repos/acme/app/pulls/{n}/reviews/{id}/comments, /issues/{n}/comments, /commits/{sha}/statuses: []
 // /api/v1 answers 401 without the reader's `authorization: token <pat>`.
 //   GET  /acme/app.git/info/refs, POST /acme/app.git/git-upload-pack, /git-receive-pack: smart HTTP through
-//        `git http-backend` (no credentials asked: members push with their own; the fake takes any). The bare
-//        repository's folder (dir) is the same repository, for a plain `git push <dir> HEAD:refs/heads/…`.
+//        `git http-backend`. Fetching is anonymous; pushing (service=git-receive-pack) needs a member's own Basic
+//        credentials (login and the password GET /_e2e/credentials gives, fresh each run) and answers 401 with
+//        WWW-Authenticate otherwise, as Gitea does. The bare repository's folder (dir) is the same repository, for a
+//        plain `git push <dir> HEAD:refs/heads/…`.
 // Webhooks go to setHook(url), signed as Gitea signs them: x-gitea-signature is the hex HMAC-SHA256 of the raw body
 // keyed by hookKey(repo id) = hex HMAC-SHA256(tokenKey, 'webhook/' + id) (gitea-client.ts), with x-gitea-delivery
 // and x-gitea-event-type. They are sent one at a time, in order.
@@ -30,7 +32,9 @@
 //        500 ms): an open PR whose head branch moved gets pull_request_sync synchronized → {synced: [{number, head_sha}]}
 //   GET  /_e2e/state  {repo, branches, pulls, reviews, webhooks, requests}: webhooks as sent with the receiver's
 //        HTTP status; requests are every request other than /_e2e/ (method, path, status, auth: whether it bore the
-//        reader's token), i.e. what the project service and git clients asked.
+//        reader's token, user: the member whose Basic credentials it bore, "" for none), i.e. what the project
+//        service and git clients asked.
+//   GET  /_e2e/credentials {alice, bob}: each member's git password for pushing.
 // `routes` adds more control endpoints by 'METHOD /path' (serve.ts hands out a fresh creator token this way).
 import { execFile, spawn } from 'node:child_process'
 import { createHmac, randomUUID } from 'node:crypto'
@@ -85,7 +89,17 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   const pulls = new Map<number, Pr>()
   const reviews: Review[] = []
   const webhooks: { delivery: string; event: string; action?: string; pr?: number; status: number; error?: string; at: string }[] = []
-  const requests: { method: string; path: string; status: number; auth: boolean }[] = []
+  const requests: { method: string; path: string; status: number; auth: boolean; user: string }[] = []
+  // Each member's git password, fresh each run: a push is the member's own (ADR 0011 C5).
+  const passwords: Record<string, string> = Object.fromEntries(Object.keys(GITEA_USERS).map(login => [login, randomUUID()]))
+  const basicUser = (header: string | undefined) => {
+    const m = /^Basic (.+)$/i.exec(header ?? '')
+    if (!m) return ''
+    const plain = Buffer.from(m[1], 'base64').toString()
+    const i = plain.indexOf(':')
+    const login = plain.slice(0, i), pw = plain.slice(i + 1)
+    return i > 0 && passwords[login] !== undefined && passwords[login] === pw ? login : ''
+  }
   let nextNumber = 1, nextReview = 1
   const now = () => new Date().toISOString()
   const userOf = (login: unknown) => typeof login === 'string' ? GITEA_USERS[login] : undefined
@@ -185,6 +199,7 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     if (method === 'GET' && path === '/_e2e/state')
       return [200, { repo: { ...repoJson(), dir }, branches: await heads(), pulls: [...pulls.values()].map(prJson),
         reviews: reviews.map(reviewJson), webhooks, requests }]
+    if (method === 'GET' && path === '/_e2e/credentials') return [200, passwords]
     if (method === 'POST' && path === '/_e2e/sync') return [200, { synced: await scan() }]
     if (method === 'POST' && path === '/_e2e/pulls') {
       const user = userOf(b.user), head = b.head, baseRef = b.base ?? 'main'
@@ -277,9 +292,18 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
         return send(code, v)
       }
       const auth = req.headers.authorization === 'token ' + opts.pat
-      const rec = { method: req.method ?? 'GET', path: url.pathname + url.search, status: 0, auth }
+      const user = basicUser(req.headers.authorization)
+      const rec = { method: req.method ?? 'GET', path: url.pathname + url.search, status: 0, auth, user }
       requests.push(rec)
-      if (url.pathname.startsWith(`/${REPO}.git/`)) { rec.status = await backend(req, res, url, body); return }
+      if (url.pathname.startsWith(`/${REPO}.git/`)) {
+        const pushing = url.searchParams.get('service') === 'git-receive-pack' || url.pathname.endsWith('/git-receive-pack')
+        if (pushing && !user) {
+          res.setHeader('www-authenticate', 'Basic realm="Gitea"')
+          return rec.status = send(401, { message: 'pushing needs a member\'s credentials' })
+        }
+        rec.status = await backend(req, res, url, body)
+        return
+      }
       if (url.pathname.startsWith('/api/v1/')) {
         if (!auth) return rec.status = send(401, { message: 'token is required' })
         const [code, v] = await api(req.method ?? 'GET', url.pathname.slice('/api/v1'.length), url.searchParams)

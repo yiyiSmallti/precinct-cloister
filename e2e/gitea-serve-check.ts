@@ -122,9 +122,19 @@ try {
   await git(['clone', '-q', where.json.repo.clone_url, work])
   writeFileSync(join(work, 'greet.go'), 'package app\n\n// Greet says hello.\nfunc Greet() string { return "你好" }\n')
   await git(['commit', '-qam', 'Greet 说你好'], work)
-  await git(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], work)
+  // Anonymous, the push is refused; with B's own credentials (bob) it goes through and is recorded as bob's.
+  const anon = await git(['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], work).then(() => 'pushed', (e: Error) => e.message)
+  const pw = (await gitea('GET', '/_e2e/credentials')).json?.bob as string
+  const withBob = new URL(where.json.repo.clone_url)
+  withBob.username = 'bob'
+  withBob.password = pw
+  await git(['push', '-q', withBob.toString(), `HEAD:refs/heads/${branch}`], work)
   const head1 = await git(['rev-parse', 'HEAD'], work)
-  step('B clones the clone_url and pushes the branch over HTTP; the bare repository has it', await git(['rev-parse', `refs/heads/${branch}`], repoDir) === head1, head1)
+  const receive = ((await gitea('GET', '/_e2e/state')).json.requests as { path: string; status: number; user: string }[])
+    .filter(q => q.path.includes('git-receive-pack'))
+  step('B clones the clone_url; an anonymous push is refused (401), B\'s push with their own credentials goes through as bob; the bare repository has it',
+    anon !== 'pushed' && receive.some(q => q.status === 401 && q.user === '') && receive.some(q => q.status === 200 && q.user === 'bob') &&
+    await git(['rev-parse', `refs/heads/${branch}`], repoDir) === head1, { anon, receive, head1 })
 
   // ---------- B opens the PR ----------
   const opened = await gitea('POST', '/_e2e/pulls', { head: branch, title: '让 Greet 说你好', body: `Issue ${id}`, user: 'bob' })
