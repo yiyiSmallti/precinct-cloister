@@ -1,6 +1,6 @@
 # xjrckj 连廊自动更新
 
-连廊跟随私有 GitHub 仓库 `yiyiSmallti/precinct-cloister` 的正式 Release。以仓库所有者的个人账号发布 `vX.Y.Z`，标签须指向通过 PR 合入 `main` 的确切提交。仅合入 PR、推送标签、保存草稿或发布预览版都不会上线。
+连廊跟随 GitHub 仓库 `yiyiSmallti/precinct-cloister` 的正式 Release。以仓库所有者的个人账号发布 `vX.Y.Z`，标签须指向通过 PR 合入 `main` 的确切提交。仅合入 PR、推送标签、保存草稿或发布预览版都不会上线。
 
 ## 发布
 
