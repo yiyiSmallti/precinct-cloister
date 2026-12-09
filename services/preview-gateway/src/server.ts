@@ -1,11 +1,14 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import https from 'node:https'
-import { timingSafeEqual } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
 import type { PreviewGatewayConfig } from './config.ts'
 import { PreviewRuntimeManager, type PreviewTargetSpec } from './runtime.ts'
 
 const PREVIEW_COOKIE = 'preview_target'
 const BOARD_COOKIE = 'cloister_board'
+const SUBDOMAIN_AUTH_COOKIE = 'cloister_preview_auth'
+const GATEWAY_COOKIES = new Set([PREVIEW_COOKIE, BOARD_COOKIE, SUBDOMAIN_AUTH_COOKIE])
 
 interface AuthResult {
   allowed: true
@@ -24,6 +27,14 @@ interface AuthResult {
   orchestrator_url?: string
 }
 
+function safeDecode(v: string) {
+  try {
+    return decodeURIComponent(v)
+  } catch {
+    return v
+  }
+}
+
 function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {}
   if (!header) return out
@@ -32,9 +43,30 @@ function parseCookies(header: string | undefined): Record<string, string> {
     if (idx <= 0) continue
     const k = part.slice(0, idx).trim()
     const v = part.slice(idx + 1).trim()
-    if (k) out[k] = decodeURIComponent(v)
+    if (!k) continue
+    // Only decode gateway-owned cookies; preserve arbitrary application cookie values as-is.
+    out[k] = GATEWAY_COOKIES.has(k) ? safeDecode(v) : v
   }
   return out
+}
+
+function stripGatewayCookies(header: string | undefined): string | undefined {
+  if (!header) return undefined
+  const kept: string[] = []
+  for (const part of header.split(';')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const idx = trimmed.indexOf('=')
+    const name = idx > 0 ? trimmed.slice(0, idx).trim() : trimmed
+    if (GATEWAY_COOKIES.has(name)) continue
+    kept.push(trimmed)
+  }
+  return kept.length > 0 ? kept.join('; ') : undefined
+}
+
+function cookieNameFromSetCookie(line: string) {
+  const idx = line.indexOf('=')
+  return idx > 0 ? line.slice(0, idx).trim().toLowerCase() : ''
 }
 
 function safeNext(raw: string | null | undefined, fallback = '/') {
@@ -70,8 +102,35 @@ function cookieAttr(secure: boolean) {
   return secure ? '; Secure' : ''
 }
 
-function clearCookieLines(names: string[], secure: boolean) {
-  return names.map((name) => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(secure)}`)
+function clearCookieLines(names: string[], secure: boolean, excludeLower = new Set<string>()) {
+  return names
+    .filter((name) => !excludeLower.has(name.toLowerCase()))
+    .map((name) => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(secure)}`)
+}
+
+function signToken(secret: string, payload: object): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sig = createHmac('sha256', secret).update(body).digest('base64url')
+  return `${body}.${sig}`
+}
+
+function verifyToken<T>(secret: string, token: string | undefined): T | null {
+  if (!token) return null
+  const dot = token.indexOf('.')
+  if (dot <= 0) return null
+  const body = token.slice(0, dot)
+  const sig = token.slice(dot + 1)
+  const expected = createHmac('sha256', secret).update(body).digest('base64url')
+  const a = Buffer.from(sig)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null
+  try {
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as T & { exp?: number }
+    if (typeof parsed.exp === 'number' && parsed.exp < Date.now()) return null
+    return parsed
+  } catch {
+    return null
+  }
 }
 
 function renderBanner(label: string, hasAuthHook: boolean) {
@@ -88,6 +147,19 @@ function renderBanner(label: string, hasAuthHook: boolean) {
     `<a href="/__preview/exit" style="margin-left:4px;color:#93c5fd;text-decoration:none;border-left:1px solid #334155;padding-left:8px">退出预览</a>` +
     `</div>`
   )
+}
+
+function decompressHtml(buf: Buffer, encoding: string): Buffer | null {
+  const enc = encoding.toLowerCase().trim()
+  if (!enc || enc === 'identity') return buf
+  try {
+    if (enc === 'gzip') return gunzipSync(buf)
+    if (enc === 'deflate') return inflateSync(buf)
+    if (enc === 'br') return brotliDecompressSync(buf)
+  } catch {
+    return null
+  }
+  return null
 }
 
 export function createPreviewGateway(cfg: PreviewGatewayConfig) {
@@ -111,6 +183,20 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
     for (const key of authCache.keys()) {
       if (key.endsWith('::' + targetId)) authCache.delete(key)
     }
+  }
+
+  function resolveBoardCookie(cookies: Record<string, string>, target: string): string | undefined {
+    if (cookies[BOARD_COOKIE]) return cookies[BOARD_COOKIE]
+    if (cfg.mode === 'subdomain' && cookies[SUBDOMAIN_AUTH_COOKIE]) {
+      const claim = verifyToken<{ board: string; target: string; exp: number }>(
+        cfg.serviceToken,
+        cookies[SUBDOMAIN_AUTH_COOKIE]
+      )
+      if (claim && (claim.target === target || target === 'default')) {
+        return claim.board
+      }
+    }
+    return undefined
   }
 
   async function authorize(boardCookie: string | undefined, target: string): Promise<{ status: number; auth?: AuthResult; message?: string }> {
@@ -163,7 +249,12 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue
       const lk = k.toLowerCase()
-      if (['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'accept-encoding'].includes(lk)) continue
+      if (['connection', 'keep-alive', 'transfer-encoding', 'content-length'].includes(lk)) continue
+      if (lk === 'cookie') {
+        const cleaned = stripGatewayCookies(Array.isArray(v) ? v.join('; ') : v)
+        if (cleaned) headers['cookie'] = cleaned
+        continue
+      }
       headers[lk] = Array.isArray(v) ? v.join(', ') : v
     }
     if (req.headers.host) {
@@ -174,7 +265,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
     Object.assign(headers, extraHeaders)
 
     const transport = parsed.protocol === 'https:' ? https : http
-    const upstream = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; payload: Buffer }>((resolve, reject) => {
+    await new Promise<void>((resolve, reject) => {
       const ureq = transport.request(
         {
           protocol: parsed.protocol,
@@ -182,47 +273,69 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
           port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
           path: parsed.pathname + parsed.search,
           method: req.method ?? 'GET',
-          headers,
-          timeout: 30_000
+          headers
         },
         (ures) => {
+          const ct = String(ures.headers['content-type'] ?? '').toLowerCase()
+          const enc = String(ures.headers['content-encoding'] ?? '').toLowerCase()
+          const shouldInjectHtml =
+            cfg.injectBanner &&
+            Boolean(bannerLabel) &&
+            ct.includes('text/html') &&
+            (!enc || ['identity', 'gzip', 'deflate', 'br'].includes(enc))
+
+          if (!shouldInjectHtml) {
+            // Stream non-HTML, SSE, and precompressed responses directly without buffering or stripping Content-Encoding.
+            const outHeaders: Record<string, string | string[]> = {}
+            for (const [k, v] of Object.entries(ures.headers)) {
+              if (v === undefined) continue
+              const lk = k.toLowerCase()
+              if (['connection', 'keep-alive'].includes(lk)) continue
+              outHeaders[lk] = v
+            }
+            res.writeHead(ures.statusCode ?? 502, outHeaders)
+            ures.pipe(res)
+            ures.on('end', () => resolve())
+            ures.on('error', reject)
+            return
+          }
+
           const chunks: Buffer[] = []
           ures.on('data', (c: Buffer) => chunks.push(c))
-          ures.on('end', () =>
-            resolve({
-              status: ures.statusCode ?? 502,
-              headers: ures.headers,
-              payload: Buffer.concat(chunks)
-            })
-          )
+          ures.on('end', () => {
+            const raw = Buffer.concat(chunks)
+            const outHeaders: Record<string, string | string[]> = {}
+            for (const [k, v] of Object.entries(ures.headers)) {
+              if (v === undefined) continue
+              const lk = k.toLowerCase()
+              if (['transfer-encoding', 'connection', 'content-length'].includes(lk)) continue
+              outHeaders[lk] = v
+            }
+            const decoded = decompressHtml(raw, enc)
+            if (!decoded) {
+              // If decompression failed, forward original bytes and encoding intact.
+              outHeaders['content-length'] = String(raw.length)
+              res.writeHead(ures.statusCode ?? 502, outHeaders)
+              res.end(raw)
+              return resolve()
+            }
+            delete outHeaders['content-encoding']
+            const html = decoded.toString('utf8')
+            const banner = renderBanner(bannerLabel!, Boolean(cfg.authHookUrl))
+            const patched = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, banner + '</body>') : html + banner
+            const payload = Buffer.from(patched, 'utf8')
+            outHeaders['content-length'] = String(payload.length)
+            res.writeHead(ures.statusCode ?? 502, outHeaders)
+            res.end(payload)
+            resolve()
+          })
           ures.on('error', reject)
         }
       )
-      ureq.on('timeout', () => ureq.destroy(new Error('upstream timeout')))
       ureq.on('error', reject)
       if (body && body.length > 0) ureq.write(body)
       ureq.end()
     })
-
-    const outHeaders: Record<string, string | string[]> = {}
-    for (const [k, v] of Object.entries(upstream.headers)) {
-      if (v === undefined) continue
-      const lk = k.toLowerCase()
-      if (['transfer-encoding', 'connection', 'content-length', 'content-encoding'].includes(lk)) continue
-      outHeaders[lk] = v
-    }
-
-    let payload = upstream.payload
-    const ct = String(upstream.headers['content-type'] ?? '')
-    if (cfg.injectBanner && bannerLabel && ct.toLowerCase().includes('text/html')) {
-      const html = payload.toString('utf8')
-      const banner = renderBanner(bannerLabel, Boolean(cfg.authHookUrl))
-      const patched = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, banner + '</body>') : html + banner
-      payload = Buffer.from(patched, 'utf8')
-    }
-    outHeaders['content-length'] = String(payload.length)
-    res.writeHead(upstream.status, outHeaders)
-    res.end(payload)
   }
 
   const server = http.createServer(async (req, res) => {
@@ -251,25 +364,68 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
       }
 
       const cookies = parseCookies(req.headers.cookie)
-      const boardCookie = cookies[BOARD_COOKIE]
+
+      // --- Subdomain mode authentication handoff on the main origin ---
+      if (url.pathname === '/__preview/handoff' && method === 'GET') {
+        const target = url.searchParams.get('target')?.trim() || ''
+        const next = safeNext(url.searchParams.get('next'), '/')
+        if (!target) return writeJson(res, 400, { error: 'target required' })
+        const boardCookie = cookies[BOARD_COOKIE]
+        const check = await authorize(boardCookie, target)
+        if (check.status === 401) {
+          res.writeHead(302, { location: cfg.loginUrl })
+          return res.end()
+        }
+        if (check.status !== 200 || !check.auth || !boardCookie) {
+          return writeJson(res, check.status, { error: 'preview_denied', message: check.message })
+        }
+        const ticket = signToken(cfg.serviceToken, {
+          board: boardCookie,
+          target,
+          exp: Date.now() + 60_000
+        })
+        const host = req.headers.host ?? 'localhost'
+        const proto = cfg.secureCookie ? 'https' : 'http'
+        const dest = new URL(`/__preview/enter`, `${proto}://${target}.${host}`)
+        dest.searchParams.set('target', target)
+        dest.searchParams.set('ticket', ticket)
+        dest.searchParams.set('next', next)
+        res.writeHead(302, { location: dest.href, 'cache-control': 'no-store' })
+        return res.end()
+      }
 
       // --- Public preview entry / exit / role switch ---
       if (url.pathname === '/__preview/enter' && method === 'GET') {
         const target = url.searchParams.get('target')?.trim() || ''
         const next = safeNext(url.searchParams.get('next'), '/')
         if (!target) return writeJson(res, 400, { error: 'target required' })
+
+        let boardCookie = resolveBoardCookie(cookies, target)
+        const ticketParam = url.searchParams.get('ticket')?.trim()
+        if (!boardCookie && cfg.mode === 'subdomain' && ticketParam) {
+          const claim = verifyToken<{ board: string; target: string; exp: number }>(cfg.serviceToken, ticketParam)
+          if (claim && claim.target === target) boardCookie = claim.board
+        }
+
         const check = await authorize(boardCookie, target)
         if (check.status === 401) {
           res.writeHead(302, { location: cfg.loginUrl })
           return res.end()
         }
-        if (check.status !== 200 || !check.auth) {
+        if (check.status !== 200 || !check.auth || !boardCookie) {
           return writeJson(res, check.status, { error: 'preview_denied', message: check.message })
         }
-        const setCookies = [
-          `${PREVIEW_COOKIE}=${encodeURIComponent(target)}; Path=/; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`,
-          ...clearCookieLines(cfg.clearCookies, cfg.secureCookie)
-        ]
+        const setCookies = [...clearCookieLines(cfg.clearCookies, cfg.secureCookie)]
+        if (cfg.mode === 'subdomain') {
+          const scopedCookie = signToken(cfg.serviceToken, {
+            board: boardCookie,
+            target,
+            exp: Date.now() + 12 * 3600 * 1000
+          })
+          setCookies.push(`${SUBDOMAIN_AUTH_COOKIE}=${encodeURIComponent(scopedCookie)}; Path=/; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`)
+        } else {
+          setCookies.push(`${PREVIEW_COOKIE}=${encodeURIComponent(target)}; Path=/; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`)
+        }
         res.writeHead(302, { 'set-cookie': setCookies, location: next, 'cache-control': 'no-store' })
         return res.end()
       }
@@ -278,6 +434,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
         const next = safeNext(url.searchParams.get('next'), '/')
         const setCookies = [
           `${PREVIEW_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`,
+          `${SUBDOMAIN_AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`,
           ...clearCookieLines(cfg.clearCookies, cfg.secureCookie)
         ]
         res.writeHead(302, { 'set-cookie': setCookies, location: next, 'cache-control': 'no-store' })
@@ -286,7 +443,8 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
 
       if (url.pathname === '/__preview/roles' && method === 'GET') {
         if (!cfg.authHookUrl) return writeJson(res, 404, { error: 'auth_hook_not_configured' })
-        const check = await authorize(boardCookie, 'default')
+        const target = resolveTarget(req, cookies)
+        const check = await authorize(resolveBoardCookie(cookies, target), 'default')
         if (check.status !== 200) return writeJson(res, check.status, { error: 'unauthorized' })
         const r = await fetch(`${cfg.authHookUrl}/roles`, {
           headers: { authorization: 'Bearer ' + cfg.serviceToken },
@@ -299,7 +457,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
       if (url.pathname === '/__preview/switch-role' && method === 'POST') {
         if (!cfg.authHookUrl) return writeJson(res, 404, { error: 'auth_hook_not_configured' })
         const target = resolveTarget(req, cookies)
-        const check = await authorize(boardCookie, target)
+        const check = await authorize(resolveBoardCookie(cookies, target), target)
         if (check.status !== 200 || !check.auth) return writeJson(res, check.status, { error: 'unauthorized' })
         const body = JSON.parse((await readBody(req)).toString('utf8')) as { role?: string }
         if (!body?.role) return writeJson(res, 400, { error: 'role required' })
@@ -314,7 +472,13 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
         })
         if (!r.ok) return writeJson(res, r.status, { error: 'role_switch_failed' })
         const data = (await r.json()) as { set_cookies?: string[]; role?: string }
-        const outCookies = [...(data.set_cookies ?? []), ...clearCookieLines(cfg.clearCookies, cfg.secureCookie)]
+        const replacementCookies = data.set_cookies ?? []
+        const replacedNames = new Set(replacementCookies.map(cookieNameFromSetCookie).filter(Boolean))
+        // Clear stale app cookies first (excluding any cookie being freshly set by the auth hook).
+        const outCookies = [
+          ...clearCookieLines(cfg.clearCookies, cfg.secureCookie, replacedNames),
+          ...replacementCookies
+        ]
         const raw = JSON.stringify({ ok: true, role: data.role ?? body.role })
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
@@ -331,7 +495,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
         return await proxyRequest(req, res, cfg.defaultUpstream + (req.url ?? '/'), {})
       }
 
-      const check = await authorize(boardCookie, target)
+      const check = await authorize(resolveBoardCookie(cookies, target), target)
       if (check.status === 401) {
         if ((req.headers.accept ?? '').includes('text/html')) {
           res.writeHead(302, { location: cfg.loginUrl })
@@ -340,7 +504,6 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
         return writeJson(res, 401, { error: 'unauthorized', message: check.message })
       }
       if (check.status !== 200 || !check.auth) {
-        // If a PR preview was revoked or closed, clear stale cookie on HTML navigation so the user isn't stuck.
         if (cfg.mode === 'cookie-switch' && check.status === 404 && (req.headers.accept ?? '').includes('text/html')) {
           res.writeHead(404, {
             'content-type': 'text/html; charset=utf-8',

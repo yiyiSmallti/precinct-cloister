@@ -94,6 +94,9 @@ func (e *Executor) Run(ctx context.Context, s executor.RunSpec) (executor.Handle
 		bind(s.SocketDir, executor.SocketMount, true),
 		{Destination: "/tmp", Type: "tmpfs", Source: "tmpfs", Options: []string{"nosuid", "nodev", "mode=1777", "size=268435456"}},
 	}
+	if s.PreviewDir != "" {
+		mounts = append(mounts, bind(s.PreviewDir, executor.PreviewMount, false))
+	}
 	if s.CodeWrapper != "" {
 		for _, dst := range []string{"/usr/local/bin/cloister-cli", "/usr/local/bin/git-remote-cloister"} {
 			mounts = append(mounts, specs.Mount{Destination: dst, Type: "bind", Source: s.CodeWrapper, Options: []string{"bind", "ro", "nosuid", "nodev"}})

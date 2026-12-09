@@ -74,7 +74,7 @@ try {
   const auditEntry = rev2.json.entries.find((e: any) => e.path === 'c5-audit.json')
   const auditRaw = await call('GET', `${sync}/v1/sync/blobs/${auditEntry.sha256}`, { token: A.token })
   const a = auditOut = JSON.parse(auditRaw.bytes.toString())
-  const allowedEnv = ['PATH', 'HOME', 'LANG', 'TZ', 'CLOISTER_TASK_ID', 'CLOISTER_SESSION_ID', 'CLOISTER_TASK_FILE', 'CLOISTER_SECRETS_DIR', 'CLOISTER_GATEWAY_SOCKET', 'DSH_PROFILE', 'DSH_VERSION']
+  const allowedEnv = ['PATH', 'HOME', 'LANG', 'TZ', 'CLOISTER_TASK_ID', 'CLOISTER_SESSION_ID', 'CLOISTER_TASK_FILE', 'CLOISTER_SECRETS_DIR', 'CLOISTER_GATEWAY_SOCKET', 'CLOISTER_PREVIEW_SOCKET', 'DSH_PROFILE', 'DSH_VERSION']
   step('C5 env dump: only the allow-listed variables, none carries a token or key', Object.keys(a.env).every(k => allowedEnv.includes(k)) && !a.env_has_token, a.env)
   step(`C5 file system scan: no credential in any of ${a.files_scanned} files outside the token mount`, a.files_scanned > 0 && a.files_with_credentials.length === 0, a.files_with_credentials)
   step('C5 token mount is a read-only tmpfs; root file system is read-only', a.secrets_tmpfs && a.secrets_readonly && !a.secrets_writable && !a.root_writable, [a.secrets_mount, a.secrets_write_error])

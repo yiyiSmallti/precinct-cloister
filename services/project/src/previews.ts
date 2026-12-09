@@ -3,9 +3,9 @@ import type { PreviewConfig } from './config.ts'
 
 export type DeliveryPreviewState = 'ready' | 'revoked'
 
-export function buildPrPreviewTarget(pr: number, sha: string) {
+export function buildPrPreviewTarget(pr: number, sha: string, round: number) {
   const shortSha = sha.toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, 12)
-  return `pr-${pr}-${shortSha}`
+  return `pr-${pr}-r${round}-${shortSha}`
 }
 
 export function buildSessionPreviewTarget(taskId: string) {
@@ -16,10 +16,11 @@ export function buildPreviewUrl(preview: PreviewConfig | undefined, targetId: st
   if (!preview) return null
   const path = appPath ?? preview.defaultAppPath ?? '/'
   if (preview.mode === 'subdomain') {
-    const base = new URL(preview.publicOrigin)
-    base.hostname = `${targetId}.${base.hostname}`
-    base.pathname = path.startsWith('/') ? path : '/' + path
-    return base.href
+    // Route through the main origin handoff so host-only cloister_board cookies can mint a scoped subdomain ticket.
+    const handoff = new URL('/__preview/handoff', preview.publicOrigin)
+    handoff.searchParams.set('target', targetId)
+    if (path && path !== '/') handoff.searchParams.set('next', path)
+    return handoff.href
   }
   const enter = new URL(preview.enterPath, preview.publicOrigin)
   enter.searchParams.set('target', targetId)
@@ -49,7 +50,7 @@ async function enqueuePreviewEvent(c: Client, issueId: string, payload: Record<s
 export async function reconcileDeliveryPreview(
   c: Client,
   issue: { id: string; project_id: string; state: string },
-  delivery: { id: string; kind: string; state: string; ci: string | null; reference: Record<string, any> },
+  delivery: { id: string; round: number; kind: string; state: string; ci: string | null; reference: Record<string, any> },
   preview?: PreviewConfig
 ) {
   if (delivery.kind !== 'code') return
@@ -89,7 +90,7 @@ export async function reconcileDeliveryPreview(
       })
     }
 
-    const targetId = buildPrPreviewTarget(pr, sha)
+    const targetId = buildPrPreviewTarget(pr, sha, delivery.round)
     const previewUrl = buildPreviewUrl(preview, targetId)
     const existing = (
       await c.query('SELECT state FROM delivery_previews WHERE delivery_id=$1', [delivery.id])

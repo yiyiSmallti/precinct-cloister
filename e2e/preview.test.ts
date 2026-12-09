@@ -194,7 +194,7 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     defaultAppPath: '/app/'
   }
   const sha1 = 'a1b2c3d4e5f60011223344556677889900aabbcc'
-  const target1 = `pr-12-${sha1.slice(0, 12)}`
+  const target1 = `pr-12-r1-${sha1.slice(0, 12)}`
   const baseEv = { project_id: projectId, issue_id: issueId, generation: 1, ticket_id: ticketId, repo: REPO, branch: 'feat/x', pr: 12, sha: sha1, actor: 'alice' }
 
   // 1) PR opened + CI success only -> NOT eligible for preview
@@ -234,15 +234,17 @@ test('PR preview opens only when both CI and review approve, switches via cookie
   assert.ok(enterCookies.some((c) => c.startsWith(`preview_target=${target1};`)))
   assert.ok(enterCookies.some((c) => c.startsWith('JSESSIONID=;')))
 
-  // Traffic with preview_target cookie triggers on-demand start and injects preview banner
+  // Traffic with preview_target cookie triggers on-demand start, strips cloister_board, tolerates raw '%' cookies, and injects preview banner
   const page = await fetch(`${gwBase}/app/home`, {
-    headers: { cookie: `cloister_board=${bobCookie}; preview_target=${target1}`, accept: 'text/html' }
+    headers: { cookie: `cloister_board=${bobCookie}; preview_target=${target1}; app_pref=50%`, accept: 'text/html' }
   })
   assert.equal(page.status, 200)
   const html = await page.text()
   assert.ok(html.includes('PR PREVIEW APP'))
   assert.ok(html.includes('__precinct_preview_banner'))
   assert.ok(html.includes('PR #12'))
+  assert.ok(!html.includes(bobCookie), 'cloister_board must never be forwarded to preview application')
+  assert.ok(html.includes('app_pref=50%'), 'non-URI-encoded application cookies must be forwarded intact')
   assert.ok(runnerCalls.some((c) => c.action === 'start' && c.target_id === target1))
 
   // Role switch via optional auth_hook
@@ -276,6 +278,16 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     headers: { cookie: `cloister_board=${bobCookie}; preview_target=${target1}`, accept: 'text/html' }
   })
   assert.equal(afterRevoke.status, 404)
+
+  // Force-pushing back to previously previewed sha1 creates a new round target without unique-key collision
+  await tx(t.db, async (c) => {
+    await applyGiteaEvent(c, flow, { ...baseEv, sha: sha1, id: 'e5', type: 'sync' } as any, 'https://git.local', previewCfg)
+    await applyGiteaEvent(c, flow, { ...baseEv, sha: sha1, id: 'e6', type: 'ci', ci: 'success' } as any, 'https://git.local', previewCfg)
+    await applyGiteaEvent(c, flow, { ...baseEv, sha: sha1, id: 'e7', type: 'approved', actor: 'bob' } as any, 'https://git.local', previewCfg)
+  })
+  const target3 = `pr-12-r3-${sha1.slice(0, 12)}`
+  const reapprovedRow = (await t.db.query('SELECT state FROM delivery_previews WHERE target_id=$1', [target3])).rows[0]
+  assert.equal(reapprovedRow.state, 'ready')
 
   // Default traffic without preview_target cookie falls through to main test environment
   const mainPage = await fetch(`${gwBase}/app/home`, { headers: { accept: 'text/html' } })

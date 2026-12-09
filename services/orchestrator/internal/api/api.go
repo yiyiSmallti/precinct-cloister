@@ -306,14 +306,17 @@ func (a *API) servePreview(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(targetPath, "/") {
 		targetPath = "/" + targetPath
 	}
-	proxy := &httputil.ReverseProxy{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sockPath)
-			},
-			ResponseHeaderTimeout: 30 * time.Second,
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", sockPath)
 		},
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	defer tr.CloseIdleConnections()
+	proxy := &httputil.ReverseProxy{
+		Transport: tr,
 		Director: func(req *http.Request) {
 			req.URL.Scheme = "http"
 			req.URL.Host = "sandbox.preview"

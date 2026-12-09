@@ -12,9 +12,11 @@ export interface PreviewTargetSpec {
 export interface PreviewRuntimeEntry {
   spec: PreviewTargetSpec
   state: 'registered' | 'starting' | 'running' | 'sleeping' | 'revoked'
+  prepared: boolean
   upstreamUrl?: string
   lastActiveAt: number
   inflightStart?: Promise<string>
+  inflightStop?: Promise<void>
 }
 
 export class PreviewRuntimeManager {
@@ -67,31 +69,44 @@ export class PreviewRuntimeManager {
   }
 
   async open(spec: PreviewTargetSpec) {
-    const existing = this.entries.get(spec.target_id)
-    if (existing && existing.state !== 'revoked') {
-      existing.spec = spec
-      return existing
+    let entry = this.entries.get(spec.target_id)
+    if (entry && entry.state !== 'revoked' && entry.prepared) {
+      entry.spec = spec
+      return entry
     }
-    const entry: PreviewRuntimeEntry = {
-      spec,
-      state: 'registered',
-      lastActiveAt: Date.now()
+    if (!entry || entry.state === 'revoked') {
+      entry = {
+        spec,
+        state: 'registered',
+        prepared: false,
+        lastActiveAt: Date.now()
+      }
+      this.entries.set(spec.target_id, entry)
+    } else {
+      entry.spec = spec
     }
-    this.entries.set(spec.target_id, entry)
     if (this.runnerUrl) {
-      // Prepare artifact/CoW snapshot asynchronously or inline; errors leave it registered so start can retry.
       await this.callRunner('prepare', spec)
     }
+    entry.prepared = true
     return entry
   }
 
   async ensureStarted(spec: PreviewTargetSpec): Promise<string> {
     let entry = this.entries.get(spec.target_id)
     if (!entry || entry.state === 'revoked') {
-      entry = { spec, state: 'registered', lastActiveAt: Date.now() }
+      entry = { spec, state: 'registered', prepared: false, lastActiveAt: Date.now() }
       this.entries.set(spec.target_id, entry)
     }
     entry.lastActiveAt = Date.now()
+
+    // Wait for any in-flight idle stop to complete before starting again.
+    if (entry.inflightStop) {
+      await entry.inflightStop
+    }
+    if (entry.state === 'revoked') {
+      throw new Error('preview target was revoked')
+    }
     if (entry.state === 'running' && entry.upstreamUrl) {
       return entry.upstreamUrl
     }
@@ -101,6 +116,10 @@ export class PreviewRuntimeManager {
     entry.state = 'starting'
     const startPromise = (async () => {
       try {
+        if (!entry!.prepared && this.runnerUrl) {
+          await this.callRunner('prepare', entry!.spec)
+          entry!.prepared = true
+        }
         const res = (await this.callRunner('start', entry!.spec)) as { upstream_url?: string }
         if (!res?.upstream_url) throw new Error('runner start response missing upstream_url')
         if (entry!.state === 'revoked') {
@@ -127,22 +146,33 @@ export class PreviewRuntimeManager {
     if (existing) {
       existing.state = 'revoked'
       existing.upstreamUrl = undefined
+      if (existing.inflightStop) await existing.inflightStop
     }
     if (this.runnerUrl) {
-      await this.callRunner('destroy', existing?.spec ?? spec).catch(() => {})
+      // Propagate failure so the Project outbox retries destruction rather than leaking a live runtime.
+      await this.callRunner('destroy', existing?.spec ?? spec)
     }
     this.entries.delete(spec.target_id)
   }
 
   async reapIdle(now = Date.now()) {
+    const stops: Promise<void>[] = []
     for (const entry of this.entries.values()) {
-      if (entry.state === 'running' && now - entry.lastActiveAt >= this.idleTimeoutMs) {
+      if (entry.state === 'running' && !entry.inflightStop && now - entry.lastActiveAt >= this.idleTimeoutMs) {
         entry.state = 'sleeping'
         entry.upstreamUrl = undefined
         if (this.runnerUrl) {
-          await this.callRunner('stop', entry.spec).catch(() => {})
+          const stopPromise = this.callRunner('stop', entry.spec)
+            .then(() => {})
+            .catch(() => {})
+            .finally(() => {
+              entry.inflightStop = undefined
+            })
+          entry.inflightStop = stopPromise
+          stops.push(stopPromise)
         }
       }
     }
+    if (stops.length > 0) await Promise.all(stops)
   }
 }

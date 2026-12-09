@@ -397,14 +397,24 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     if (target.startsWith('pr-')) {
       const preview = (
         await db.query(
-          `SELECT p.target_id, p.project_id, p.issue_id, p.delivery_id, p.repo, p.pr, p.sha, p.state, i.state AS issue_state
+          `SELECT p.target_id, p.project_id, p.issue_id, p.delivery_id, p.repo, p.pr, p.sha, p.state,
+                  i.state AS issue_state, i.generation AS issue_generation,
+                  d.generation AS delivery_generation, d.state AS delivery_state, d.ci AS delivery_ci
              FROM delivery_previews p
              JOIN issues i ON i.id=p.issue_id
+             JOIN deliveries d ON d.id=p.delivery_id
             WHERE p.target_id=$1`,
           [target]
         )
       ).rows[0]
-      if (!preview || preview.state !== 'ready' || ['closed', 'completed'].includes(preview.issue_state)) {
+      if (
+        !preview ||
+        preview.state !== 'ready' ||
+        ['closed', 'completed'].includes(preview.issue_state) ||
+        preview.delivery_generation !== preview.issue_generation ||
+        preview.delivery_state !== 'approved' ||
+        preview.delivery_ci !== 'success'
+      ) {
         throw new Problem(404, 'preview is not open')
       }
       await member(db, preview.project_id, sessionUser.org_user_id)
@@ -696,8 +706,10 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           if (i.state === 'proposed') throw new Problem(409, 'confirm the proposal first')
           const assignee = field(b.assignee, 'assignee', 128)
           await member(c, project, assignee)
-          if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount)
+          if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount) {
             await flow.unassign(c, i, actor, 'reassigned')
+            await revokeIssuePreviews(c, i.project_id, i.id, 'reassigned')
+          }
           await c.query('UPDATE issues SET assignee=$2 WHERE id=$1', [i.id, assignee])
           i.assignee = assignee
           if (await holdBlocked(c, flow, i, 'reassigned', actor, { assignee })) break

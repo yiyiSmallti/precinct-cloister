@@ -33,6 +33,7 @@ type RunSpec struct {
 	HomeDir      string // → /home/dsh (rw, dsh home)
 	SecretsDir   string // → /run/cloister/secrets (ro, on a tmpfs)
 	SocketDir    string // → /run/cloister/gw (ro, holds the gateway socket)
+	PreviewDir   string // → /run/cloister/preview (rw, optional inbound preview socket)
 	CodeWrapper  string // optional executable mounted read-only as cloister-cli and git-remote-cloister
 	Resources    Resources
 	UID, GID     uint32
@@ -67,4 +68,5 @@ const (
 	HomeMount      = "/home/dsh"
 	SecretsMount   = "/run/cloister/secrets"
 	SocketMount    = "/run/cloister/gw"
+	PreviewMount   = "/run/cloister/preview"
 )
