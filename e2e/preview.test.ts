@@ -194,7 +194,6 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     defaultAppPath: '/app/'
   }
   const sha1 = 'a1b2c3d4e5f60011223344556677889900aabbcc'
-  const target1 = `pr-12-r1-${sha1.slice(0, 12)}`
   const baseEv = { project_id: projectId, issue_id: issueId, generation: 1, ticket_id: ticketId, repo: REPO, branch: 'feat/x', pr: 12, sha: sha1, actor: 'alice' }
 
   // 1) PR opened + CI success only -> NOT eligible for preview
@@ -202,6 +201,9 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e1', type: 'opened' } as any, 'https://git.local', previewCfg)
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e2', type: 'ci', ci: 'success' } as any, 'https://git.local', previewCfg)
   })
+  const d1 = (await t.db.query('SELECT id FROM deliveries WHERE issue_id=$1 AND round=1', [issueId])).rows[0]
+  const { buildPrPreviewTarget } = await import('../services/project/src/previews.ts')
+  const target1 = buildPrPreviewTarget(12, sha1, 1, d1.id)
   let enter = await fetch(`${gwBase}/__preview/enter?target=${target1}&next=/app/`, {
     headers: { cookie: `cloister_board=${aliceCookie}` },
     redirect: 'manual'
@@ -285,7 +287,8 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     await applyGiteaEvent(c, flow, { ...baseEv, sha: sha1, id: 'e6', type: 'ci', ci: 'success' } as any, 'https://git.local', previewCfg)
     await applyGiteaEvent(c, flow, { ...baseEv, sha: sha1, id: 'e7', type: 'approved', actor: 'bob' } as any, 'https://git.local', previewCfg)
   })
-  const target3 = `pr-12-r3-${sha1.slice(0, 12)}`
+  const d3 = (await t.db.query('SELECT id FROM deliveries WHERE issue_id=$1 AND round=3', [issueId])).rows[0]
+  const target3 = buildPrPreviewTarget(12, sha1, 3, d3.id)
   const reapprovedRow = (await t.db.query('SELECT state FROM delivery_previews WHERE target_id=$1', [target3])).rows[0]
   assert.equal(reapprovedRow.state, 'ready')
 

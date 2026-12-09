@@ -293,6 +293,12 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
               if (['connection', 'keep-alive'].includes(lk)) continue
               outHeaders[lk] = v
             }
+            if (cfg.mode === 'cookie-switch') {
+              // Prevent cross-version browser cache reuse when switching preview_target on the same origin.
+              outHeaders['cache-control'] = 'private, no-cache'
+              const prevVary = String(outHeaders['vary'] ?? '')
+              outHeaders['vary'] = prevVary ? (prevVary.toLowerCase().includes('cookie') ? prevVary : `${prevVary}, Cookie`) : 'Cookie'
+            }
             res.writeHead(ures.statusCode ?? 502, outHeaders)
             ures.pipe(res)
             ures.on('end', () => resolve())
@@ -325,6 +331,11 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
             const patched = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, banner + '</body>') : html + banner
             const payload = Buffer.from(patched, 'utf8')
             outHeaders['content-length'] = String(payload.length)
+            if (cfg.mode === 'cookie-switch') {
+              outHeaders['cache-control'] = 'private, no-cache'
+              const prevVary = String(outHeaders['vary'] ?? '')
+              outHeaders['vary'] = prevVary ? (prevVary.toLowerCase().includes('cookie') ? prevVary : `${prevVary}, Cookie`) : 'Cookie'
+            }
             res.writeHead(ures.statusCode ?? 502, outHeaders)
             res.end(payload)
             resolve()
@@ -432,12 +443,22 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
 
       if (url.pathname === '/__preview/exit' && method === 'GET') {
         const next = safeNext(url.searchParams.get('next'), '/')
+        let location = next
+        if (cfg.mode === 'subdomain') {
+          const host = req.headers.host ?? ''
+          const currentTarget = resolveTarget(req, cookies)
+          if (currentTarget !== 'default' && host.toLowerCase().startsWith(currentTarget + '.')) {
+            const mainHost = host.slice(currentTarget.length + 1)
+            const proto = cfg.secureCookie ? 'https' : 'http'
+            location = `${proto}://${mainHost}${next}`
+          }
+        }
         const setCookies = [
           `${PREVIEW_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`,
           `${SUBDOMAIN_AUTH_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${cookieAttr(cfg.secureCookie)}`,
           ...clearCookieLines(cfg.clearCookies, cfg.secureCookie)
         ]
-        res.writeHead(302, { 'set-cookie': setCookies, location: next, 'cache-control': 'no-store' })
+        res.writeHead(302, { 'set-cookie': setCookies, location, 'cache-control': 'no-store' })
         return res.end()
       }
 

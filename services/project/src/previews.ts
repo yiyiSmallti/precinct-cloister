@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto'
 import type { Client } from './flow.ts'
 import type { PreviewConfig } from './config.ts'
 
 export type DeliveryPreviewState = 'ready' | 'revoked'
 
-export function buildPrPreviewTarget(pr: number, sha: string, round: number) {
-  const shortSha = sha.toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, 12)
-  return `pr-${pr}-r${round}-${shortSha}`
+export function buildPrPreviewTarget(pr: number, sha: string, round: number, deliveryId = '') {
+  const shortSha = sha.toLowerCase().replace(/[^a-f0-9]/g, '').slice(0, 8)
+  const scope = deliveryId ? createHash('sha256').update(deliveryId).digest('hex').slice(0, 8) : ''
+  return scope ? `pr-${pr}-r${round}-${scope}-${shortSha}` : `pr-${pr}-r${round}-${shortSha}`
 }
 
 export function buildSessionPreviewTarget(taskId: string) {
@@ -90,7 +92,7 @@ export async function reconcileDeliveryPreview(
       })
     }
 
-    const targetId = buildPrPreviewTarget(pr, sha, delivery.round)
+    const targetId = buildPrPreviewTarget(pr, sha, delivery.round, delivery.id)
     const previewUrl = buildPreviewUrl(preview, targetId)
     const existing = (
       await c.query('SELECT state FROM delivery_previews WHERE delivery_id=$1', [delivery.id])
