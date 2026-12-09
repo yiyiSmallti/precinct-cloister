@@ -1260,7 +1260,7 @@
       }
     },
     "session_status": {
-      "description": "running: a turn is under way; idle (1.12.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.12.0 send running for both of the first two.",
+      "description": "running: a turn is under way; idle (1.13.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.13.0 send running for both of the first two.",
       "enum": [
         "running",
         "idle",
@@ -1934,6 +1934,40 @@
         "data_class": {
           "$ref": "common.schema.json#/$defs/data_class"
         }
+      }
+    },
+    "member_claim_request": {
+      "description": "POST /v1/access/member-claim: a member claim for this device's Alcove mesh identity (Charter ADR 0012 design 8, B7). The first request binds the Cloister device to this mesh identity; a later one naming another is refused (409 mesh_binding_conflict), as is one naming a mesh device bound to another device in use.",
+      "type": "object",
+      "required": ["mesh_device_id", "mesh_public_key"],
+      "properties": {
+        "mesh_device_id": { "description": "Alcove's mesh device id (identity.json id).", "type": "string", "minLength": 1, "maxLength": 128 },
+        "mesh_public_key": { "description": "Alcove's mesh Ed25519 public key, standard base64 of the 32 raw bytes.", "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" }
+      }
+    },
+    "member_claim_grant": {
+      "description": "A member claim: mc1.<payload>.<sig>. payload is base64url (no padding) of the JSON member_claim_payload; sig is base64url of the Ed25519 signature over the bytes 'precinct-member-claim/1.' + payload, by a key of the policy snapshot's member_claim_keys.",
+      "type": "object",
+      "required": ["claim", "expires_at"],
+      "properties": {
+        "claim": { "type": "string", "pattern": "^mc1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+      }
+    },
+    "member_claim_payload": {
+      "description": "What a member claim says (iat and exp in Unix seconds).",
+      "type": "object",
+      "required": ["v", "iss", "org_id", "org_user_id", "device_id", "mesh_device_id", "mesh_public_key", "iat", "exp"],
+      "properties": {
+        "v": { "const": 1 },
+        "iss": { "const": "cloister" },
+        "org_id": { "$ref": "common.schema.json#/$defs/id" },
+        "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
+        "device_id": { "description": "The Cloister device the claim was issued to.", "type": "string" },
+        "mesh_device_id": { "type": "string" },
+        "mesh_public_key": { "type": "string" },
+        "iat": { "type": "integer" },
+        "exp": { "type": "integer" }
       }
     },
     "bot_gateway_token_grant": {

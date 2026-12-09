@@ -28,8 +28,54 @@ export class TokenSigner {
     const sig = sign(null, Buffer.from(`${head}.${body}`), this.key)
     return `${head}.${body}.${b64url(sig)}`
   }
+  /** A member claim, signed by the same organisation key (domain-separated, see CLAIM_DOMAIN). */
+  signMemberClaim(claim: MemberClaim): string { return signMemberClaim(this.key, claim) }
   /** Returns claims when the signature is valid and the token is not expired; null otherwise. */
   verify(token: string, now = Date.now()): OrgClaims | null { return verifyOrgToken(this.publicKey, token, now) }
+}
+
+/** What a member claim says (contracts api#/$defs/member_claim_payload); iat and exp in Unix seconds. */
+export interface MemberClaim {
+  v: 1
+  iss: 'cloister'
+  org_id: string
+  org_user_id: string
+  device_id: string
+  mesh_device_id: string
+  mesh_public_key: string
+  iat: number
+  exp: number
+}
+
+/**
+ * A member claim's signed bytes: a fixed prefix keeps them apart from an org_token's `head.body`, so the one
+ * organisation key signs both and neither passes for the other (an org_token's first part is a JSON header, a
+ * claim's is `mc1`).
+ */
+const CLAIM_DOMAIN = 'precinct-member-claim/1.'
+
+/** Signs a member claim: mc1.<payload>.<sig> (Charter ADR 0012 design 8, B7). */
+export function signMemberClaim(key: KeyObject, claim: MemberClaim): string {
+  const body = b64url(JSON.stringify(claim))
+  return `mc1.${body}.${b64url(sign(null, Buffer.from(CLAIM_DOMAIN + body), key))}`
+}
+
+/** Checks a member claim's signature with one of keys and that it has not expired; returns what it says, or null. */
+export function verifyMemberClaim(keys: KeyObject[], claim: string, now = Date.now()): MemberClaim | null {
+  const parts = claim.split('.')
+  if (parts.length !== 3 || parts[0] !== 'mc1') return null
+  const msg = Buffer.from(CLAIM_DOMAIN + parts[1]), sig = Buffer.from(parts[2], 'base64url')
+  if (!keys.some(k => { try { return verify(null, msg, k, sig) } catch { return false } })) return null
+  try {
+    const c = JSON.parse(Buffer.from(parts[1], 'base64url').toString()) as MemberClaim
+    if (c.v !== 1 || c.iss !== 'cloister' || typeof c.exp !== 'number' || c.exp * 1000 <= now) return null
+    return c
+  } catch { return null }
+}
+
+/** The raw 32 bytes of an Ed25519 public key, standard base64: how member_claim_keys and Alcove's mesh keys are written. */
+export function rawPublicKey(k: KeyObject): string {
+  return Buffer.from(k.export({ format: 'jwk' }).x!, 'base64url').toString('base64')
 }
 
 /** Loads an org_token verification key from an Ed25519 public key PEM, or derives it from the private key PEM. */

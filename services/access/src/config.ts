@@ -37,12 +37,22 @@ export interface Config {
   gatewayUrl?: string
   /** Orchestrator business-token public key: resolves the gateway.token of a member's cloud daily runner. */
   bizPublicKeyPem?: string
+  /** How long a member claim (POST /v1/access/member-claim) holds, in seconds; default 12 h. */
+  memberClaimTtlS?: number
 }
 
 function need(name: string): string {
   const v = process.env[name]
   if (!v) throw new Error(`missing required environment variable ${name}`)
   return v
+}
+
+/** CLOISTER_MEMBER_CLAIM_TTL_S: a whole number of seconds from 60 to 7 days; unset is 12 h. */
+function claimTtl(v: string | undefined): number {
+  if (!v) return 12 * 3600
+  const n = Number(v)
+  if (!Number.isInteger(n) || n < 60 || n > 7 * 86400) throw new Error('CLOISTER_MEMBER_CLAIM_TTL_S must be whole seconds from 60 to 604800')
+  return n
 }
 
 export function loadConfig(env = process.env): Config {
@@ -75,6 +85,7 @@ export function loadConfig(env = process.env): Config {
     editionPolicyFile: env.CLOISTER_EDITION_POLICY_FILE,
     gatewaySecret: env.CLOISTER_GATEWAY_SECRET || undefined,
     gatewayUrl: env.CLOISTER_GATEWAY_URL || undefined,
-    bizPublicKeyPem: env.CLOISTER_BIZ_PUBLIC_KEY_FILE ? readFileSync(env.CLOISTER_BIZ_PUBLIC_KEY_FILE, 'utf8') : env.CLOISTER_BIZ_PUBLIC_KEY || undefined
+    bizPublicKeyPem: env.CLOISTER_BIZ_PUBLIC_KEY_FILE ? readFileSync(env.CLOISTER_BIZ_PUBLIC_KEY_FILE, 'utf8') : env.CLOISTER_BIZ_PUBLIC_KEY || undefined,
+    memberClaimTtlS: claimTtl(env.CLOISTER_MEMBER_CLAIM_TTL_S)
   }
 }

@@ -127,7 +127,7 @@ export type ProjectCommand = {
     }
 )
 /**
- * running: a turn is under way; idle (1.12.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.12.0 send running for both of the first two.
+ * running: a turn is under way; idle (1.13.0): between turns, waiting for the next input, not ended; done, failed, cancelled, abandoned: ended. Clients before 1.13.0 send running for both of the first two.
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "session_status".
@@ -1387,6 +1387,61 @@ export interface GatewayTokenGrant {
    * Data classification of a workspace or request. confidential is routed to organization-local models only.
    */
   data_class: 'public' | 'internal' | 'confidential'
+}
+/**
+ * POST /v1/access/member-claim: a member claim for this device's Alcove mesh identity (Charter ADR 0012 design 8, B7). The first request binds the Cloister device to this mesh identity; a later one naming another is refused (409 mesh_binding_conflict), as is one naming a mesh device bound to another device in use.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "member_claim_request".
+ */
+export interface MemberClaimRequest {
+  /**
+   * Alcove's mesh device id (identity.json id).
+   */
+  mesh_device_id: string
+  /**
+   * Alcove's mesh Ed25519 public key, standard base64 of the 32 raw bytes.
+   */
+  mesh_public_key: string
+}
+/**
+ * A member claim: mc1.<payload>.<sig>. payload is base64url (no padding) of the JSON member_claim_payload; sig is base64url of the Ed25519 signature over the bytes 'precinct-member-claim/1.' + payload, by a key of the policy snapshot's member_claim_keys.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "member_claim_grant".
+ */
+export interface MemberClaimGrant {
+  claim: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
+}
+/**
+ * What a member claim says (iat and exp in Unix seconds).
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "member_claim_payload".
+ */
+export interface MemberClaimPayload {
+  v: 1
+  iss: 'cloister'
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  org_id: string
+  /**
+   * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
+   */
+  org_user_id: string
+  /**
+   * The Cloister device the claim was issued to.
+   */
+  device_id: string
+  mesh_device_id: string
+  mesh_public_key: string
+  iat: number
+  exp: number
 }
 /**
  * POST /v1/access/bot-gateway-token (no body): a gateway_token for the member's daily bot engine on this device (an organisation member's bot workspace is the organisation's), so its model calls go through the org gateway like an org workspace's. The bot's conversation is internal.

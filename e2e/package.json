@@ -26,6 +26,7 @@
     "confirm-engine": "node confirm-engine.ts",
     "c8": "node c8.ts",
     "invite": "node invite.ts",
+    "member-claim": "node member-claim.ts",
     "c4": "node c4.ts",
     "serve": "node serve.ts",
     "serve-check": "node serve-check.ts",
