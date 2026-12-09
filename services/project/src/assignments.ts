@@ -108,11 +108,11 @@ export async function decideOffer(
       if (!previous.selected_here) throw new OfferTaken(previous)
       return previous
     }
+    const mode = receiver === 'cloud' ? 'cloud' : 'external'
+    const awaitingDevice = mode === 'external' && Boolean(i.trigger_id) && ['pending', 'awaiting'].includes(i.state)
     if (
       !['pending', 'later'].includes(previous.status) ||
-      i.state !== 'pending' ||
-      i.ticket_id ||
-      i.trigger_id
+      (!awaitingDevice && (i.state !== 'pending' || i.ticket_id || i.trigger_id))
     )
       throw new Problem(409, 'assignment no longer awaits confirmation')
     if (decision === 'later') {
@@ -122,7 +122,12 @@ export async function decideOffer(
       }
       return { ...previous, status: 'later' }
     }
-    const mode = receiver === 'cloud' ? 'cloud' : 'external'
+    if (awaitingDevice && i.trigger_id) {
+      await flow.command(c, i, 'thread.stop', actor, { reason: 'selected external receiver' })
+      await c.query('UPDATE issues SET ticket_id=NULL,trigger_id=NULL,accepted_at=NULL WHERE id=$1', [i.id])
+      i.ticket_id = null
+      i.trigger_id = null
+    }
     await c.query("UPDATE project_assignment_offers SET status='accepted',mode=$2,receiver=$3 WHERE id=$1", [
       id,
       mode,
@@ -185,7 +190,7 @@ export function registerAssignments(
       FROM project_assignment_offers o JOIN issues i ON i.id=o.issue_id AND i.generation=o.generation AND i.assignee=o.assignee
       JOIN projects p ON p.id=i.project_id JOIN project_members m ON m.project_id=p.id AND m.user_id=o.assignee
       WHERE o.assignee=$1 AND (
-        (o.status='pending' AND i.state='pending' AND o.expires_at>now() AND NOT EXISTS (
+        (o.status='pending' AND i.state IN ('pending','awaiting') AND o.expires_at>now() AND NOT EXISTS (
           SELECT FROM project_dispatch_receipts a WHERE a.offer_id=o.id AND a.receiver=$2 AND a.phase='offer'))
         OR (o.mode='external' AND o.receiver=$2 AND (
           (o.status='accepted' AND i.state='assigned' AND o.expires_at>now())
