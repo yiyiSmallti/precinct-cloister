@@ -320,6 +320,8 @@ export async function startCloud(name: string, opts: {
         CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(), CLOISTER_PROJECT_URL: project,
         CLOISTER_BOTHOST_URL: bothost, CLOISTER_SYNC_URL: sync, CLOISTER_ORCHESTRATOR_URL: orch,
         CLOISTER_WEB_BOARD_URL: project, CLOISTER_ACCESS_PUBLIC_URL: access,
+        // Its own address, which a Gitea integration (GITEA_URL in projectEnv) requires; unread without one.
+        CLOISTER_PROJECT_PUBLIC_URL: project,
         ...opts.projectEnv
       })
       await ready(project, prj)
