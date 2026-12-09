@@ -9,7 +9,8 @@
 // of events never skips one that did not fit, an event text with an escaped NUL is stored and searchable, and a purge
 // racing an append of identical bytes to another session leaves that session's bytes in place, a burst of refused writes
 // (more than the service's connection pool) is answered and audited, and an attachment two members uploaded keeps its
-// bytes until both sessions are gone while each member's own reference goes with their session.
+// bytes until both sessions are gone while each member's own reference goes with their session; an append reusing an
+// attachment whose reference a purge removes while the append waits is refused until the bytes are uploaded again.
 // The project and its Issue are rows put straight into the project service's tables (its migrations applied here): the
 // project service itself is not part of what is checked.
 // Needs DATABASE_URL pointing at a Postgres server where the user may CREATE DATABASE; a throwaway database and blob
@@ -551,6 +552,45 @@ try {
   step('an attachment uploaded by 张三 and 王五: deleting 张三\'s session removes his blob reference and keeps the bytes for 王五; deleting 王五\'s removes his reference, the blob row and the bytes',
     upA === 200 && upW === 200 && XA.status === 200 && XW.status === 200 && refs0 === 'wangwu,zhangsan' && delXA.status === 200 && refs1 === 'wangwu' && disk1 &&
     delXW.status === 200 && refs2 === '' && !disk2 && blobRow === 0, { upA, upW, XA, XW, refs0, refs1, disk1, refs2, disk2, blobRow })
+
+  // An append reusing an attachment while a purge of another of the member's sessions releases it: the purge's
+  // transaction (releaseBytes: the member's reference, then the blob row, then the file) is held open here until the
+  // append waits on the reference, then committed. The append is refused (the bytes are going), the member uploads them
+  // again and the same segment is then stored with its attachment, the reference and the bytes in place.
+  const doc = Buffer.from(`长结果 ${randomUUID()}`)
+  const docSha = sha(doc)
+  const upDoc = async () => (await fetch(`${sync}/v1/sync/blobs/${docSha}`, { method: 'PUT', headers: { authorization: `Bearer ${A.token}`, 'content-type': 'application/octet-stream' }, body: doc })).status
+  const docUp0 = await upDoc()
+  const RN = randomUUID()
+  await call('PUT', `${sync}/v1/sessions/${RN}`, { token: A.token, body: manifest({ title: '复用附件' }) })
+  const docEvents = [{ seq: 1, type: 'attachment', at: new Date().toISOString(), kind: 'tool-result', blob: docSha, size: doc.length }]
+  const purger = new pg.Client({ connectionString: dbUrl.toString() })
+  await purger.connect()
+  let racedAppend: Awaited<ReturnType<typeof append>> | undefined
+  let waited = false
+  try {
+    await purger.query('BEGIN')
+    await purger.query('DELETE FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [A.user, docSha])
+    const pending = append(A, RN, 0, docEvents)
+    for (let i = 0; i < 100 && !waited; i++) {
+      await new Promise(r => setTimeout(r, 50))
+      waited = (await db.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM blob_refs%FOR KEY SHARE%'`)).rows[0].n > 0
+    }
+    await purger.query('DELETE FROM blobs WHERE sha256 = $1', [docSha])
+    await purger.query('COMMIT')
+    rmSync(join(blobDir, docSha.slice(0, 2), docSha.slice(2, 4), docSha), { force: true })
+    racedAppend = await pending
+  } finally { await purger.end() }
+  const afterRace = { length: (await db.query('SELECT length FROM sessions WHERE id = $1', [RN])).rows[0]?.length, arts: (await db.query('SELECT count(*)::int AS n FROM session_artifacts WHERE session_id = $1', [RN])).rows[0].n }
+  const docUp1 = await upDoc()
+  const retried = await append(A, RN, 0, docEvents, racedAppend.sid)
+  const docRef = (await db.query('SELECT count(*)::int AS n FROM blob_refs WHERE org_user_id = $1 AND sha256 = $2', [A.user, docSha])).rows[0].n
+  const docArts = (await db.query('SELECT sha256 FROM session_artifacts WHERE session_id = $1', [RN])).rows.map(r => r.sha256).join()
+  const docOnDisk = existsSync(join(blobDir, docSha.slice(0, 2), docSha.slice(2, 4), docSha))
+  step('an append reusing an attachment while a purge releases the member\'s reference to it (the purge commits while the append waits on that reference): 400 and nothing stored; after uploading the bytes again the same segment is stored with the attachment, the reference and the bytes in place',
+    docUp0 === 200 && waited && racedAppend.status === 400 && racedAppend.json?.error === 'invalid_request' && conforms('api#/$defs/error', racedAppend.json) && /attachment/.test(racedAppend.json?.message ?? '') && Number(afterRace.length) === 0 && afterRace.arts === 0 &&
+    docUp1 === 200 && retried.status === 200 && docRef === 1 && docArts === docSha && docOnDisk,
+    { docUp0, waited, raced: { status: racedAppend.status, body: racedAppend.json }, afterRace, docUp1, retried: { status: retried.status, body: retried.json }, docRef, docArts, docOnDisk })
 
   const allAudit = await call('GET', `${access}/v1/admin/audit?limit=1000`, { token: adminToken })
   step('every audit record written conforms to the audit-record contract', (allAudit.json ?? []).filter((r: any) => r.action.startsWith('session.')).every((r: any) => conforms('audit-record', r)))
