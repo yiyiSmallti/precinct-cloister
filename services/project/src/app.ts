@@ -4,7 +4,8 @@ import { orgTokenPublicKey } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
-import { device, field, member, obj, Problem } from './access.ts'
+import { device, field, member, obj, Problem, webMember } from './access.ts'
+import { revokeIssuePreviews } from './previews.ts'
 import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
@@ -348,6 +349,94 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(201).send(result)
   })
 
+  // Internal preview gateway authorization: verifies the caller's web session cookie
+  // and target visibility (PR preview: project member + ready gate; cloud session preview:
+  // exclusively the owning member of that active session).
+  app.post('/internal/v1/project/preview/authorize', async (req) => {
+    serviceAuth(req)
+    const b = obj(req.body)
+    const cookie = typeof b.cookie === 'string' ? b.cookie.trim() : ''
+    const target = field(b.target, 'target', 200)
+    if (!cookie) throw new Problem(401, 'web session cookie required')
+    const sessionUser = await webMember(db, cookie)
+    if (!sessionUser) throw new Problem(401, 'web session expired or revoked')
+
+    if (target === 'default') {
+      return {
+        allowed: true,
+        kind: 'default',
+        member: sessionUser.org_user_id,
+        display_name: sessionUser.display_name,
+        target_id: 'default',
+        label: 'main'
+      }
+    }
+
+    if (target.startsWith('session-')) {
+      const taskId = target.slice('session-'.length)
+      if (!taskId || taskId.length > 128) throw new Problem(400, 'invalid session target')
+      const task = (
+        await db.query('SELECT task_id, org_user_id, state, spec FROM tasks WHERE task_id=$1', [taskId])
+      ).rows[0]
+      if (!task || task.state !== 'running') throw new Problem(404, 'active cloud session not found')
+      if (task.org_user_id !== sessionUser.org_user_id) {
+        throw new Problem(403, 'cloud session preview is restricted to the session owner')
+      }
+      return {
+        allowed: true,
+        kind: 'session',
+        member: sessionUser.org_user_id,
+        display_name: sessionUser.display_name,
+        target_id: target,
+        task_id: task.task_id,
+        label: `云会话 ${task.task_id.slice(0, 8)}`,
+        orchestrator_url: cfg.orchestratorUrl
+      }
+    }
+
+    if (target.startsWith('pr-')) {
+      const preview = (
+        await db.query(
+          `SELECT p.target_id, p.project_id, p.issue_id, p.delivery_id, p.repo, p.pr, p.sha, p.state,
+                  i.state AS issue_state, i.generation AS issue_generation,
+                  d.generation AS delivery_generation, d.state AS delivery_state, d.ci AS delivery_ci
+             FROM delivery_previews p
+             JOIN issues i ON i.id=p.issue_id
+             JOIN deliveries d ON d.id=p.delivery_id
+            WHERE p.target_id=$1`,
+          [target]
+        )
+      ).rows[0]
+      if (
+        !preview ||
+        preview.state !== 'ready' ||
+        ['closed', 'completed'].includes(preview.issue_state) ||
+        preview.delivery_generation !== preview.issue_generation ||
+        preview.delivery_state !== 'approved' ||
+        preview.delivery_ci !== 'success'
+      ) {
+        throw new Problem(404, 'preview is not open')
+      }
+      await member(db, preview.project_id, sessionUser.org_user_id)
+      return {
+        allowed: true,
+        kind: 'pr',
+        member: sessionUser.org_user_id,
+        display_name: sessionUser.display_name,
+        target_id: preview.target_id,
+        project_id: preview.project_id,
+        issue_id: preview.issue_id,
+        delivery_id: preview.delivery_id,
+        repo: preview.repo,
+        pr: preview.pr,
+        sha: preview.sha,
+        label: `PR #${preview.pr} · ${String(preview.sha).slice(0, 7)}`
+      }
+    }
+
+    throw new Problem(404, 'unknown preview target')
+  })
+
   app.post('/v1/projects', async (req, reply) => {
     const actor = await user(req),
       name = field(obj(req.body).name, 'name', 200),
@@ -468,7 +557,12 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       }
       const load = members.map((m) => ({ user_id: m.user_id, count: counts.get(m.user_id) ?? 0 }))
       const deliveries = await rows(
-        'SELECT d.* FROM deliveries d JOIN issues i ON i.id=d.issue_id WHERE i.project_id=$1 ORDER BY d.created_at,d.round'
+        `SELECT d.*, p.target_id AS preview_target_id, p.state AS preview_state, p.preview_url
+         FROM deliveries d
+         JOIN issues i ON i.id=d.issue_id
+         LEFT JOIN delivery_previews p ON p.delivery_id=d.id
+         WHERE i.project_id=$1
+         ORDER BY d.created_at,d.round`
       )
       const events = await rows(
         'SELECT e.* FROM issue_events e JOIN issues i ON i.id=e.issue_id WHERE i.project_id=$1 ORDER BY e.id'
@@ -486,8 +580,16 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       const issue = (await c.query('SELECT * FROM issues WHERE project_id=$1 AND id=$2', [project, id]))
         .rows[0]
       if (!issue) throw new Problem(404, 'issue not found')
-      const deliveries = (await c.query('SELECT * FROM deliveries WHERE issue_id=$1 ORDER BY round', [id]))
-        .rows
+      const deliveries = (
+        await c.query(
+          `SELECT d.*, p.target_id AS preview_target_id, p.state AS preview_state, p.preview_url
+           FROM deliveries d
+           LEFT JOIN delivery_previews p ON p.delivery_id=d.id
+           WHERE d.issue_id=$1
+           ORDER BY d.round`,
+          [id]
+        )
+      ).rows
       const events = (await c.query('SELECT * FROM issue_events WHERE issue_id=$1 ORDER BY id', [id])).rows
       return { issue, deliveries, events }
     })
@@ -604,8 +706,10 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
           if (i.state === 'proposed') throw new Problem(409, 'confirm the proposal first')
           const assignee = field(b.assignee, 'assignee', 128)
           await member(c, project, assignee)
-          if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount)
+          if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount) {
             await flow.unassign(c, i, actor, 'reassigned')
+            await revokeIssuePreviews(c, i.project_id, i.id, 'reassigned')
+          }
           await c.query('UPDATE issues SET assignee=$2 WHERE id=$1', [i.id, assignee])
           i.assignee = assignee
           if (await holdBlocked(c, flow, i, 'reassigned', actor, { assignee })) break
@@ -620,6 +724,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
             "UPDATE deliveries SET state='closed' WHERE issue_id=$1 AND state IN ('open','approved')",
             [i.id]
           )
+          await revokeIssuePreviews(c, i.project_id, i.id, 'closed')
           if (i.kind === 'file')
             await c.query('SELECT sync_discard_project_proposals($1,$1,$2)', [i.project_id, i.id])
           if (i.kind === 'code') {

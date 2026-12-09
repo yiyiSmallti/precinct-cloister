@@ -70,8 +70,9 @@ type run struct {
 	id        string
 	h         executor.Handle
 	gw        *gateway.Gateway
-	dir       string // TaskDir/<run id>
-	secrets   string // SecretsRoot/<run id>
+	dir        string // TaskDir/<run id>
+	previewDir string // writable host<->sandbox dir mounted at /run/cloister/preview
+	secrets    string // SecretsRoot/<run id>
 	cancel    context.CancelFunc
 	stopping  bool
 	wallTimer *time.Timer
@@ -305,6 +306,14 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	if sp.Project == nil {
 		go m.renewLease(rctx, t.TaskID)
 	}
+	previewDir := filepath.Join(r.dir, "preview")
+	if err := os.MkdirAll(previewDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.Chown(previewDir, int(m.cfg.UID), int(m.cfg.GID)); err != nil {
+		return err
+	}
+	r.previewDir = previewDir
 	if r.gw, err = gateway.Start(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams); err != nil {
 		return fmt.Errorf("gateway: %w", err)
 	}
@@ -313,6 +322,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		"CLOISTER_TASK_ID=" + t.TaskID, "CLOISTER_SESSION_ID=" + t.SessionID,
 		"CLOISTER_TASK_FILE=" + executor.HomeMount + "/.cloister/task.json",
 		"CLOISTER_SECRETS_DIR=" + executor.SecretsMount, "CLOISTER_GATEWAY_SOCKET=" + executor.SocketMount + "/api.sock",
+		"CLOISTER_PREVIEW_SOCKET=" + executor.PreviewMount + "/preview.sock",
 		"DSH_PROFILE=" + sp.Profile, "DSH_VERSION=" + sp.DshVersion,
 	}
 	wrapper := ""
@@ -353,7 +363,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		}
 	}
 	r.h, err = m.ex.Run(ctx, executor.RunSpec{
-		ID: r.id, Args: args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock, CodeWrapper: wrapper,
+		ID: r.id, Args: args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock, PreviewDir: previewDir, CodeWrapper: wrapper,
 		BeforeStart: beforeStart, Resources: executor.Tiers[sp.Executor.Tier], UID: m.cfg.UID, GID: m.cfg.GID,
 	})
 	if err != nil {
@@ -761,6 +771,34 @@ func (m *Manager) task(ctx context.Context, id string) (*store.Task, error) {
 }
 
 func (m *Manager) Task(ctx context.Context, id string) (*store.Task, error) { return m.task(ctx, id) }
+
+// RegisterPreviewSocketForTest binds a host preview directory to a synthetic running task for tests.
+func (m *Manager) RegisterPreviewSocketForTest(id, previewDir string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs[id] = &run{id: id, previewDir: previewDir}
+}
+
+// PreviewSocket returns the host path to a running task's preview Unix socket.
+// Returns 404 when the task is not running and 503 when the sandbox has not opened preview.sock.
+func (m *Manager) PreviewSocket(id string) (string, error) {
+	m.mu.Lock()
+	r := m.runs[id]
+	var previewDir string
+	if r != nil && !r.stopping {
+		previewDir = r.previewDir
+	}
+	m.mu.Unlock()
+	if previewDir == "" {
+		return "", &Error{Status: 404, Code: "not_running", Msg: "task is not running"}
+	}
+	sockPath := filepath.Join(previewDir, "preview.sock")
+	info, err := os.Stat(sockPath)
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return "", &Error{Status: 503, Code: "preview_unavailable", Msg: "session preview socket is not listening"}
+	}
+	return sockPath, nil
+}
 
 // Recover cleans up after a previous process: sandboxes are removed and their tasks marked failed.
 func (m *Manager) Recover(ctx context.Context) error {

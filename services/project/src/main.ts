@@ -24,7 +24,7 @@ if (integration) {
     db,
     config: integration,
     authenticate: (req) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl),
-    onEvent: (c, e) => applyGiteaEvent(c, flow, e, integration.browserUrl || integration.url)
+    onEvent: (c, e) => applyGiteaEvent(c, flow, e, integration.browserUrl || integration.url, cfg.preview)
   })
 }
 await app.listen({ port: cfg.port, host: cfg.host })

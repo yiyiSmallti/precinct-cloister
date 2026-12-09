@@ -73,6 +73,31 @@ async function sendOne(db: Db, cfg: Config) {
           if (!r.ok) failure = 'orchestrator rebase HTTP ' + r.status
           await r.body?.cancel()
         }
+      } else if (b.kind === 'preview.open' || b.kind === 'preview.revoke') {
+        if (b.kind === 'preview.open') {
+          const live = (
+            await c.query(
+              `SELECT 1 FROM delivery_previews p JOIN issues i ON i.id=p.issue_id
+               WHERE p.delivery_id=$1 AND p.target_id=$2 AND p.state='ready'
+                 AND i.state NOT IN ('closed','completed')`,
+              [b.delivery_id, b.target_id]
+            )
+          ).rowCount
+          if (!live) {
+            await c.query("UPDATE project_outbox SET sent_at=now(),last_error='superseded' WHERE seq=$1", [job.seq])
+            return true
+          }
+        }
+        if (cfg.preview?.controllerUrl) {
+          const action = b.kind === 'preview.open' ? 'open' : 'revoke'
+          const r = await post(
+            cfg.preview.controllerUrl + '/internal/v1/previews/' + action,
+            cfg.serviceToken,
+            b
+          )
+          if (!r.ok) failure = 'preview ' + action + ' HTTP ' + r.status
+          await r.body?.cancel()
+        }
       } else {
         const r = await post(cfg.bothostUrl + '/internal/v1/bot/project', cfg.serviceToken, b)
         if (!r.ok) failure = 'bothost ' + b.kind + ' HTTP ' + r.status

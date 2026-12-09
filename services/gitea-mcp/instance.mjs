@@ -54,7 +54,7 @@ export function loadInstance(file = process.env.CLOISTER_INSTANCE_FILE ?? defaul
   let raw;
   try { raw = JSON.parse(readFileSync(file, 'utf8')); }
   catch { throw new Error('Cannot load Cloister instance configuration; set CLOISTER_INSTANCE_FILE to an operator-provided JSON file'); }
-  object(raw, 'instance', ['version','publicOrigin','accessUrl','projectUrl','gitea','receiver','boardMembers','trustedHttpOrigins']);
+  object(raw, 'instance', ['version','publicOrigin','accessUrl','projectUrl','gitea','receiver','boardMembers','trustedHttpOrigins','preview']);
   valid(raw.version === 1, 'version');
   const trustedHttp = array(raw.trustedHttpOrigins === undefined ? [] : raw.trustedHttpOrigins, 'trustedHttpOrigins').map(value => {
     const origin = endpoint(value, 'trustedHttpOrigins', false, true);
@@ -132,10 +132,24 @@ export function loadInstance(file = process.env.CLOISTER_INSTANCE_FILE ?? defaul
     valid(key.asymmetricKeyType==='ed25519','receiver.publicKey must be Ed25519');
     receiver={repo,publicKey:raw.receiver.publicKey};
   }
+  let preview;
+  if (raw.preview !== undefined) {
+    const p = object(raw.preview, 'preview', ['mode', 'controllerUrl', 'publicOrigin', 'enterPath', 'defaultAppPath']);
+    valid(p.mode === 'cookie-switch' || p.mode === 'subdomain', 'preview.mode');
+    const controllerUrl = upstream(p.controllerUrl, 'preview.controllerUrl');
+    const previewOrigin = p.publicOrigin === undefined
+      ? endpoint(raw.publicOrigin, 'publicOrigin', true, true)
+      : endpoint(p.publicOrigin, 'preview.publicOrigin', true, true);
+    const enterPath = p.enterPath === undefined ? '/__preview/enter' : p.enterPath;
+    valid(typeof enterPath === 'string' && enterPath.startsWith('/') && !/[\s?#\\]/.test(enterPath), 'preview.enterPath');
+    const defaultAppPath = p.defaultAppPath === undefined ? '/' : p.defaultAppPath;
+    valid(typeof defaultAppPath === 'string' && defaultAppPath.startsWith('/') && !/[\s?#\\]/.test(defaultAppPath), 'preview.defaultAppPath');
+    preview = { mode: p.mode, controllerUrl, publicOrigin: previewOrigin, enterPath, defaultAppPath };
+  }
   return freeze({version:1,publicOrigin:endpoint(raw.publicOrigin,'publicOrigin',true,true),
     projectUrl:upstream(raw.projectUrl,'projectUrl'),accessUrl:upstream(raw.accessUrl,'accessUrl'),
     gitea:{webUrl:endpoint(g.webUrl,'gitea.webUrl',true),apiUrl:upstream(g.apiUrl,'gitea.apiUrl'),humans,reviewer,ci,projectReader,keychainLogin,readerIds,botRepositories,...(repositories ? {repositories} : {})},
-    ...(boardMembers ? {boardMembers} : {}), ...(receiver ? {receiver} : {})});
+    ...(boardMembers ? {boardMembers} : {}), ...(receiver ? {receiver} : {}), ...(preview ? {preview} : {})});
 }
 let configured;
 export function instance() { return configured ??= loadInstance(); }
