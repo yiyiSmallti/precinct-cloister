@@ -2,9 +2,9 @@
 -- CI success and review approval may become ready; new commits, rejections,
 -- merges, and closures revoke the previous target.
 CREATE TABLE IF NOT EXISTS delivery_previews (
-  delivery_id  text PRIMARY KEY REFERENCES deliveries(id) ON DELETE CASCADE,
-  project_id   text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  issue_id     text NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+  delivery_id  text PRIMARY KEY REFERENCES deliveries(id),
+  project_id   text NOT NULL REFERENCES projects(id),
+  issue_id     text NOT NULL REFERENCES issues(id),
   repo         text NOT NULL,
   pr           int  NOT NULL,
   sha          text NOT NULL,
