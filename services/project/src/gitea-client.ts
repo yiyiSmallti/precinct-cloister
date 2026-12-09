@@ -4,11 +4,16 @@ import { readFileSync } from 'node:fs'
 import { optionalInstance } from '../../gitea-mcp/instance.mjs'
 import type { Db } from '@precinct/cloister-access/db'
 import { Problem } from './access.ts'
+import { loadBoardMembers } from './board-members.ts'
+
+// Historical xjr service accounts for deployments without an instance profile.
+export const legacyMachineUsers = new Set([2, 3, 4, 13, 20, 24])
 
 export interface GiteaConfig {
   url: string
   publicUrl: string
   browserUrl?: string
+  reviewAuthors?: ReadonlyMap<number, { member: string; login: string }>
   botId?: number
   bot: string
   readonlyPat: string
@@ -17,6 +22,37 @@ export interface GiteaConfig {
   orgId: string
   logins: Record<string, string>
 }
+function projectReviewAuthors(env: NodeJS.ProcessEnv, site: ReturnType<typeof optionalInstance>,
+  logins: Record<string, string>, bot: string, botId?: number) {
+  const hasBoardMapping = Boolean(env.CLOISTER_WEB_GITEA_MEMBERS_FILE) ||
+    env.CLOISTER_WEB_GITEA_MEMBERS !== undefined || site?.boardMembers !== undefined
+  if (!site && !hasBoardMapping) return undefined
+
+  const authors = new Map<number, { member: string; login: string }>()
+  for (const human of site?.gitea.humans ?? []) authors.set(human.id, human)
+  if (!hasBoardMapping) return authors
+
+  // Board membership can identify a Project author without granting any MCP Git capability.
+  const serviceIds = new Set<number>(site ? site.gitea.readerIds : legacyMachineUsers)
+  const serviceLogins = new Set([bot.toLowerCase()])
+  if (botId !== undefined) serviceIds.add(botId)
+  if (site) {
+    for (const account of [site.gitea.reviewer, site.gitea.ci, site.gitea.projectReader]) {
+      if (!account) continue
+      serviceIds.add(account.id)
+      serviceLogins.add(account.login.toLowerCase())
+    }
+  }
+  for (const [uid, member] of Object.entries(loadBoardMembers(env, site))) {
+    const id = Number(uid)
+    if (authors.has(id) || serviceIds.has(id)) continue
+    const login = Object.hasOwn(logins, member) ? logins[member] : member
+    if (typeof login !== 'string' || !login) throw Error('invalid GITEA_USER_MAP login')
+    if (!serviceLogins.has(login.toLowerCase())) authors.set(id, { member, login })
+  }
+  return authors
+}
+
 export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
   const site = optionalInstance(env)
   const reader = site?.gitea.projectReader
@@ -30,8 +66,10 @@ export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
   const publicUrl = value('CLOISTER_PROJECT_PUBLIC_URL', site?.publicOrigin).replace(/\/$/, '')
   const bot = value('GITEA_BOT', reader?.login)
   const botId = env.GITEA_BOT_UID === undefined ? reader?.id : Number(env.GITEA_BOT_UID)
-  if (botId === undefined || !Number.isSafeInteger(botId) || botId <= 0 || (reader && (bot !== reader.login || botId !== reader.id)))
+  if ((site ? !reader : botId === 1) || (botId !== undefined && (!Number.isSafeInteger(botId) || botId <= 0)) ||
+      (reader && (bot !== reader.login || botId !== reader.id)))
     throw Error('configure a matching Gitea project reader login and UID')
+  const logins = JSON.parse(env.GITEA_USER_MAP ?? '{}')
   return {
     url: value('GITEA_URL', site?.gitea.apiUrl).replace(/\/$/, ''),
     publicUrl,
@@ -41,10 +79,8 @@ export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
     key: Buffer.from(value('GITEA_TOKEN_KEY'), 'base64'),
     businessKey: createPublicKey(value('CLOISTER_BIZ_PUBLIC_KEY')),
     orgId: env.CLOISTER_ORG_ID ?? 'org_default',
-    logins: {
-      ...Object.fromEntries((site?.gitea.humans ?? []).map(h => [h.member, h.login])),
-      ...JSON.parse(env.GITEA_USER_MAP ?? '{}')
-    }
+    reviewAuthors: projectReviewAuthors(env, site, logins, bot, botId),
+    logins
   }
 }
 export function slug(v: unknown) {
@@ -80,6 +116,7 @@ export class GiteaClient {
     const me = await this.request('/user')
     if (me?.login?.toLowerCase() !== this.config.bot.toLowerCase() ||
         me?.is_admin !== false || !Number.isSafeInteger(me?.id) || me.id <= 0 ||
+        (me.id === 1 && this.config.botId !== 1) ||
         (this.config.botId !== undefined && me.id !== this.config.botId))
       throw new Problem(503, 'Gitea read credential must belong to the configured non-admin bot')
   }

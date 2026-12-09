@@ -220,7 +220,7 @@ async function run() {
   const forge = await startGitea(webUrl);
   const setup = await forge.addUser('instance-bootstrap', { admin: true });
   const wrong = await forge.addUser('outside-actor');
-  const reader = await forge.addUser('instance-reader', { scopes: 'read:user,read:repository' });
+  const reader = await forge.addUser('instance-reader', { scopes: 'read:user,read:repository,read:issue' });
   const human = await forge.addUser('alternate-human');
   const reviewer = await forge.addUser('alternate-reviewer');
   const ci = await forge.addUser('alternate-ci');

@@ -1,12 +1,9 @@
 import { matchesGlob } from 'node:path'
 import type pg from 'pg'
 import { tx } from '@precinct/cloister-access/db'
-import { ciContexts, digest, GiteaClient } from './gitea-client.ts'
+import { ciContexts, digest, GiteaClient, legacyMachineUsers } from './gitea-client.ts'
 import type { GiteaCallback, GiteaEvent } from './gitea-events.ts'
 import { Problem } from './access.ts'
-
-// Legacy machine approvals are not human review evidence.
-const machineUsers = new Set([2, 3, 4, 13, 20, 24])
 
 export const marker = (row: any) =>
   '<!-- cloister:' + digest(JSON.stringify([row.issue_id, row.generation, row.ticket_id])) + ' -->'
@@ -127,26 +124,36 @@ export async function snapshot(
       [row.project_id]
     )
   ).rows
-  const actor = (login: string) =>
-    members.find((m) => client.login(m.user_id).toLowerCase() === login?.toLowerCase())?.user_id
+  const memberIds = new Set<string>(members.map(m => m.user_id))
+  const authors = client.config.reviewAuthors
+  function actor(user?: { id: number; login: string }): string | undefined {
+    if (!user?.login) return
+    if (authors !== undefined) {
+      const person = authors.get(user.id)
+      return person?.login === user.login && memberIds.has(person.member) ? person.member : undefined
+    }
+    return members.find(m => client.login(m.user_id).toLowerCase() === user.login.toLowerCase())?.user_id
+  }
   const reviews = await client.pages(pullPath + pr.number + '/reviews')
   for (const comment of await client.pages(base + '/issues/' + pr.number + '/comments')) {
-    if (comment.body && actor(comment.user?.login))
-      await emit('comment', String(comment.id), { body: comment.body, actor: actor(comment.user.login) })
+    const author = actor(comment.user)
+    if (comment.body && author)
+      await emit('comment', String(comment.id), { body: comment.body, actor: author })
   }
   for (const review of reviews) {
-    if (!actor(review.user?.login)) continue
+    const author = actor(review.user)
+    if (!author) continue
     if (review.state === 'COMMENT' && review.body)
-      await emit('comment', 'review:' + review.id, { body: review.body, actor: actor(review.user.login) })
+      await emit('comment', 'review:' + review.id, { body: review.body, actor: author })
     if (review.comments_count > 0) {
       for (const c of await client.pages(pullPath + pr.number + '/reviews/' + review.id + '/comments'))
-        await emit('comment', 'line:' + c.id, { body: c.body, actor: actor(review.user.login) })
+        await emit('comment', 'line:' + c.id, { body: c.body, actor: author })
     }
   }
   // Closed PRs are authoritative even when Git has already removed the head branch.
   if (pr.state === 'closed') {
     const state = pr.merged ? 'merged' : 'closed'
-    await emit(state, String(pr.number), { actor: actor(pr.merged_by?.login) ?? 'project' })
+    await emit(state, String(pr.number), { actor: actor(pr.merged_by) ?? 'project' })
     await q.query('UPDATE gitea_pulls SET terminal=$3,cleanup_pending=$4 WHERE issue_id=$1 AND generation=$2', [
       issue,
       generation,
@@ -179,18 +186,19 @@ export async function snapshot(
   }
   const current = new Map<string, any>()
   for (const review of reviews.sort((a, b) => a.id - b.id)) {
+    const reviewer = actor(review.user)
     if (
       review.commit_id !== sha ||
       review.dismissed ||
       review.stale ||
-      !actor(review.user?.login) ||
+      !reviewer ||
       !Number.isSafeInteger(review.user?.id) ||
-      machineUsers.has(review.user.id) ||
+      (authors === undefined && legacyMachineUsers.has(review.user.id)) ||
       review.user.login.toLowerCase() === client.config.bot.toLowerCase()
     )
       continue
     if (['REQUEST_CHANGES', 'REQUESTED_CHANGES', 'APPROVED'].includes(review.state))
-      current.set(review.user.login, review)
+      current.set(reviewer, { ...review, actor: reviewer })
   }
   const objections = [...current.values()].filter((r) => r.state !== 'APPROVED')
   const decisions = objections.length
@@ -198,7 +206,7 @@ export async function snapshot(
     : [...current.values()].filter((r) => r.official && r.state === 'APPROVED')
   for (const r of decisions) {
     await emit(r.state === 'APPROVED' ? 'approved' : 'rejected', String(r.id), {
-      actor: actor(r.user.login),
+      actor: r.actor,
       body: r.body
     })
   }

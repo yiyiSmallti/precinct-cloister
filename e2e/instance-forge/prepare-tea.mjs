@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { withProjectFixture } from '../dispatch-approval-fixture.ts';
 import { createApp } from '../../services/cloister-mcp/server.mjs';
+import { checkProjectReviews } from './project-reviews.mjs';
 import { chrome, signInToGitea } from './browser.mjs';
 import { callTool, challenge, check, isolatedEnv, json, listen, mcpClient, secret, until } from './runtime.mjs';
 
@@ -214,5 +215,6 @@ export async function runPreparedTea({
       repository: repo.full_name, repositoryId: repo.id, number: actual.number, firstPr,
       author: actual.user.login, authorId: actual.user.id, base: actual.base.ref, head: actual.head.ref,
       headSha: actual.head.sha, state: actual.state, url: verified.url }));
+    await checkProjectReviews({ fixture, projectId, member, instanceFile, forge, owner: human, reader, reviewer: wrong, repo, pr: actual });
   }, { publicOrigin, projectPort, approvedDevices: [member], projectEnv });
 }
