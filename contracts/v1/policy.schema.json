@@ -12,6 +12,11 @@
     "org_user_id": { "$ref": "common.schema.json#/$defs/id" },
     "department": { "type": "string" },
     "issued_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+    "member_claim_keys": {
+      "description": "Ed25519 public keys (standard base64 of the 32 raw bytes) that sign member claims (POST /v1/access/member-claim; Charter ADR 0012 design 8, B7). Alcove checks a peer device's claim against these before it shares the organisation's bots with it. Set by Cloister, never by an admin.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "layers": {
       "description": "Which layer versions this snapshot was merged from.",
       "type": "array",
