@@ -266,6 +266,30 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
 
     const transport = parsed.protocol === 'https:' ? https : http
     await new Promise<void>((resolve, reject) => {
+      let settled = false
+      let upstreamRes: http.IncomingMessage | undefined
+      const cleanup = () => {
+        res.off('close', onClientClose)
+      }
+      const finish = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const fail = (err: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const onClientClose = () => {
+        if (res.writableEnded) return
+        upstreamRes?.destroy()
+        ureq.destroy()
+        finish()
+      }
+
       const ureq = transport.request(
         {
           protocol: parsed.protocol,
@@ -276,6 +300,11 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
           headers
         },
         (ures) => {
+          upstreamRes = ures
+          if (settled || res.destroyed) {
+            ures.destroy()
+            return finish()
+          }
           const ct = String(ures.headers['content-type'] ?? '').toLowerCase()
           const enc = String(ures.headers['content-encoding'] ?? '').toLowerCase()
           const shouldInjectHtml =
@@ -301,14 +330,16 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
             }
             res.writeHead(ures.statusCode ?? 502, outHeaders)
             ures.pipe(res)
-            ures.on('end', () => resolve())
-            ures.on('error', reject)
+            ures.on('end', finish)
+            ures.on('close', finish)
+            ures.on('error', fail)
             return
           }
 
           const chunks: Buffer[] = []
           ures.on('data', (c: Buffer) => chunks.push(c))
           ures.on('end', () => {
+            if (settled || res.destroyed) return finish()
             const raw = Buffer.concat(chunks)
             const outHeaders: Record<string, string | string[]> = {}
             for (const [k, v] of Object.entries(ures.headers)) {
@@ -323,7 +354,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
               outHeaders['content-length'] = String(raw.length)
               res.writeHead(ures.statusCode ?? 502, outHeaders)
               res.end(raw)
-              return resolve()
+              return finish()
             }
             delete outHeaders['content-encoding']
             const html = decoded.toString('utf8')
@@ -338,12 +369,16 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
             }
             res.writeHead(ures.statusCode ?? 502, outHeaders)
             res.end(payload)
-            resolve()
+            finish()
           })
-          ures.on('error', reject)
+          ures.on('error', fail)
         }
       )
-      ureq.on('error', reject)
+      res.on('close', onClientClose)
+      ureq.on('error', (err) => {
+        if (settled) return
+        fail(err)
+      })
       if (body && body.length > 0) ureq.write(body)
       ureq.end()
     })
