@@ -6,11 +6,17 @@ import { extractWWWAuthenticateParams, UnauthorizedError } from '@modelcontextpr
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { AcceptanceError, check, createBrowser, followConsent, forgeMcp, issuerUrl, keychain,
-  readBoard, resource, sameSite } from './browser.mjs';
+  readBoard, resource, sameSite, site } from './browser.mjs';
 
-const member = { login: 'rc001', service: 'Gitea xjrckj.com:18081/gitea' };
-const unmapped = { login: 'cloister-agent', service: 'Precinct Gitea account' };
-const workbenchRepo = 'rc001/gxqt-fdyworkbench';
+const selectedMember = process.env.CLOISTER_MCP_QA_MEMBER;
+const human = selectedMember === undefined ? site.gitea.humans[0] :
+  site.gitea.humans.find(account => account.member === selectedMember);
+const member = human && {...human, service: process.env.CLOISTER_MCP_QA_MEMBER_KEYCHAIN ??
+  ('Gitea ' + new URL(site.gitea.webUrl).host + new URL(site.gitea.webUrl).pathname.replace(/\/$/, ''))};
+const unmapped = { login: process.env.CLOISTER_MCP_QA_UNMAPPED_LOGIN ?? 'cloister-agent',
+  service: process.env.CLOISTER_MCP_QA_UNMAPPED_KEYCHAIN ?? 'Precinct Gitea account' };
+const repo = process.env.CLOISTER_MCP_QA_REPO ?? site.gitea.botRepositories.find(row => row.review)?.fullName ??
+  site.gitea.botRepositories[0]?.fullName;
 const clientName = 'Cloister native MCP acceptance';
 const clientInfo = { name: clientName, version: '1.0.0' };
 const rpc = { timeout: 25_000 };
@@ -167,13 +173,13 @@ async function authorize(issuer, account, scenario) {
       check(!provider.tokens(), '看板拒绝路径意外建立了 MCP 授权');
       console.log(scenario === 'decline'
         ? '通过  初始同意页主动拒绝，未访问看板登录或 Gitea IdP；客户端收到拒绝且初始化仍为 401'
-        : '通过  cloister-agent 已经 Gitea IdP 登录，缺少看板映射，Cloister 看板和 MCP 均拒绝');
+        : '通过  未映射账号完成 Gitea IdP 登录，Cloister 看板和 MCP 均拒绝');
       return;
     }
     const codes = params.getAll('code');
     check(codes.length === 1 && codes[0] && !params.has('error'), '已批准成员未收到有效授权码');
     const who = await readBoard(browser, boardMe);
-    check(who.user_id === member.login && who.provider === 'gitea' &&
+    check(who.user_id === account.member && who.provider === 'gitea' &&
       Date.parse(who.session_expires_at) > Date.now(), '实际看板会话不是预期的有效 Cloister 成员会话');
     await transport.finishAuth(codes[0]);
     check(provider.tokens()?.access_token, 'SDK 没有换得 Cloister MCP 访问凭据');
@@ -211,15 +217,15 @@ async function checkDirectory(sdk) {
     const page = await call(sdk, 'cloister_directory_members', {limit: 20, ...(after ? {after} : {})});
     check(Array.isArray(page?.members) && page.members.every(row => typeof row.org_user_id === 'string'),
       '目录返回了无效的成员 ID 列表');
-    if (page.members.some(row => row.org_user_id === member.login)) {
-      console.log('通过  cloister_directory_members 可读，确认受委派 rc001 位于成员 ID 列表');
+    if (page.members.some(row => row.org_user_id === member.member)) {
+      console.log('通过  cloister_directory_members 可读，确认验收成员位于 ID 列表');
       return;
     }
     after = page.next_after;
     check(!after || (typeof after === 'string' && !visited.has(after) && visited.size < 20), '目录成员分页异常');
     if (after) visited.add(after);
   } while (after);
-  throw new AcceptanceError('目录只读工具未返回 rc001 成员 ID');
+  throw new AcceptanceError('目录只读工具未返回验收成员 ID');
 }
 
 export async function verifyMember(sdk, browser) {
@@ -229,18 +235,18 @@ export async function verifyMember(sdk, browser) {
   check(['whoami', 'cloister_projects', 'cloister_versions', 'cloister_directory_members', 'cloister_git_repo_info']
     .every(find), '原生 MCP 缺少预期的只读工具');
   const who = await call(sdk, 'whoami');
-  check(who?.platform === 'cloister' && who.user_id === member.login && who.member === member.login,
-    'MCP whoami 未返回 rc001 的 Cloister 成员身份');
+  check(who?.platform === 'cloister' && who.user_id === member.member && who.member === member.member,
+    'MCP whoami 未返回配置的 Cloister 成员身份');
 
   const sources = await readBoard(browser, '/v1/project/release-sources');
-  const source = sources.sources?.find(i => i.repo === workbenchRepo);
-  check(source?.project_id && /^\d+$/.test(String(source.upstream_id)), '看板未返回辅导员工作台的真实仓库绑定');
+  const source = sources.sources?.find(i => i.repo === repo);
+  check(source?.project_id && /^\d+$/.test(String(source.upstream_id)), '看板未返回验收仓库的真实绑定');
   const boardProjects = await readBoard(browser, '/v1/projects');
   const expected = boardProjects.projects?.find(i => i.id === source.project_id);
-  check(expected, '看板会话没有实际辅导员项目权限');
+  check(expected, '看板会话没有验收项目权限');
   const projects = await call(sdk, 'cloister_projects');
   check(Array.isArray(projects) && projects.some(i => i.id === source.project_id && i.name === expected.name),
-    'cloister_projects 未返回与看板一致的实际辅导员项目');
+    'cloister_projects 未返回与看板一致的验收项目');
 
   const { versions: nativeVersions } = await call(sdk, 'cloister_versions', {upstream_id: String(source.upstream_id), page: 1});
   const webVersions = await readBoard(browser, '/v1/project/release-sources/' + encodeURIComponent(source.upstream_id) + '/versions?page=1');
@@ -248,17 +254,17 @@ export async function verifyMember(sdk, browser) {
   check(Array.isArray(nativeVersions) && Array.isArray(webVersions.versions) &&
     nativeVersions.every(i => typeof i.tag === 'string') &&
     JSON.stringify(tags(nativeVersions)) === JSON.stringify(tags(webVersions.versions)),
-  '原生版本列表与同一看板会话的辅导员仓库版本不一致');
-  console.log(`通过  whoami=rc001；cloister_projects 包含真实辅导员工作台；版本第 1 页 ${nativeVersions.length} 项与看板一致`);
+  '原生版本列表与同一看板会话的验收仓库版本不一致');
+  console.log(`通过  whoami 与配置一致，cloister_projects 包含已绑定验收仓库的项目；版本第 1 页 ${nativeVersions.length} 项与看板一致`);
   await checkDirectory(sdk);
-  const repository = await call(sdk, 'cloister_git_repo_info', {project_id: source.project_id, repo: workbenchRepo});
-  check(repository?.name === workbenchRepo && String(repository.id) === String(source.upstream_id) &&
-    repository.permissions?.pull === true, 'Git 工具返回的仓库身份或可读权限与辅导员工作台绑定不符');
-  console.log('通过  cloister_git_repo_info 可读；仓库名称与数值 ID 均匹配辅导员工作台绑定');
+  const repository = await call(sdk, 'cloister_git_repo_info', {project_id: source.project_id, repo: repo});
+  check(repository?.name === repo && String(repository.id) === String(source.upstream_id) &&
+    repository.permissions?.pull === true, 'Git 工具返回的仓库身份或可读权限与看板仓库绑定不符');
+  console.log('通过  cloister_git_repo_info 可读；仓库名称与数值 ID 均匹配看板仓库绑定');
 }
 
 async function crossResource(cloisterToken) {
-  const pat = keychain(unmapped.login, 'Precinct Gitea MCP PAT');
+  const pat = keychain(unmapped.login, process.env.CLOISTER_MCP_QA_PAT_KEYCHAIN ?? 'Precinct Gitea MCP PAT');
   const exchange = await request(new URL(forgeMcp.href + '/login'), {
     method: 'POST', headers: { authorization: 'token ' + pat }
   });
@@ -298,6 +304,9 @@ async function main() {
   check(args[0] === '--live' && (args.length === 1 || memberOnly), '生产验收需要显式的 --live');
   check(process.platform === 'darwin', '生产验收需要当前 Mac 登录钥匙串');
   check(!process.env.NODE_DEBUG && !process.env.NODE_DEBUG_NATIVE, '请先关闭 Node HTTP 调试输出');
+  check(member && repo, '实例未配置验收成员或仓库');
+  check(memberOnly || !site.gitea.humans.some(human => human.login.toLowerCase() === unmapped.login.toLowerCase()),
+    '未映射账号不能使用已登记的真人登录名');
   stage = '匿名挑战和原生 OAuth 发现';
   const discovery = await nativeDiscovery();
   if (!memberOnly) {

@@ -1,6 +1,6 @@
 # 连廊 MCP
 
-远程 MCP 地址为 `https://xjrckj.com:18081/cloister-mcp`，工具在当前连廊成员的权限下运行。成员最简单的接入方式是打开看板的“接入 Agent”，复制对应 Agent 的提示词发给它。也可以手动连接，Codex 的命令如下。
+远程 MCP 地址由实例的 `publicOrigin` 加上 `/cloister-mcp` 组成，工具在当前连廊成员的权限下运行。成员最简单的接入方式是打开看板的“接入 Agent”，复制对应 Agent 的提示词发给它。也可以手动连接，xjrckj 实例的 Codex 命令如下。
 
 ```sh
 codex mcp add cloister --url https://xjrckj.com:18081/cloister-mcp
@@ -39,6 +39,19 @@ WorkBuddy Windows 5.9.3 和 5.11.3 的桌面自定义 MCP 实现会识别 `inval
 
 支持手工填写公共客户端 ID 的 Agent 也可使用预注册：运维用应用实际的 `redirect_uris`、`client_name` 和 `token_endpoint_auth_method: "none"` 向授权服务器元数据中的 `registration_endpoint` 提交一次注册，把返回的 `client_id` 填入 Agent。后续连接复用该 ID 并照常完成 PKCE 和成员授权。该服务只签发公共客户端 ID。
 
+## 实例配置
+
+进程启动时读取 `CLOISTER_INSTANCE_FILE` 指向的版本 1 JSON，容器默认读取 `/etc/cloister/instance.json`。配置文件缺失或无效时，MCP 启动失败。修改配置后重启服务。
+
+每份 OAuth SQLite 状态绑定到规范的 `publicOrigin` 和 `gitea.webUrl`。更换任一公开地址时使用独立的状态目录。同一实例调整内部 Project 或 Gitea API 路由后，仍可使用原状态和密钥，现有令牌照常通过 Project 会话复核。来源符合历史 xjr 实例的旧 SQLite 会在首次启动时自动写入绑定，已有客户端、授权及浏览器流程原地保留。
+
+- `publicOrigin` 定义 MCP 和 OAuth 元数据对外使用的源以及允许的浏览器 Origin。反向代理转发该站点的 Host。
+- `projectUrl` 是可信 Project 源，使用 HTTPS 或回环 HTTP。看板会话校验、项目工具和派单共用该源。`accessUrl` 是目录工具使用的 Access 内部地址。
+- `gitea.webUrl` 是本地 `tea` 登录需要核对的 Gitea 公开地址。`gitea.apiUrl` 是读取 API 的服务地址，可带子路径，服务会追加 `/api/v1`。旧站点配置见 [xjr 实例](../../deploy/xjr-cloister/instance.json)。
+- `gitea.humans` 使用成员 ID、Gitea 登录名和 UID 映射真人。Git 工具继续使用已有的成员和项目委派文件，委派服务账号须列在 `gitea.readerIds` 中。工具校验当前项目角色、仓库 ID 与所有者以及 Gitea 实时权限。写入工具返回本地 `tea` 指令，成员核对站点、账号和 UID 后自行执行。创建私库后的协作者指令只向实时核验的 `gitea.reviewer` 授予读取权限。
+
+通用镜像通过只读挂载读取 `/etc/cloister/instance.json`，也可设置 `CLOISTER_INSTANCE_FILE`。需要随镜像分发公开配置时，构建时显式传入 `--target configured --build-arg CLOISTER_INSTANCE_CONFIG=<构建上下文内的 JSON 路径>`。源码验收使用实例配置的绝对路径。可复现的本地命令见 [MCP 验收](acceptance/README.md)。
+
 ## xjrckj 部署
 
 独立服务 `xjr-cloister-mcp` 使用专用操作系统用户，在 `127.0.0.1:13742` 提供 Streamable HTTP。Nginx 的 Cloister 片段转发 MCP 及其授权元数据，请求日志不记录 OAuth 查询。服务的数据库在 `/srv/cloister/mcp/state/`；加密密钥和显式委派在 `/srv/cloister/mcp/secret/`，只读挂载。运维备份需要一起保管状态和对应密钥。Gitea MCP 的令牌不能用于该资源。
@@ -46,11 +59,12 @@ WorkBuddy Windows 5.9.3 和 5.11.3 的桌面自定义 MCP 实现会识别 `inval
 从仓库根目录运行以下打包命令。部署目录、专用系统用户、32 字节原始加密密钥及绑定目录需已由运维建立。
 
 ```sh
-tar -czf - services/cloister-mcp/Dockerfile services/cloister-mcp/compose.yaml \
+tar -czf - services/cloister-mcp/Dockerfile deploy/xjr-cloister/mcp/compose.yaml \
   services/cloister-mcp/server.mjs services/cloister-mcp/dispatch.mjs services/cloister-mcp/project.mjs \
   services/cloister-mcp/auth.mjs services/cloister-mcp/auth-board.mjs services/cloister-mcp/consent-page.mjs \
   services/cloister-mcp/directory.mjs services/cloister-mcp/forge.mjs services/cloister-mcp/forge-connector.mjs \
-  services/cloister-mcp/npm/package*.json services/gitea-mcp/oauth-store.mjs |
+  services/cloister-mcp/npm/package*.json services/gitea-mcp/oauth-store.mjs \
+  services/gitea-mcp/instance.mjs services/gitea-mcp/site-fingerprint.mjs deploy/xjr-cloister/instance.json |
   ssh xjr 'sudo -n /srv/cloister/mcp/deploy.sh'
 ```
 

@@ -19,14 +19,17 @@ const stable = join(tmp, 'installation');
 const store = join(stable, '.cloister-updates');
 const member = 'isolated-member';
 const profile = 'existing-profile';
-const fakeCredentials = {tokens:{access_token:'isolated-access', refresh_token:'isolated-refresh'}};
-const origin = 'https://xjrckj.com:18081';
+const origin = 'https://receiver.fixture.invalid:8443';
+const fakeCredentials = {publicOrigin:origin, tokens:{access_token:'isolated-access', refresh_token:'isolated-refresh'}};
+const repo = 'fixture/cloister';
 const endpoint = origin+'/cloister-mcp';
 const url = path => pathToFileURL(path).href;
 const load = (root, entry) => import(url(join(root, entry)));
 const mkdir = path => fs.mkdirSync(path, {recursive:true, mode:0o700});
 const write = (path, data, mode=0o600) => fs.writeFileSync(path, data, {mode});
 const {privateKey, publicKey} = generateKeyPairSync('ed25519');
+const bootstrap = 'export default ' + JSON.stringify({version:1, publicOrigin:origin,
+  receiver:{repo, publicKey:publicKey.export({type:'spki',format:'pem'})}}) + ';\n';
 const deps = ['agent-inbox/npm', 'agent-channels/npm', 'cloister-mcp/npm']
   .map(path => join(services,path,'node_modules','@modelcontextprotocol','sdk'))
   .find(path => fs.existsSync(path));
@@ -35,7 +38,7 @@ const versions = [1,2,3].map(number => {
   const sha256 = String(number).repeat(64);
   const tag = 'v0.1.'+(number+1);
   const root = join(store,'versions',sha256);
-  const payload = Buffer.from(JSON.stringify({schema:1, repo:'yiyiSmallti/precinct-cloister',
+  const payload = Buffer.from(JSON.stringify({schema:1, repo,
     tag, commit:'a'.repeat(40), release_id:number+1, sha256, size:1}));
   return {root, number, tag, sha256, envelope:{payload:payload.toString('base64'),
     signature:sign(null,payload,privateKey).toString('base64')}};
@@ -60,6 +63,7 @@ function copyRelease(root, number) {
     mkdir(dir);
     const files = fs.readFileSync(join(services,component,'RELEASE_FILES'),'utf8').trim().split('\n');
     for (const file of files) {
+      if (file === 'receiver-instance.mjs') continue;
       mkdir(dirname(join(dir,file)));
       fs.copyFileSync(join(services,component,file),join(dir,file));
     }
@@ -84,8 +88,7 @@ export async function cycle(state,call,adapter,onlyOffer) {
       entry+`\n  if(process.env.RECEIVER_QA_ENTRY)qaEntry(process.env.RECEIVER_QA_ENTRY,String(${number}));`) +
       '\nimport {appendFileSync as qaEntry} from "node:fs";\n');
   }
-  write(join(inbox,'release-key.mjs'), 'export const releasePublicKey = ' +
-    JSON.stringify(publicKey.export({type:'spki',format:'pem'})) + ';\n');
+  write(join(inbox,'receiver-instance.mjs'), bootstrap);
 }
 
 function cli(entry, args) {

@@ -5,6 +5,7 @@ import {gunzipSync} from 'node:zlib';
 // Match package-receivers.py. The signature authorizes new flat modules, but
 // never additional directories, private data, helpers or dependency trees.
 const releasePath = /^(agent-inbox|agent-channels)\/(?:README\.md|[a-z][a-z0-9-]*\.(?:sh|mjs|swift)|npm\/package(?:-lock)?\.json)$/;
+const bootstrap = 'agent-inbox/receiver-instance.mjs';
 const required = [
   'agent-inbox/inbox.mjs', 'agent-inbox/update.mjs', 'agent-inbox/release-key.mjs',
   'agent-channels/claude.mjs', 'agent-channels/pi-extension.mjs',
@@ -45,7 +46,8 @@ export function unpack(bytes, root) {
     offset += block;
     const end = offset + size;
     const next = offset + Math.ceil(size / block) * block;
-    if (!releasePath.test(name) || seen.has(name) || seen.size >= 256 || size > maxFile || next > tar.length ||
+    if (!releasePath.test(name) || name === 'agent-channels/receiver-instance.mjs' ||
+        (name === bootstrap && mode !== 0o644) || seen.has(name) || seen.size >= 256 || size > maxFile || next > tar.length ||
         ![0o644, 0o755].includes(mode) || !tar.subarray(end, next).every(byte => byte === 0)) throw invalid();
     seen.add(name);
     const target = join(root, name);
@@ -53,6 +55,7 @@ export function unpack(bytes, root) {
     writeFileSync(target, tar.subarray(offset, end), {flag: 'wx', mode: mode & 0o700});
     offset = next;
   }
-  if (!required.every(name => seen.has(name)) || tar.length % block || tar.length - offset < 2 * block ||
+  if (!required.every(name => seen.has(name)) || seen.has(bootstrap) !== seen.has('agent-inbox/instance.mjs') ||
+      tar.length % block || tar.length - offset < 2 * block ||
       !tar.subarray(offset).every(byte => byte === 0)) throw invalid();
 }

@@ -8,10 +8,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import { AcceptanceError, authorizeInBrowser, requireCheck } from './browser.mjs';
+import { instance } from '../instance.mjs';
+import { profileLogin } from '../keychain-profile.mjs';
 
-const resource = new URL('https://xjrckj.com:18081/gitea-mcp');
-const login = 'cloister-agent';
-const issuer = resource.origin + '/gitea-mcp/oauth';
+let resource, issuer, login;
 const requestOptions = { timeout: 25_000 };
 const clientInfo = { name: 'precinct-gitea-mcp-oauth-acceptance', version: '1.0.0' };
 let stage = '启动';
@@ -47,7 +47,7 @@ class MemoryOAuthProvider {
 function pinned(value) {
   const url = new URL(value instanceof Request ? value.url : value);
   requireCheck(url.origin === resource.origin && !url.username && !url.password,
-    'SDK 发现的入口不是固定的 xjrckj HTTPS 服务');
+    'SDK 发现的入口与实例的 MCP 地址不符');
   return url;
 }
 
@@ -222,6 +222,7 @@ async function legacy() {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL('../keychain-client.mjs', import.meta.url)), login],
+    env: process.env.CLOISTER_INSTANCE_FILE ? {CLOISTER_INSTANCE_FILE:process.env.CLOISTER_INSTANCE_FILE} : {},
     stderr: 'ignore'
   });
   try {
@@ -245,6 +246,9 @@ async function main() {
   requireCheck(process.platform === 'darwin', '生产验收需要当前 Mac 登录钥匙串');
   requireCheck(!process.env.NODE_DEBUG && !process.env.NODE_DEBUG_NATIVE, '请先关闭 Node HTTP 调试输出');
 
+  resource = new URL(instance().publicOrigin + '/gitea-mcp');
+  issuer = resource.href + '/oauth';
+  login = profileLogin();
   stage = '匿名认证挑战与资源元数据';
   await checkDiscovery();
   // Use separate browser jars and public clients for denial and approval.

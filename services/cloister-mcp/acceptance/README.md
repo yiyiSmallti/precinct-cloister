@@ -1,4 +1,19 @@
-# Cloister 原生 MCP 公网验收
+# Cloister 原生 MCP 验收
+
+## 本地实例验收
+
+在仓库根目录安装工作区依赖和 `services/cloister-mcp/npm` 依赖。运行环境需要 Node.js 24、PostgreSQL 工具和可启动临时 PostgreSQL 的本机账号。源码运行需让 `services/cloister-mcp/node_modules` 指向 `npm/node_modules`。
+
+```sh
+CLOISTER_INSTANCE_FILE="$PWD/deploy/xjr-cloister/instance.json" node services/cloister-mcp/auth-acceptance.mjs
+node e2e/instance-dispatch.ts
+node services/cloister-mcp/acceptance/oauth-instance.mjs
+node services/cloister-mcp/acceptance/instance-forge.mjs
+```
+
+第二域名派发脚本使用隔离的服务验证 OAuth、PKCE、浏览器确认和接收端回报。Git 脚本使用临时 Project/Access、两个真人成员和带子路径的本地 Gitea 接口替身，通过 MCP 验证 PR 读取、创建和合并指令、组织所有者复核以及审查账号只读授权。真实 `tea` 进程的本地参数验收另用 `node services/cloister-mcp/forge-tea-acceptance.mjs`，需要安装 `tea`。
+
+## 公网验收
 
 仅在收到上线通知后执行生产验收。需要 Node.js 24、Python 3，以及当前 Mac 已有的三个登录钥匙串条目。账号、密钥值和浏览器会话无需写入配置文件。
 
@@ -8,6 +23,8 @@ npm run check
 python3 -B probe.py --ssh-config /path/to/authorized/ssh-config
 npm run accept -- --live
 ```
+
+SDK 验收默认读仓库的 xjr 配置，也可设置 `CLOISTER_INSTANCE_FILE` 指向其他实例。默认取配置中的第一个真人成员与开启审查的首个仓库，可通过 `CLOISTER_MCP_QA_MEMBER` 和 `CLOISTER_MCP_QA_REPO` 指定。通过 `CLOISTER_MCP_QA_MEMBER_KEYCHAIN`、`CLOISTER_MCP_QA_UNMAPPED_LOGIN`、`CLOISTER_MCP_QA_UNMAPPED_KEYCHAIN` 和 `CLOISTER_MCP_QA_PAT_KEYCHAIN` 指定现有的钥匙串条目或账号。下列账号与地址为 xjr 示例。
 
 若只需要核对已登录成员的工具和 QA 会话撤销，可运行 `npm run accept -- --live --member-only`。该模式只建立一条独立的 QA 看板会话。
 

@@ -15,7 +15,12 @@ const dir=await mkdtemp(join(tmpdir(),'xjr-oauth-e2e-'));
 process.env.MCP_DB=join(dir,'policy.sqlite');
 const {installOAuth}=await import('./oauth.mjs');
 const {db}=await import('./store.mjs');
-const origin='https://xjrckj.com:18081', resource=origin+'/gitea-mcp', issuer=resource+'/oauth';
+const { instance }=await import('./instance.mjs');
+const { publicOrigin:origin, gitea }=instance();
+const humanAccount=gitea.humans[0];
+const readerId=gitea.readerIds.find(id=>id!==gitea.ci.id && id!==gitea.reviewer.id);
+assert(readerId);
+const resource=origin+'/gitea-mcp', issuer=resource+'/oauth';
 const prm=origin+'/.well-known/oauth-protected-resource/gitea-mcp';
 const callback='http://127.0.0.1:54123/callback';
 const secret=()=>randomBytes(32).toString('base64url');
@@ -23,7 +28,8 @@ const check=(v,why)=>assert.ok(Boolean(v),why);
 let server, local, resolve, reopened;
 let upstreamCalls=0;
 let checks=0, stage='setup', siteAdmin=false;
-let humanLogin=false;
+const reader = {id:readerId,login:'test-agent'};
+let upstreamActor=reader;
 let upstreamCode, upstreamChallenge, upstreamAccess, upstreamRefresh;
 // {at:'token'|'user', status?}: that Gitea endpoint answers with the status, or the connection fails.
 let outage=null;
@@ -31,14 +37,14 @@ const fixtureClient=secret(),fixtureSecret=secret();
 const samples=[];
 async function upstream(url,init) {
   upstreamCalls++;
-  check(init.redirect==='error' && url.startsWith('http://127.0.0.1:13000/'),'upstream destination');
+  check(init.redirect==='error' && url.startsWith(gitea.apiUrl+'/'),'upstream destination');
   if (outage?.at===(url.endsWith('/api/v1/user')?'user':'token')) {
     if (outage.status) return Response.json({error:'outage'},{status:outage.status});
     throw new TypeError('fetch failed');
   }
   if (url.endsWith('/api/v1/user')) {
     check(init.headers.Authorization==='Bearer '+upstreamAccess,'upstream bearer');
-    return Response.json({id:humanLogin?1:13,login:humanLogin?'rc001':'test-agent',is_admin:siteAdmin,prohibit_login:false});
+    return Response.json({id:upstreamActor.id,login:upstreamActor.login,is_admin:siteAdmin,prohibit_login:false});
   }
   check(url.endsWith('/login/oauth/access_token') && init.method==='POST','upstream exchange endpoint');
   const form=init.body;
@@ -96,6 +102,7 @@ async function browserFlow(decision, authorization=target, redirect=callback, ex
   check(first.status===303 && first.headers.get('location')===issuer+'/consent','local consent before upstream');
   const consentCookie=cookie(first);
   const page=await http(issuer+'/consent',{headers:{Cookie:consentCookie}});
+  check(page.headers.get('content-security-policy')?.includes(new URL(gitea.webUrl).origin),'browser permits configured Gitea form redirect');
   const html=await page.text();
   check(page.status===200 && html.includes(expectedClient.client_name) && html.includes(expectedClient.client_id) &&
     html.includes(redirect.replaceAll('&','&amp;')) && html.includes(new URL(redirect).origin) &&
@@ -115,7 +122,7 @@ async function browserFlow(decision, authorization=target, redirect=callback, ex
     return;
   }
   const loginCookie=cookie(approved);
-  check(loginCookie!==consentCookie && url.origin===origin && url.pathname==='/gitea/login/oauth/authorize' &&
+  check(loginCookie!==consentCookie && url.origin+url.pathname===gitea.webUrl+'/login/oauth/authorize' &&
     url.searchParams.get('code_challenge_method')==='S256' && url.searchParams.get('scope')===(decision==='write'?'read:user read:organization write:repository write:issue':'read:user read:repository read:issue read:organization'),'Gitea login after consent');
   upstreamCode=secret();
   upstreamChallenge=url.searchParams.get('code_challenge');
@@ -124,7 +131,8 @@ async function browserFlow(decision, authorization=target, redirect=callback, ex
   check((await http(back,{headers:{Cookie:consentCookie}})).status===400,'callback bound to rotated browser cookie');
   const ret=await http(back,{headers:{Cookie:loginCookie}});
   check((await http(back,{headers:{Cookie:loginCookie}})).status===400,'single-use upstream state');
-  if (!humanLogin && (siteAdmin || decision==='write')) {check(ret.status===403,'unapproved writer or site admin rejected');return;}
+  const mapped = gitea.humans.find(h=>h.id===upstreamActor.id && h.login===upstreamActor.login);
+  if ((siteAdmin && mapped?.allowAdminOAuth!==true) || (decision==='write' && !mapped)) {check(ret.status===403,'unapproved writer or site admin rejected');return;}
   check(ret.status===303 && ret.headers.get('location').startsWith(redirect+(redirect.includes('?')?'&':'?')),'exact approved callback');
   const result=new URL(ret.headers.get('location'));
   check(result.searchParams.get('state')===clientState && result.searchParams.get('iss')===issuer,'client state and issuer');
@@ -256,6 +264,23 @@ try {
   await test('site-admin denial and explicit user refusal',async()=>{
     siteAdmin=true;await browserFlow('allow');siteAdmin=false;await browserFlow('deny');
   });
+  await test('only explicitly enabled login and UID can complete administrator OAuth',async()=>{
+    siteAdmin=true;
+    for (const account of gitea.humans) {
+      upstreamActor=account;
+      const code=await browserFlow('allow');
+      if (account.allowAdminOAuth===true) {
+        check(await sdk({authorizationCode:code})==='AUTHORIZED','admin OAuth code exchange');
+        check(resolve(tokens.access_token)?.id===account.id && resolve(tokens.access_token).token.writeUid===undefined,
+          'admin read consent grants no write authority');
+        upstreamActor={...account,login:'changed-login'};
+        check(!await browserFlow('allow'),'renamed admin refused');
+        upstreamActor={...account,id:99999};
+        check(!await browserFlow('allow'),'different admin UID refused');
+      } else check(!code,'mapped admin without explicit opt-in refused');
+    }
+    upstreamActor=reader;siteAdmin=false;
+  });
   let code,params;
   await test('browser binding, single-use consent and exact callback on exchange',async()=>{
     code=await browserFlow('allow');
@@ -267,7 +292,7 @@ try {
   await test('official SDK code exchange, resolver and replay rejection',async()=>{
     check(await sdk({authorizationCode:code})==='AUTHORIZED','SDK exchanges code');
     check(tokens.access_token!==upstreamAccess && tokens.refresh_token!==upstreamRefresh,'tokens separated');
-    check(resolve(tokens.access_token)?.id===13 && resolve(tokens.access_token).token.accessToken===upstreamAccess,'identity contract');
+    check(resolve(tokens.access_token)?.id===readerId && resolve(tokens.access_token).token.accessToken===upstreamAccess,'identity contract');
     check(resolve(upstreamAccess)===null && resolve(tokens.refresh_token)===null,'only downstream access accepted');
     check((await post('/token',params)).status===400,'spent downstream code');
   });
@@ -277,7 +302,7 @@ try {
     await start(reopened);
     const bytes=await readFile(process.env.MCP_DB);
     for (const value of [...samples,code,tokens.access_token,tokens.refresh_token]) check(!bytes.includes(Buffer.from(value)),'plaintext persisted');
-    check(resolve(tokens.access_token)?.id===13,'persisted access');
+    check(resolve(tokens.access_token)?.id===readerId,'persisted access');
     const previous=tokens;
     const refresh={grant_type:'refresh_token',client_id:client.client_id,refresh_token:previous.refresh_token,resource};
     for (const overrides of [{client_id:other},{resource:resource+'/other'},{scope:'other'}]) {
@@ -297,23 +322,23 @@ try {
     const params={grant_type:'authorization_code',client_id:client.client_id,code,code_verifier:verifier,redirect_uri:callback};
     check((await post('/token',{...params,audience:'https://other.invalid/'})).status===400,'no alternate audience at exchange');
     const token=await (await post('/token',params)).json();
-    check(resolve(token.access_token)?.id===13,'fixed-resource fallback at exchange');
+    check(resolve(token.access_token)?.id===readerId,'fixed-resource fallback at exchange');
     const refresh={grant_type:'refresh_token',client_id:client.client_id,refresh_token:token.refresh_token};
     check((await post('/token',{...refresh,resource:''})).status===400,'empty is not omitted');
     const rotated=await (await post('/token',refresh)).json();
-    check(resolve(rotated.access_token)?.id===13 && rotated.refresh_token!==token.refresh_token,'fixed grant retained at refresh');
+    check(resolve(rotated.access_token)?.id===readerId && rotated.refresh_token!==token.refresh_token,'fixed grant retained at refresh');
   });
   await test('only confirmed human write consent survives code exchange and refresh',async()=>{
     await browserFlow('write');
-    humanLogin=true;siteAdmin=true;
+    upstreamActor=humanAccount;siteAdmin=humanAccount.allowAdminOAuth===true;
     for(const decision of ['allow','write']){
       const code=await browserFlow(decision);
       check(await sdk({authorizationCode:code})==='AUTHORIZED','human exchanges code');
-      check(resolve(tokens.access_token)?.id===1,'human identity');
-      check(resolve(tokens.access_token).token.writeUid===(decision==='write'?1:undefined),'explicit write consent');
-      check(await sdk()==='AUTHORIZED' && resolve(tokens.access_token).token.writeUid===(decision==='write'?1:undefined),'refresh preserves, never elevates');
+      check(resolve(tokens.access_token)?.id===humanAccount.id,'human identity');
+      check(resolve(tokens.access_token).token.writeUid===(decision==='write'?humanAccount.id:undefined),'explicit write consent');
+      check(await sdk()==='AUTHORIZED' && resolve(tokens.access_token).token.writeUid===(decision==='write'?humanAccount.id:undefined),'refresh preserves, never elevates');
     }
-    humanLogin=false;siteAdmin=false;
+    upstreamActor=reader;siteAdmin=false;
   });
   await test('Gitea outage at refresh keeps the grant; only a Gitea refusal ends it',async()=>{
     const grant=async()=>{
@@ -326,7 +351,7 @@ try {
       outage=at;
       const response=await post('/token',refresh);
       outage=null;
-      check((await response.json()).error==='temporarily_unavailable' && resolve(held.access_token)?.id===13,'outage keeps the grant');
+      check((await response.json()).error==='temporarily_unavailable' && resolve(held.access_token)?.id===readerId,'outage keeps the grant');
     }
     const rotated=await post('/token',refresh);
     const next=await rotated.json();

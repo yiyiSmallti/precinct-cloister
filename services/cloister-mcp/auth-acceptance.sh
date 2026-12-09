@@ -11,5 +11,6 @@ ln -s "$repo/node_modules" "$stage/node_modules"
 ln -s "$repo/e2e" "$stage/e2e"
 ln -s "$here/npm/node_modules" "$stage/services/node_modules"
 cp "$here"/*.mjs "$stage/services/cloister-mcp/"
-cp "$repo/services/gitea-mcp/oauth-store.mjs" "$stage/services/gitea-mcp/"
-node "$stage/services/cloister-mcp/auth-acceptance.mjs"
+cp "$repo/services/gitea-mcp/oauth-store.mjs" "$repo/services/gitea-mcp/instance.mjs" "$repo/services/gitea-mcp/site-fingerprint.mjs" "$stage/services/gitea-mcp/"
+CLOISTER_INSTANCE_FILE="${CLOISTER_INSTANCE_FILE:-$repo/deploy/xjr-cloister/instance.json}" \
+  node "$stage/services/cloister-mcp/auth-acceptance.mjs"

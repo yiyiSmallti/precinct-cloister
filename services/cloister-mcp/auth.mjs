@@ -9,12 +9,11 @@ import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableEr
 import { DatabaseSync } from 'node:sqlite';
 import { sendConsentPage } from './consent-page.mjs';
 import { boardAuthorization, boardSessionPattern, BoardStatus } from './auth-board.mjs';
+import { instance } from '../gitea-mcp/instance.mjs';
+import { legacyFingerprint, siteFingerprint } from '../gitea-mcp/site-fingerprint.mjs';
 import { hash, now, opaque, openOAuthStore } from '../gitea-mcp/oauth-store.mjs';
 
-const origin = 'https://xjrckj.com:18081';
 const path = '/cloister-mcp/oauth';
-const resource = origin+'/cloister-mcp';
-const issuer = origin+path;
 const finish = path+'/finish';
 const boardLogin='/v1/project/web/login?return='+encodeURIComponent(finish);
 const enrollmentLifetime = 24*60*60;
@@ -88,7 +87,7 @@ function redirectMetadataError(uris,policy) {
     return new InvalidRedirectUriError('redirect_uris must use an HTTP or HTTPS loopback callback or an exact callback URI approved by the operator');
   return null;
 }
-function clientRedirect(res, flow, fields) {
+function clientRedirect(res,flow,fields,issuer) {
   const query=new URLSearchParams(fields);
   if (flow.state) query.set('state',flow.state);
   query.set('iss',issuer);
@@ -127,7 +126,7 @@ function freshBrowser(res,ttl=600) {
 }
 // This AS serves exactly one resource. Older clients can omit the RFC 8707 parameter;
 // an explicit value must match literally at authorization, code exchange and refresh.
-function validTarget(params) {
+function validTarget(params, resource) {
   return params.audience===undefined && (params.resource===undefined || params.resource===resource);
 }
 function safeState(state) {
@@ -135,21 +134,69 @@ function safeState(state) {
 }
 function jsonError(res, status, error) { return res.status(status).json({error}); }
 
+function openCloisterOAuthStore(db,key,config,resource) {
+  const identity=siteFingerprint(config);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS cloister_oauth_instance (
+      singleton INTEGER PRIMARY KEY CHECK (singleton=1), identity TEXT NOT NULL
+    )`);
+    const owner=db.prepare('SELECT identity FROM cloister_oauth_instance WHERE singleton=1').get();
+    if (owner && owner.identity!==identity) throw Error('Cloister OAuth database belongs to another instance');
+    if (!owner) {
+      // Older client and browser records lack a Forge scope. Only the historical
+      // xjr deployment may adopt an existing store, and resource rows must agree.
+      const tables=new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row=>row.name));
+      for (const table of ['oauth_clients','oauth_pending','oauth_grants','oauth_used_refresh']) {
+        if (!tables.has(table) || !db.prepare('SELECT 1 FROM '+table+' LIMIT 1').get()) continue;
+        if (identity!==legacyFingerprint) throw Error('Unbound Cloister OAuth database has no verified origin for this instance');
+        if ((table==='oauth_grants' || table==='oauth_used_refresh') &&
+            db.prepare('SELECT 1 FROM '+table+' WHERE resource IS NOT ? LIMIT 1').get(resource)) {
+          throw Error('Unbound Cloister OAuth database contains another resource');
+        }
+      }
+      db.prepare('INSERT INTO cloister_oauth_instance VALUES (1,?)').run(identity);
+    }
+    const store=openOAuthStore(db,key,resource,{boardSessions:true,invalidGrant:invalid});
+    db.exec('COMMIT');
+    return store;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 export function installAuth(app, {
   database, dbPath='/state/policy.db', secretDir='/secret',
-  projectUrl=process.env.CLOISTER_PROJECT_URL || 'http://127.0.0.1:18085', fetchImpl=fetch
+  projectUrl=instance().projectUrl, fetchImpl=fetch
 }={}) {
+  const config=instance();
+  const origin=config.publicOrigin;
+  const resource=origin+'/cloister-mcp';
+  const issuer=origin+path;
   const {checkBoard,attestEnrollment}=boardAuthorization(projectUrl,fetchImpl);
   const redirects=loadRedirectPolicy(secretDir);
   const key=readFileSync(join(secretDir,'oauth-key'));
   if (key.length!==32) throw Error('Expected 32 raw bytes for the Cloister MCP key');
   process.umask(0o077);
   const db=database ?? new DatabaseSync(dbPath);
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON');
-  const store=openOAuthStore(db,key,resource,{boardSessions:true,invalidGrant:invalid});
-  store.sweep();
+  let store;
+  try {
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON');
+    store=openCloisterOAuthStore(db,key,config,resource);
+    store.sweep();
+  } catch (error) {
+    if (!database) db.close();
+    throw error;
+  }
   const sweeper=setInterval(()=>store.sweep(),60000);
   sweeper.unref();
+
+  function browserFlow(stage, binding, consume = false) {
+    const flow=store.pending(stage,binding,binding);
+    if (flow?.resource!==resource) return null;
+    return consume ? store.pending(stage,binding,binding,true) : flow;
+  }
 
   async function revalidate(member,credential) {
     const current=await checkBoard(credential.session);
@@ -238,7 +285,7 @@ export function installAuth(app, {
         Object.values(req.body).some(v=>typeof v!=='string') || req.headers.authorization || req.body.client_secret!==undefined)
       return jsonError(res,400,'invalid_request');
     if (req.body.scope!==undefined && req.body.scope!=='mcp') return jsonError(res,400,'invalid_scope');
-    if (!validTarget(req.body)) return jsonError(res,400,'invalid_target');
+    if (!validTarget(req.body,resource)) return jsonError(res,400,'invalid_target');
     // SDK 1.32 serializes TemporarilyUnavailableError as HTTP 400. Preserve its
     // OAuth body (used by the SDK client) and send the retryable HTTP status.
     const json=res.json.bind(res);
@@ -255,14 +302,14 @@ export function installAuth(app, {
     if (typeof q.client_id!=='string' || !safeState(q.state) || q.response_type!=='code' ||
         q.code_challenge_method!=='S256' || typeof q.code_challenge!=='string' || !randomPattern.test(q.code_challenge) ||
         (q.response_mode!==undefined && q.response_mode!=='query')) return jsonError(res,400,'invalid_request');
-    if (!validTarget(q)) return jsonError(res,400,'invalid_target');
+    if (!validTarget(q,resource)) return jsonError(res,400,'invalid_target');
     if (q.scope!==undefined && q.scope!=='mcp') return jsonError(res,400,'invalid_scope');
     const client=store.client(q.client_id);
     if (!client || !redirects.valid(q.redirect_uri) || !client.redirect_uris.some(r=>redirects.matches(q.redirect_uri,r)))
       return jsonError(res,400,'invalid_request');
     const previous=binding(req);
     if (previous) {
-      for (const stage of ['consent','finish','confirm']) store.pending(stage,previous,previous,true);
+      for (const stage of ['consent','finish','confirm']) browserFlow(stage,previous,true);
     }
     const session=freshBrowser(res);
     store.put('consent',session,session,{
@@ -273,17 +320,17 @@ export function installAuth(app, {
   });
   routes.get('/consent',(req,res)=>{
     const session=binding(req);
-    const data=session && store.pending('consent',session,session);
+    const data=session && browserFlow('consent',session);
     if (!data || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
     return sendConsentPage(res,data,{resource,action:path+'/consent'});
   });
   routes.post('/consent',form,(req,res)=>{
     if (req.headers.origin!==origin || !req.is('application/x-www-form-urlencoded')) return jsonError(res,403,'access_denied');
     const session=binding(req);
-    const data=session && store.pending('consent',session,session);
+    const data=session && browserFlow('consent',session);
     if (!data || !redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny'].includes(req.body?.decision)) return jsonError(res,403,'access_denied');
-    if (!store.pending('consent',session,session,true)) return jsonError(res,403,'access_denied');
-    if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'});
+    if (!browserFlow('consent',session,true)) return jsonError(res,403,'access_denied');
+    if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'},issuer);
 
     const approved=freshBrowser(res);
     const {csrf,...flow}=data;
@@ -313,24 +360,24 @@ export function installAuth(app, {
     const browser=binding(req);
     const enrollment=req.query.enrollment;
     const flow=browser && store.transaction(()=>{
-      const pending=store.pending('finish',browser,browser);
+      const pending=browserFlow('finish',browser);
       if (pending?.loginAttempted!==true || !redirects.valid(pending.redirect) ||
           (enrollment!==undefined && pending.attempt!==enrollment)) return null;
-      return store.pending('finish',browser,browser,true);
+      return browserFlow('finish',browser,true);
     });
     if (!flow) return enrollment===undefined ? jsonError(res,400,'invalid_request') : restart(res);
-    return clientRedirect(res,flow,{error:'access_denied'});
+    return clientRedirect(res,flow,{error:'access_denied'},issuer);
   });
   routes.get('/finish',async (req,res)=>{
     const browser=binding(req);
     const lookup=req.get('X-Cloister-Enrollment');
     const enrollment=req.query.enrollment;
-    const pending=browser && store.pending('finish',browser,browser);
+    const pending=browser && browserFlow('finish',browser);
     if (lookup!==undefined) {
       if (!randomPattern.test(lookup) || pending?.attempt!==lookup || !redirects.valid(pending.redirect)) return restart(res);
       if (!pending.enrollmentOpened) {
         const opened=store.transaction(()=>{
-          const live=store.pending('finish',browser,browser,true);
+          const live=browserFlow('finish',browser,true);
           if (!live) return false;
           store.put('finish',browser,browser,{...live,enrollmentOpened:true},live.deadline-now());
           return true;
@@ -342,19 +389,19 @@ export function installAuth(app, {
         preapprovedMember:pending.attestedMember ?? null});
     }
 
-    const confirmed=browser && store.pending('confirm',browser,browser);
+    const confirmed=browser && browserFlow('confirm',browser);
     const flow=confirmed || pending;
     if (!flow || !redirects.valid(flow.redirect) || (enrollment!==undefined && flow.attempt!==enrollment)) return restart(res);
     const session=cookie(req,'cloister_board',boardSessionPattern);
     if (confirmed && (!session || confirmed.sessionHash!==hash(session))) {
-      store.pending('confirm',browser,browser,true);
+      browserFlow('confirm',browser,true);
       return restart(res,403);
     }
     let actor;
     try { actor=await checkBoard(session); }
     catch (error) {
       if (error instanceof BoardStatus && error.status===401 && !confirmed && !flow.loginAttempted &&
-          store.pending('finish',browser,browser,true)) {
+          browserFlow('finish',browser,true)) {
         const attempt=opaque();
         const returning=freshBrowser(res,enrollmentLifetime);
         store.put('finish',returning,returning,{...flow,loginAttempted:true,attempt,csrf:opaque(),
@@ -367,16 +414,16 @@ export function installAuth(app, {
     if ((enrollment!==undefined || flow.enrollmentOpened || flow.attestedMember!==undefined) &&
         actor.enrollmentAttempt!==flow.attempt) return restart(res,403);
     if (confirmed) {
-      if (actor.member!==confirmed.member || !store.pending('confirm',browser,browser)) return restart(res,403);
+      if (actor.member!==confirmed.member || !browserFlow('confirm',browser)) return restart(res,403);
       return showMember(res,confirmed);
     }
     // Re-read under the write lock after Project I/O. Another tab may have
     // approved enrollment, replaced this flow, or already taken the code.
     const result=store.transaction(()=>{
-      const live=store.pending('finish',browser,browser);
+      const live=browserFlow('finish',browser);
       if (!live || actor.until<=now() || (live.attestedMember!==undefined && live.attestedMember!==actor.member) ||
           ((live.enrollmentOpened || live.attestedMember!==undefined) && actor.enrollmentAttempt!==live.attempt)) return null;
-      if (!store.pending('finish',browser,browser,true)) return null;
+      if (!browserFlow('finish',browser,true)) return null;
       if (enrollment!==undefined && live.attempt===enrollment && live.attestedMember===actor.member) {
         return {code:issueCode({...live,member:actor.member},{session,until:actor.until})};
       }
@@ -386,7 +433,7 @@ export function installAuth(app, {
       return {data};
     });
     if (!result) return restart(res);
-    if (result.code) return clientRedirect(res,flow,{code:result.code});
+    if (result.code) return clientRedirect(res,flow,{code:result.code},issuer);
     showMember(res,result.data);
   });
   routes.post('/finish',form,async (req,res)=>{
@@ -404,7 +451,7 @@ export function installAuth(app, {
             (flow.attestedMember!==undefined && flow.attestedMember!==member)) return 403;
         return 204;
       }
-      const status=preapprovalStatus(store.pending('finish',browser,browser));
+      const status=preapprovalStatus(browserFlow('finish',browser));
       if (status!==204) return restart(res,status);
       try {
         await attestEnrollment(attempt,member,proof);
@@ -414,26 +461,26 @@ export function installAuth(app, {
       }
       // Project's answer is only valid for the original live flow, including on a retry.
       const saved=store.transaction(()=>{
-        const flow=store.pending('finish',browser,browser);
+        const flow=browserFlow('finish',browser);
         const current=preapprovalStatus(flow);
         if (current!==204 || flow.attestedMember===member) return current;
-        if (!store.pending('finish',browser,browser,true)) return 410;
+        if (!browserFlow('finish',browser,true)) return 410;
         store.put('finish',browser,browser,{...flow,attestedMember:member},flow.deadline-now());
         return 204;
       });
       return saved===204 ? res.status(204).end() : restart(res,saved);
     }
-    const data=browser && store.pending('confirm',browser,browser);
+    const data=browser && browserFlow('confirm',browser);
     if (!data) return restart(res,403);
     if (!redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny'].includes(req.body?.decision))
       return jsonError(res,403,'access_denied');
-    if (!store.pending('confirm',browser,browser,true)) return jsonError(res,403,'access_denied');
-    if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'});
+    if (!browserFlow('confirm',browser,true)) return jsonError(res,403,'access_denied');
+    if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'},issuer);
     const session=cookie(req,'cloister_board',boardSessionPattern);
     if (!session || hash(session)!==data.sessionHash) return jsonError(res,403,'access_denied');
     try {
       const credential=await revalidate(data.member,{session,until:data.until});
-      clientRedirect(res,data,{code:issueCode(data,credential)});
+      clientRedirect(res,data,{code:issueCode(data,credential)},issuer);
     } catch(error) {finishError(res,error);}
   });
   // Prevent parser errors or upstream diagnostics from escaping to the host logger.

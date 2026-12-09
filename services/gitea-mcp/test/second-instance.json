@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "publicOrigin": "https://board.example.test:8443",
+  "projectUrl": "http://127.0.0.1:14085",
+  "accessUrl": "http://127.0.0.1:14086",
+  "boardMembers": {"101": "member-a", "110": "member-b", "111": "member-c"},
+  "gitea": {
+    "webUrl": "https://forge.example.test/source",
+    "apiUrl": "http://127.0.0.1:14000/internal/git",
+    "humans": [
+      {"member":"member-a","login":"owner-a","id":101},
+      {"member":"member-b","login":"site-operator","id":110,"allowAdminOAuth":true},
+      {"member":"member-c","login":"regular-admin","id":111,"allowAdminOAuth":false}
+    ],
+    "keychainLogin": "instance-reader",
+    "readerIds": [105],
+    "reviewer": {"login":"review-bot","id":103},
+    "ci": {"login":"build-bot","id":102},
+    "repositories": [
+      {"fullName":"owner-a/project","id":201,"ownerId":101,"writers":["member-a"]},
+      {"fullName":"owner-a/review-only","id":202,"ownerId":101,"writers":[]},
+      {"fullName":"owner-a/ci-only","id":203,"ownerId":101,"writers":["member-b"]}
+    ],
+    "botRepositories": [
+      {"fullName":"owner-a/project","id":201,"ownerId":101,"ciContext":"project/build","review":true},
+      {"fullName":"owner-a/review-only","id":202,"ownerId":101,"review":true},
+      {"fullName":"owner-a/ci-only","id":203,"ownerId":101,"ciContext":"other/build"}
+    ]
+  }
+}

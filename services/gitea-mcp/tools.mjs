@@ -2,7 +2,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { Failure, need } from './gitea.mjs';
 import { one } from './store.mjs';
+import { instance } from './instance.mjs';
 
+const { webUrl: web, apiUrl } = instance().gitea;
+const publicBase = new URL(web + '/');
+const apiBase = new URL(apiUrl + '/');
 const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/);
 const org = z.string().regex(/^[a-z0-9][a-z0-9-]{0,35}$/);
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -16,8 +20,15 @@ const page = z.number().int().min(1).max(10000).default(1);
 function publicUrl(raw) {
   if (!raw) return undefined;
   const url=new URL(raw);
-  if (!url.pathname.startsWith('/gitea/')) return undefined;
-  return 'https://xjrckj.com:18081'+url.pathname+url.hash;
+  if (url.origin === publicBase.origin && url.pathname.startsWith(publicBase.pathname))
+    return web + '/' + url.pathname.slice(publicBase.pathname.length) + url.hash;
+  if (url.origin === apiBase.origin) {
+    // A reverse-proxied forge can use the public path or its own base path.
+    const paths = [apiBase.pathname, publicBase.pathname].sort((a,b)=>b.length-a.length);
+    const prefix = paths.find(path=>url.pathname.startsWith(path));
+    if (prefix) return web + '/' + url.pathname.slice(prefix.length) + url.hash;
+  }
+  return undefined;
 }
 function issue(i) {
   return {number:i.number, title:i.title, body:i.body, state:i.state, author:i.user?.login,
@@ -28,7 +39,6 @@ function pull(p) {
   return {...issue(p), head:p.head?.ref, head_sha:p.head?.sha, base:p.base?.ref, merged:p.merged,
     mergeable:p.mergeable, merge_sha:p.merge_commit_sha};
 }
-const web='https://xjrckj.com:18081/gitea';
 function handoff(path,instruction) {
   return {status:'requires_user_action',submitted:false,url:web+path,instruction};
 }
@@ -65,7 +75,7 @@ export function serverFor(c) {
   });
   repoTool('pr_get','Read a pull request and its current head SHA.',{number:id},false,async (a,p) => pull(await c.get(p+'/pulls/'+a.number)));
   repoTool('pr_list','List pull requests.',{page},false,async (a,p) => (await c.get(p+'/pulls?state=all&page='+a.page)).map(pull));
-  if (c.isCi) tool('ci_status','Post the actual CI result under workbench/ci.',{
+  if (c.isCi) tool('ci_status','Post the actual CI result under this repository’s configured status context.',{
     ...repository,sha,state:z.enum(['pending','success','failure','error']),description:z.string().max(255)
   },async a=>c.ciStatus(await c.repository(a.owner,a.repo),a.sha,a.state,a.description));
   if (c.isReviewer) tool('pr_review_comment','Post a review comment on an open PR or edit this bot’s own comment on it.',{

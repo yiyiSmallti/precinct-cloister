@@ -4,7 +4,7 @@ import type { GiteaEvent } from './gitea-events.ts'
 
 // Gitea owns the PR head and its approval/CI state. The worker's ready report alone
 // cannot advance a code Issue or resurrect a rejected/merged head.
-export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent) {
+export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent, forgeUrl = process.env.GITEA_PUBLIC_URL || process.env.GITEA_URL) {
   const i = await lockIssue(c, e.project_id, e.issue_id)
   if (
     i.kind !== 'code' ||
@@ -20,8 +20,8 @@ export async function applyGiteaEvent(c: Client, flow: Flow, e: GiteaEvent) {
     pr: e.pr,
     sha: e.sha,
     kind: 'code',
-    ...(process.env.GITEA_URL
-      ? { url: process.env.GITEA_URL.replace(/\/$/, '') + '/' + e.repo + '/pulls/' + e.pr }
+    ...(forgeUrl
+      ? { url: forgeUrl.replace(/\/$/, '') + '/' + e.repo + '/pulls/' + e.pr }
       : {})
   }
   let d = (

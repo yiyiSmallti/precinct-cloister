@@ -45,6 +45,7 @@ type Config struct {
 	Args        []string // the engine: dsh --profile daily
 	UID, GID    uint32
 	Upstreams   gateway.Upstreams
+	Timezone    string // sandbox TZ (defaults to Asia/Shanghai)
 	HostAddr    string // the bot host's daily-host endpoint (host:port)
 	HostKey     string // signs the host tokens (the shared service token)
 	StopGrace   time.Duration
@@ -84,6 +85,9 @@ type Manager struct {
 }
 
 func New(cfg Config, ex executor.Executor, iss *tokens.Issuer, sc *syncclient.Client) *Manager {
+	if cfg.Timezone == "" {
+		cfg.Timezone = "Asia/Shanghai"
+	}
 	if cfg.StopGrace == 0 {
 		cfg.StopGrace = 10 * time.Second
 	}
@@ -197,7 +201,7 @@ func (m *Manager) start(ctx context.Context, r *run, orgID, dshVersion string) (
 	}
 	go m.renewLease(rctx, r)
 	env := []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + executor.HomeMount, "LANG=C.UTF-8", "TZ=Asia/Shanghai",
+		"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + executor.HomeMount, "LANG=C.UTF-8", "TZ=" + m.cfg.Timezone,
 		"DAILY_TOOLS_HOST=" + executor.SocketMount + "/daily.sock",
 		"DAILY_TOOLS_HOST_TOKEN=" + HostToken(m.cfg.HostKey, r.User, r.RunnerID, orgID),
 		"CLOISTER_RUNNER_ID=" + r.RunnerID, "CLOISTER_SECRETS_DIR=" + executor.SecretsMount,

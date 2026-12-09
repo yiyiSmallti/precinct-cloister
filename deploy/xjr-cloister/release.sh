@@ -46,7 +46,11 @@ fi
 pids=()
 for service in "${selected[@]}"; do
     (
-        docker build --quiet --file "$staging/source/services/$service/Dockerfile" \
+        profile=()
+        if [[ "$service" == project && -f "$dist/instance.json" ]]; then
+            profile=(--target configured --build-arg CLOISTER_INSTANCE_CONFIG=deploy/xjr-cloister/instance.json)
+        fi
+        docker build --quiet "${profile[@]}" --file "$staging/source/services/$service/Dockerfile" \
             --tag "xjr-cloister/$service:$hash" "$staging/source" > "$staging/$service.build.log" 2>&1
     ) &
     pids+=("$!")

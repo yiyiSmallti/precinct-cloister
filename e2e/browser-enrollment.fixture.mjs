@@ -12,9 +12,11 @@ import { EventHub } from '../services/access/src/events.ts';
 import { ensureEdition } from '../services/access/src/policy.ts';
 import { loadConfig } from '../services/project/src/config.ts';
 import { Flow } from '../services/project/src/flow.ts';
+import { instance } from '../services/gitea-mcp/instance.mjs';
 import { startFakeWecom } from './fake-wecom.ts';
 
-export const origin = 'https://xjrckj.com:18081';
+const site = instance();
+export const origin = site.publicOrigin;
 export const wecomOrigin = 'https://wecom-board.fixture.invalid';
 export const resource = origin + '/cloister-mcp';
 export const oauth = '/cloister-mcp/oauth';
@@ -240,7 +242,6 @@ export async function startFixture(stage, cleanup, record) {
   process.env.CLOISTER_MCP_DIRECTORY_ADMINS = [accounts.approved.uid, accounts.secondAdmin.uid].join(',');
   const members = Object.fromEntries(Object.values(accounts).filter(a => a.uid && a !== accounts.legacyUnmapped)
     .map(a => [a.id, a.uid]));
-  members[120] = accounts.legacyAmbiguous.uid;
   const config = loadConfig({
     HOST: '127.0.0.1', PORT: '0', DATABASE_URL: databaseUrl, CLOISTER_ORG_ID: orgId,
     CLOISTER_SIGNING_PUBLIC_KEY: publicKey.export({ format: 'pem', type: 'spki' }),
@@ -251,6 +252,9 @@ export async function startFixture(stage, cleanup, record) {
     CLOISTER_WEB_GITEA_CLIENT_ID: forgeClient, CLOISTER_WEB_GITEA_CLIENT_SECRET: forgeSecret,
     CLOISTER_WEB_GITEA_MEMBERS: JSON.stringify(members),
   });
+  // The old deployment could enter activation with an ambiguous map. Inject this
+  // legacy input after the current startup check so the migration defense is still exercised.
+  config.forgeLogin.members[120] = accounts.legacyAmbiguous.uid;
   const { ensureMemberAdmissionBaseline } = await import('@precinct/cloister-access/member-admission');
   const ensureBaseline = () => ensureMemberAdmissionBaseline(db, config.forgeLogin.members);
   async function withGiteaMapping(changes, run) {
@@ -281,9 +285,20 @@ export async function startFixture(stage, cleanup, record) {
   const mcpState = new DatabaseSync(join(stage, 'mcp.sqlite'));
   cleanup.push(() => mcpState.close());
   await writeFile(join(stage, 'oauth-key'), randomBytes(32), { mode: 0o600 });
+  const stagedProfile = join(stage, 'instance.json');
+  await writeFile(stagedProfile, JSON.stringify({ ...site, projectUrl, accessUrl,
+    gitea: { ...site.gitea, webUrl: forge.url, apiUrl: forge.url }
+  }), { mode: 0o600 });
+  // The staged service loads its own copy of the instance module.
+  const previousProfile = process.env.CLOISTER_INSTANCE_FILE;
+  process.env.CLOISTER_INSTANCE_FILE = stagedProfile;
+  cleanup.push(() => {
+    if (previousProfile === undefined) delete process.env.CLOISTER_INSTANCE_FILE;
+    else process.env.CLOISTER_INSTANCE_FILE = previousProfile;
+  });
   const { createApp } = await import(pathToFileURL(join(stage, 'services/cloister-mcp/server.mjs')));
   async function startMcp() {
-    const mcp = createApp({ secretDir: stage, projectUrl, database: mcpState,
+    const mcp = createApp({ secretDir: stage, database: mcpState,
       fetchImpl: (...args) => globalThis.fetch(...args) });
     return listen(createServer(mcp), cleanup);
   }
@@ -318,9 +333,9 @@ export async function startFixture(stage, cleanup, record) {
       [target, service] = url.pathname.startsWith('/v1/access/') ? [wecomAccessUrl, 'WeCom Access'] : [wecomProjectUrl, 'WeCom Project'];
     } else if (url.origin === wecom.url) {
       [target, service] = [wecom.url, 'WeCom fixture'];
-    } else if (url.origin === projectUrl || url.origin === 'http://127.0.0.1:18085') {
+    } else if (url.origin === projectUrl) {
       [target, service] = [projectUrl, 'Project'];
-    } else if (url.origin === accessUrl || url.origin === 'http://127.0.0.1:18086') {
+    } else if (url.origin === accessUrl) {
       [target, service] = [accessUrl, 'Access'];
     } else if (url.origin === forge.url) {
       [target, service] = [forge.url, 'Gitea fixture'];

@@ -40,6 +40,20 @@ jobs:
         run: |
           npm ci --prefix services/cloister-mcp/acceptance --workspaces=false --ignore-scripts
           sh e2e/browser-enrollment.sh
+      - name: Check the second instance's member dispatch and repository permissions
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          test -e services/cloister-mcp/node_modules || ln -s npm/node_modules services/cloister-mcp/node_modules
+          node e2e/instance-dispatch.ts
+          node services/cloister-mcp/acceptance/instance-forge.mjs
+          node e2e/instance-project-policy.ts
+          node services/cloister-mcp/acceptance/oauth-instance.mjs
+          npm ci --prefix services/gitea-mcp/npm --workspaces=false --ignore-scripts
+          test -e services/gitea-mcp/node_modules || ln -s npm/node_modules services/gitea-mcp/node_modules
+          node services/gitea-mcp/state-acceptance.mjs
+          for profile in deploy/xjr-cloister/instance.json services/gitea-mcp/test/second-instance.json; do
+            CLOISTER_INSTANCE_FILE="$PWD/$profile" node services/gitea-mcp/acceptance.mjs
+          done
       - name: Retain member authorization across an upstream restart
         run: sh services/cloister-mcp/auth-acceptance.sh
       - name: Verify and install releases while retaining the previous working copy

@@ -25,11 +25,13 @@ node inbox.mjs login --profile my-inbox --credential-store file
 
 安装脚本使用本目录 npm/package-lock.json 单独执行 npm ci。macOS 会编译本地钥匙串助手。接收器在线时检查正式版更新。
 
-登录使用生产资源 https://xjrckj.com:18081/cloister-mcp，接受本站客户端同意、看板登录及成员确认。回调只监听本机临时端口，校验 OAuth state、issuer 和 PKCE。另一位成员使用独立 profile。需要重新网页登录时，先停止 run，再用原 profile 运行 login。会话内的刷新由同一进程完成。
+登录使用安装包配置的连廊站点，进入该站点的客户端同意、看板登录及成员确认。回调只监听本机临时端口，校验 OAuth state、issuer 和 PKCE。profile 与首次绑定的站点关联。切换站点时使用该站点的安装包和新 profile。历史 xjr profile 在原站点继续使用原账号和对话。需要重新网页登录时，先停止 run，再用原 profile 运行 login。
+
+站点发布者使用 `deploy/xjr-cloister/package-receivers.py --instance-file /绝对路径/instance.json 输出包路径` 生成分发包。脚本默认使用源码中的 xjr 站点配置，只将 `version`、`publicOrigin` 和选填的 `receiver` 写入 `agent-inbox/receiver-instance.mjs`。请把该文件与两个接收器目录一起分发。直接从源码运行时，通过 `CLOISTER_INSTANCE_FILE` 提供站点配置的绝对路径。
 
 ## 正式版自动更新
 
-收件端启动后使用原成员授权，每五分钟检查一次 xjrckj 已验证上线的连廊正式 Release。更新包先校验 Ed25519 签名、版本和 SHA-256，再安装到原安装根的 `.cloister-updates/`。下载或安装失败时，本轮继续使用当前版本。已完成的程序包会保留，两个 profile 可以共用同一个安装目录。
+配置了 `receiver.repo` 和 `receiver.publicKey` 的收件端启动后使用原成员授权，每五分钟检查一次本站的正式 Release。更新包先校验 Ed25519 签名、版本、SHA-256 和发行站点，再安装到原安装根的 `.cloister-updates/`。下载或安装失败时，本轮继续使用当前版本。省略 `receiver` 会关闭自动更新，登录和收件照常工作。已完成的程序包会保留，同一站点的多个 profile 可以共用一个安装目录。
 
 收件端在两次收件轮询之间切换。Codex 使用原 socket 和 thread，其他适配器使用原会话标识。账号、OAuth、receiver proof、投递记录和待确认任务继续使用原 profile。Mac 钥匙串继续由原路径上的助手读取。关闭收件端期间错过的更新，会在下次运行时检查。
 

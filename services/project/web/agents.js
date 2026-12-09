@@ -97,8 +97,9 @@ let host = localStorage.getItem('cloister.agentHost') in HOSTS ? localStorage.ge
 export async function showAgents(main, { h, api, icon, me, toast, unauthorized }) {
   const page = h('section', { class: 'page agents', 'aria-labelledby': 'agents-title' })
   main.replaceChildren(page)
+  const canInstallReceiver = me.receiver_agent_install && me.mcp_url
   let receiver = null
-  if (me.receiver_download) {
+  if (canInstallReceiver) {
     try {
       receiver = await api('GET', '/v1/project/receivers/installation')
     } catch (e) {
@@ -156,7 +157,7 @@ export async function showAgents(main, { h, api, icon, me, toast, unauthorized }
             ['flag', '发布记录', '按项目查看已绑定仓库的正式版和预发布版。'],
             ['code', '关联 Git 仓库', '在仓库权限和分支保护允许的范围内操作代码。']]
             .map(([mark, t, s]) => h('li', {}, h('span', { class: 'ab-icon' }, icon(mark)), h('div', {}, h('b', { text: t }), h('span', { text: s })))))),
-      url && me.receiver_download && h('section', { class: 'panel' },
+      canInstallReceiver && h('section', { class: 'panel' },
         h('div', { class: 'panel-head' }, h('h2', {}, '自动接收派单', h('span', { class: 'chip', text: '可选' }))),
         h('p', { class: 'help', text: '只连 MCP 时，Agent 要你开口才会去看任务。想让派给你的 Issue 自动送进一个对话，再装一个桌面收件端。派单到了以后，仍然由你在确认页上决定是否开始。' }),
         receiver?.sha256

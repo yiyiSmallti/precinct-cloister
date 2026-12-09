@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {registerForgeTools} from './forge.mjs';
 import {projectClient} from './project.mjs';
+import {instance} from '../gitea-mcp/instance.mjs';
 const [member,projectId,repo]=process.argv.slice(2);
 let session='';
 for await(const chunk of process.stdin) session+=chunk;
@@ -16,6 +17,6 @@ const result=await tools.get('cloister_git_issue_open')({...args,title:'Verifica
 assert.equal(result.submitted,false);
 assert.equal(result.status,'pending_user_write');
 assert(result.argv.includes(repo) && result.argv.includes('--login'));
-assert.equal(result.url,'https://xjrckj.com:18081/gitea/'+repo+'/issues/new');
+assert.equal(result.url,instance().gitea.webUrl+'/'+repo+'/issues/new');
 await assert.rejects(tools.get('cloister_git_issue_open')({...args,repo:'outside/scope',title:'Verification',body:''}));
 console.log('PASS real member, project owner, immutable repository and human-only Issue handoff');

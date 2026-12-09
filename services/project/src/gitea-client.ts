@@ -1,6 +1,7 @@
 import { createHash, createHmac, createPublicKey } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { optionalInstance } from '../../gitea-mcp/instance.mjs'
 import type { Db } from '@precinct/cloister-access/db'
 import { Problem } from './access.ts'
 
@@ -8,6 +9,7 @@ export interface GiteaConfig {
   url: string
   publicUrl: string
   browserUrl?: string
+  botId?: number
   bot: string
   readonlyPat: string
   key: Buffer
@@ -16,23 +18,33 @@ export interface GiteaConfig {
   logins: Record<string, string>
 }
 export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
-  if (!env.GITEA_URL) return undefined
-  function value(name: string) {
-    const s = env[name + '_FILE'] ? readFileSync(env[name + '_FILE']!, 'utf8').trim() : env[name]
+  const site = optionalInstance(env)
+  const reader = site?.gitea.projectReader
+  const useInstanceReader = reader && (env.GITEA_READONLY_PAT_FILE || env.GITEA_READONLY_PAT)
+  if (!env.GITEA_URL_FILE && !(env.GITEA_URL ?? useInstanceReader)) return undefined
+  function value(name: string, fallback?: string) {
+    const s = env[name + '_FILE'] ? readFileSync(env[name + '_FILE']!, 'utf8').trim() : (env[name] || fallback)
     if (!s) throw Error('missing ' + name)
     return s
   }
-  const publicUrl = value('CLOISTER_PROJECT_PUBLIC_URL').replace(/\/$/, '')
+  const publicUrl = value('CLOISTER_PROJECT_PUBLIC_URL', site?.publicOrigin).replace(/\/$/, '')
+  const bot = value('GITEA_BOT', reader?.login)
+  const botId = env.GITEA_BOT_UID === undefined ? reader?.id : Number(env.GITEA_BOT_UID)
+  if (botId === undefined || !Number.isSafeInteger(botId) || botId <= 0 || (reader && (bot !== reader.login || botId !== reader.id)))
+    throw Error('configure a matching Gitea project reader login and UID')
   return {
-    url: value('GITEA_URL').replace(/\/$/, ''),
+    url: value('GITEA_URL', site?.gitea.apiUrl).replace(/\/$/, ''),
     publicUrl,
-    browserUrl: env.GITEA_PUBLIC_URL?.replace(/\/$/, ''),
-    bot: value('GITEA_BOT'),
+    browserUrl: (env.GITEA_PUBLIC_URL || site?.gitea.webUrl)?.replace(/\/$/, ''),
+    bot, botId,
     readonlyPat: value('GITEA_READONLY_PAT'),
     key: Buffer.from(value('GITEA_TOKEN_KEY'), 'base64'),
     businessKey: createPublicKey(value('CLOISTER_BIZ_PUBLIC_KEY')),
     orgId: env.CLOISTER_ORG_ID ?? 'org_default',
-    logins: JSON.parse(env.GITEA_USER_MAP ?? '{}')
+    logins: {
+      ...Object.fromEntries((site?.gitea.humans ?? []).map(h => [h.member, h.login])),
+      ...JSON.parse(env.GITEA_USER_MAP ?? '{}')
+    }
   }
 }
 export function slug(v: unknown) {
@@ -67,7 +79,8 @@ export class GiteaClient {
   async verifyIdentity() {
     const me = await this.request('/user')
     if (me?.login?.toLowerCase() !== this.config.bot.toLowerCase() ||
-        me?.is_admin !== false || !Number.isSafeInteger(me?.id) || me.id === 1)
+        me?.is_admin !== false || !Number.isSafeInteger(me?.id) || me.id <= 0 ||
+        (this.config.botId !== undefined && me.id !== this.config.botId))
       throw new Problem(503, 'Gitea read credential must belong to the configured non-admin bot')
   }
   async response(path: string, init: RequestInit = {}) {

@@ -1,7 +1,7 @@
 import { z } from 'zod';
+import { instance } from '../gitea-mcp/instance.mjs';
 import { ProjectError } from './project.mjs';
 
-const access = 'http://127.0.0.1:18086/v1/internal/directory';
 const account = z.string().regex(/^[A-Za-z0-9_.@-]{1,64}$/);
 const invite = z.string().regex(/^inv_[a-f0-9]{20}$/);
 const pageSize = z.number().int().min(1).max(100).default(50);
@@ -21,7 +21,8 @@ function invitation(row) {
     created_at, expires_at, used_at, revoked_at, device_state, pickup_url };
 }
 
-export function registerDirectoryTools(_server, ctx) {
+export function registerDirectoryTools(_server, ctx, accessUrl = instance().accessUrl) {
+  const access = accessUrl.replace(/\/$/, '') + '/v1/internal/directory';
   const { tool, member, session } = ctx;
 
   async function call(method, path, body) {

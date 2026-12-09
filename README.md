@@ -27,6 +27,7 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 
 ## 文档
 
+- [连接自己的 Gitea、配置成员和仓库权限](docs/instance-configuration.md)
 - [首期 PRD](docs/PRD.md)
 - [首期执行 Spec](docs/SPEC.md)
 - [contracts v1](contracts/README.md)（JSON Schema + [API 表](contracts/v1/api.md)）

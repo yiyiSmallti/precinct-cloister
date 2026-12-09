@@ -12,6 +12,7 @@ export async function startReceiver({offer, ready, signal, runtime}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL('./resource-server.mjs', import.meta.url))],
+    env: process.env.CLOISTER_INSTANCE_FILE ? {CLOISTER_INSTANCE_FILE: process.env.CLOISTER_INSTANCE_FILE} : {},
     stderr: 'ignore'
   });
   let handled = false;

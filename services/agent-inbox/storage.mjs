@@ -39,6 +39,20 @@ export function readPrivate(path) {
   const fd=fs.openSync(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
   try{fileStat(fs.fstatSync(fd));return fs.readFileSync(fd,'utf8');}finally{fs.closeSync(fd);}
 }
+export function readTrustedFile(path, optional = false) {
+  let fd;
+  try { fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch (error) {
+    if (optional && error.code === 'ENOENT') return null;
+    throw Error('Cannot open receiver instance settings');
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || ![0, process.getuid()].includes(st.uid) || st.mode & 0o022 || st.size > 64 * 1024)
+      throw Error('Untrusted receiver instance settings');
+    return fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+}
 export function atomicPrivate(path,value) {
   verifyFile(path);
   const tmp=path+'.'+randomUUID();

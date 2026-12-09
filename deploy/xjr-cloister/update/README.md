@@ -11,6 +11,10 @@
 
 一次更新包括 Access、Sync、Bothost、Project、成员 MCP、对应站点文件和看板上的 Agent 收件端下载包。已接入自动更新的桌面收件端使用原成员授权读取签名清单和安装包，在原会话内切换收件代码。旧安装的一次接入步骤见[桌面收件端说明](../../../services/agent-inbox/README.md)。
 
+## 第一次启用实例配置
+
+发布包含实例配置的首个版本前，在站点从同一已审查版本运行 `sudo bash deploy/xjr-cloister/update/install.sh`。安装器持更新锁，备份旧文件并更新宿主机的控制器与收件端打包脚本。新控制器为 Project 和成员 MCP 选择 xjr 的公开配置，新打包器从同一份配置生成桌面包。旧脚本无法生成包里的 `receiver-instance.mjs`。站点的账号映射、凭据、数据库和发布信任配置继续由现有目录提供。
+
 ## 服务器检查
 
 ```sh
