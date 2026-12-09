@@ -1,0 +1,57 @@
+name: warm cache
+# Saves the npm and orchestrator Go caches on main, where every pull request can
+# restore them. e2e and contracts run on pull requests only, and a cache a pull
+# request saves is visible to that pull request alone: without this each new
+# pull request starts cold. setup-node and setup-go key their caches on
+# package-lock.json and services/orchestrator/go.sum and save only when the key
+# is new, so this runs when those change; the setup is the same as e2e's so the
+# keys match. It installs and compiles, it does not run the tests.
+on:
+  push:
+    branches: [main]
+    paths: ['package-lock.json', '**/package-lock.json', 'services/orchestrator/go.sum', '.github/workflows/warm-cache.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: warm-cache
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # receiver-updates installs these too; their packages land in the same npm cache.
+      - name: Install the pinned dependencies of the MCP services and the receiver
+        run: |
+          for service in cloister-mcp gitea-mcp agent-inbox; do
+            npm ci --prefix "services/$service/npm" --workspaces=false --ignore-scripts
+          done
+  orchestrator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/orchestrator/go.mod
+          cache-dependency-path: services/orchestrator/go.sum
+      - name: Build, vet and compile the tests, with and without the race detector
+        working-directory: services/orchestrator
+        run: |
+          go build ./... && go vet ./...
+          go test -count=1 -run '^$' ./...
+          go test -race -count=1 -run '^$' ./...
