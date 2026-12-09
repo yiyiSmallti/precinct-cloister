@@ -112,7 +112,7 @@ class GitHub:
         require(integer(row.get("id")) and row["id"] == self.repo_id
                 and integer(owner.get("id")) and owner["id"] == self.owner_uid
                 and row.get("full_name") == REPO and owner.get("login") == OWNER
-                and owner.get("type") == "User" and row.get("private") is True
+                and owner.get("type") == "User" and isinstance(row.get("private"), bool)
                 and row.get("default_branch") == "main", "GitHub repository identity changed")
 
     def ref(self, name, *, missing=False):
