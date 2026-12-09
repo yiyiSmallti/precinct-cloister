@@ -192,7 +192,7 @@ async function probeCandidate(root, home, instance) {
     const reply = JSON.parse((await proc).stdout);
     requireUpdate(reply.id === 1 && reply.jsonrpc === '2.0' &&
       reply.result?.capabilities?.experimental?.['claude/channel'], 'Incompatible Claude channel');
-    for (const name of ['run-claude.sh', 'run-pi.sh']) {
+    for (const name of ['run-claude.sh', 'run-pi.sh', 'run-agy.sh']) {
       const path = join(root, 'agent-channels', name);
       requireUpdate(stat(path)?.mode & 0o100, 'Receiver launcher is not executable');
       await execute('bash', ['-n', path], options);

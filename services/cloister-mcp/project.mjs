@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { instance } from '../gitea-mcp/instance.mjs';
+import { CLOISTER_INLINE_META } from './ui-app.mjs';
 
 const project = z.string().uuid();
 const user = z.string().min(1).max(128);
@@ -62,9 +63,9 @@ export function registerProjectTools(ctx) {
     if (me.user_id !== member) throw new ProjectError('登录成员已变化');
     return {platform:'cloister',member:me.user_id,user_id:me.user_id,display_name:me.display_name};
   });
-  tool('cloister_projects','列出当前成员参与的连廊项目及角色。',{},async () => (await call('GET','/v1/projects')).projects);
+  tool('cloister_projects','列出当前成员参与的连廊项目及角色。',{},async () => (await call('GET','/v1/projects')).projects,CLOISTER_INLINE_META);
   tool('cloister_project_create','创建连廊项目，当前成员成为项目负责人。',{name:z.string().trim().min(1).max(200)},a => call('POST','/v1/projects',a));
-  tool('cloister_board','查看项目的成员、绑定仓库、Issue、交付和时间线。',{project_id:project},a => call('GET','/v1/projects/'+a.project_id+'/board'));
+  tool('cloister_board','查看项目的成员、绑定仓库、Issue、交付和时间线。',{project_id:project},a => call('GET','/v1/projects/'+a.project_id+'/board'),CLOISTER_INLINE_META);
   tool('cloister_member_add','由项目负责人将已加入组织的成员添加到项目。',{project_id:project,user_id:user},a =>
     call('POST','/v1/projects/'+a.project_id+'/members',{user_id:a.user_id}));
   tool('cloister_member_remove','由项目负责人移除项目成员；未结工作受连廊规则约束。',{project_id:project,user_id:user},a =>

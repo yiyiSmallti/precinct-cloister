@@ -8,8 +8,8 @@ const releasePath = /^(agent-inbox|agent-channels)\/(?:README\.md|[a-z][a-z0-9-]
 const bootstrap = 'agent-inbox/receiver-instance.mjs';
 const required = [
   'agent-inbox/inbox.mjs', 'agent-inbox/update.mjs', 'agent-inbox/release-key.mjs',
-  'agent-channels/claude.mjs', 'agent-channels/pi-extension.mjs',
-  'agent-channels/run-pi.sh', 'agent-channels/run-claude.sh',
+  'agent-channels/claude.mjs', 'agent-channels/pi-extension.mjs', 'agent-channels/agy.mjs',
+  'agent-channels/run-pi.sh', 'agent-channels/run-claude.sh', 'agent-channels/run-agy.sh',
   ...['agent-inbox', 'agent-channels'].flatMap(adapter =>
     ['README.md', 'npm/package.json', 'npm/package-lock.json'].map(name => adapter + '/' + name))
 ];
