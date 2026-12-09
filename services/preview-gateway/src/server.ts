@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import https from 'node:https'
 import { timingSafeEqual } from 'node:crypto'
 import type { PreviewGatewayConfig } from './config.ts'
 import { PreviewRuntimeManager, type PreviewTargetSpec } from './runtime.ts'
@@ -157,36 +158,62 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
     bannerLabel?: string
   ) {
     const body = ['GET', 'HEAD'].includes((req.method ?? 'GET').toUpperCase()) ? undefined : await readBody(req)
+    const parsed = new URL(targetUrl)
     const headers: Record<string, string> = {}
     for (const [k, v] of Object.entries(req.headers)) {
       if (v === undefined) continue
       const lk = k.toLowerCase()
-      if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'content-length', 'accept-encoding'].includes(lk)) continue
+      if (['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'accept-encoding'].includes(lk)) continue
       headers[lk] = Array.isArray(v) ? v.join(', ') : v
     }
-    if (req.headers.host) headers['x-forwarded-host'] = req.headers.host
+    if (req.headers.host) {
+      headers['host'] = req.headers.host
+      headers['x-forwarded-host'] = req.headers.host
+    }
+    if (body && body.length > 0) headers['content-length'] = String(body.length)
     Object.assign(headers, extraHeaders)
 
-    const upstream = await fetch(targetUrl, {
-      method: req.method ?? 'GET',
-      headers,
-      body: body && body.length > 0 ? new Uint8Array(body) : undefined,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000)
+    const transport = parsed.protocol === 'https:' ? https : http
+    const upstream = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; payload: Buffer }>((resolve, reject) => {
+      const ureq = transport.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+          path: parsed.pathname + parsed.search,
+          method: req.method ?? 'GET',
+          headers,
+          timeout: 30_000
+        },
+        (ures) => {
+          const chunks: Buffer[] = []
+          ures.on('data', (c: Buffer) => chunks.push(c))
+          ures.on('end', () =>
+            resolve({
+              status: ures.statusCode ?? 502,
+              headers: ures.headers,
+              payload: Buffer.concat(chunks)
+            })
+          )
+          ures.on('error', reject)
+        }
+      )
+      ureq.on('timeout', () => ureq.destroy(new Error('upstream timeout')))
+      ureq.on('error', reject)
+      if (body && body.length > 0) ureq.write(body)
+      ureq.end()
     })
 
     const outHeaders: Record<string, string | string[]> = {}
-    upstream.headers.forEach((v, k) => {
+    for (const [k, v] of Object.entries(upstream.headers)) {
+      if (v === undefined) continue
       const lk = k.toLowerCase()
-      if (['transfer-encoding', 'connection', 'content-length', 'content-encoding'].includes(lk)) return
-      if (lk === 'set-cookie') return
+      if (['transfer-encoding', 'connection', 'content-length', 'content-encoding'].includes(lk)) continue
       outHeaders[lk] = v
-    })
-    const setCookies = typeof upstream.headers.getSetCookie === 'function' ? upstream.headers.getSetCookie() : []
-    if (setCookies.length > 0) outHeaders['set-cookie'] = setCookies
+    }
 
-    let payload = Buffer.from(await upstream.arrayBuffer())
-    const ct = upstream.headers.get('content-type') ?? ''
+    let payload = upstream.payload
+    const ct = String(upstream.headers['content-type'] ?? '')
     if (cfg.injectBanner && bannerLabel && ct.toLowerCase().includes('text/html')) {
       const html = payload.toString('utf8')
       const banner = renderBanner(bannerLabel, Boolean(cfg.authHookUrl))
