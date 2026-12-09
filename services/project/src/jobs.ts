@@ -27,15 +27,16 @@ async function sendOne(db: Db, cfg: Config) {
     if (!job) return false
     const b = job.payload
     if (['issue.assigned','issue.review','issue.comment'].includes(b.kind)) {
-      // A generation is live when its assignee accepted the cloud offer, or when it went straight to the
-      // assignee's device (ADR 0008 决定 6: dispatch_device, no offer at all).
+      // A generation is live when its assignee accepted the cloud offer, or when it was dispatched to the
+      // assignee's device (dispatch_device) and has not been taken over by an external inbox receiver.
       const valid = await c.query(`SELECT FROM issues i
         JOIN project_members m ON m.project_id=i.project_id AND m.user_id=i.assignee
         WHERE i.id=$1 AND i.project_id=$2 AND i.generation=$3 AND i.assignee=$4 AND i.trigger_id IS NOT NULL
           AND i.state NOT IN ('closed','completed')
           AND (EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation
                  AND o.assignee=i.assignee AND o.mode='cloud' AND o.status IN ('accepted','running'))
-            OR (NOT EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation)
+            OR (NOT EXISTS (SELECT FROM project_assignment_offers o WHERE o.issue_id=i.id AND o.generation=i.generation
+                  AND o.mode='external' AND o.status IN ('accepted','running','completed','failed'))
                 AND EXISTS (SELECT FROM issue_events e WHERE e.issue_id=i.id AND e.generation=i.generation AND e.event='dispatch_device')))`,
         [b.issue_id,b.project_id,b.generation,b.org_user_id])
       if (!valid.rowCount) {

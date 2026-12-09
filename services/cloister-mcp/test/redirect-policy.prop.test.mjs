@@ -48,16 +48,21 @@ function withPolicy(nativeList, fn) {
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-const defaultHttpsCallback = 'https://antigravity.google/oauth-callback'
+const defaultHttpsCallbacks = [
+  'https://antigravity.google/oauth-callback',
+  'https://antigravity.google.com/oauth/callback'
+]
 
 test('loopback callbacks over HTTP or HTTPS, built-in HTTPS callbacks, and exactly registered app callbacks are accepted; nothing else is', () => {
   fc.assert(fc.property(fc.uniqueArray(native, { maxLength: 3 }), loopback, native, refused, (pinned, lb, other, bad) => {
     withPolicy(pinned.length ? pinned : undefined, policy => {
       assert.ok(policy.valid(lb), `loopback ${lb}`)
-      assert.ok(policy.valid(defaultHttpsCallback), `built-in ${defaultHttpsCallback}`)
-      assert.ok(policy.matches(defaultHttpsCallback, defaultHttpsCallback))
-      assert.ok(!policy.matches(defaultHttpsCallback, lb))
-      assert.ok(!policy.valid(defaultHttpsCallback + '?extra=1'))
+      for (const cb of defaultHttpsCallbacks) {
+        assert.ok(policy.valid(cb), `built-in ${cb}`)
+        assert.ok(policy.matches(cb, cb))
+        assert.ok(!policy.matches(cb, lb))
+        assert.ok(!policy.valid(cb + '?extra=1'))
+      }
       for (const p of pinned) assert.ok(policy.valid(p), `registered ${p}`)
       assert.equal(policy.valid(other), pinned.includes(other), `app callback ${other}`)
       assert.ok(!policy.valid(bad), `refused ${bad}`)

@@ -108,6 +108,12 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
     await c.query('UPDATE issues SET ticket_id=$2,anomaly=NULL WHERE id=$1', [i.id, t.id])
     // ADR 0008: a dispatch the engine holds in awaiting_start puts the Issue into 待确认;
     // it leaves for running only when the assignee starts it (plan.update start).
+    if (!t.awaitingStart) {
+      await c.query(
+        "UPDATE project_assignment_offers SET status='cancelled' WHERE issue_id=$1 AND generation=$2 AND status IN ('pending','later')",
+        [i.id, i.generation]
+      )
+    }
     await flow.record(c, i, t.awaitingStart ? 'awaiting' : 'assigned', 'accepted', 'project', { ticket_id: t.id })
   } else if (t.awaitingStart && i.state === 'assigned') {
     await flow.record(c, i, 'awaiting', 'awaiting_start', 'project')
@@ -118,6 +124,7 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   const retired = i.kind === 'file' && (await retireObsolete(c, i, t))
   if (!r && a.state === 'running' && (i.state === 'assigned' || i.state === 'awaiting')) {
     await c.query("UPDATE project_assignment_offers SET status='running' WHERE issue_id=$1 AND generation=$2 AND mode='cloud' AND status='accepted'",[i.id,i.generation])
+    await c.query("UPDATE project_assignment_offers SET status='cancelled' WHERE issue_id=$1 AND generation=$2 AND status IN ('pending','later')",[i.id,i.generation])
     await flow.record(c, i, 'running', 'started', 'project')
   }
   if (!r || typeof r.at !== 'string' || typeof r.state !== 'string') return

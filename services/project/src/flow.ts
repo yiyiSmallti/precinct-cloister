@@ -88,7 +88,8 @@ export class Flow {
   async offer(c: Client, i: Issue) {
     // ADR 0008 决定 6: a member whose approved device runs a bot instance that connected within the
     // last 14 days is dispatched straight to that device (issue.assigned Trigger; the start decision is
-    // the panel's 开工/退回, not the inbox). Everyone else keeps the agent-inbox offer flow.
+    // the panel's 开工/退回). If the member also registered an external agent-inbox receiver, create an
+    // inbox offer in parallel so either end can start and cancel the other.
     const device = (
       await c.query(
         `SELECT bi.instance_id FROM bot_instances bi JOIN devices d ON d.device_id=bi.device_id
@@ -97,9 +98,12 @@ export class Flow {
         [i.assignee]
       )
     ).rows[0]
+    const hasReceiver = !!(
+      await c.query('SELECT 1 FROM project_dispatch_receivers WHERE owner_id=$1 LIMIT 1', [i.assignee])
+    ).rowCount
     if (device && !i.trigger_id && i.state === 'pending') {
       await this.dispatchDevice(c, i)
-      return
+      if (!hasReceiver) return
     }
     await c.query('INSERT INTO project_assignment_offers(issue_id,generation,assignee) VALUES ($1,$2,$3)',
       [i.id, i.generation, i.assignee])

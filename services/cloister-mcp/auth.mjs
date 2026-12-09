@@ -68,6 +68,7 @@ function pinnedCallbacks(dir, file, valid) {
 function loadRedirectPolicy(secretDir) {
   const https=new Set([
     'https://antigravity.google/oauth-callback',
+    'https://antigravity.google.com/oauth/callback',
     ...pinnedCallbacks(secretDir,'oauth-https-redirects.json',value=>canonicalCallback(value)?.protocol==='https:')
   ]);
   const native=pinnedCallbacks(secretDir,'oauth-native-redirects.json',nativeCallback);
@@ -251,14 +252,20 @@ export function installAuth(app, {
   function metadata(url, data) {
     app.get(url,(req,res)=>res.set({'Cache-Control':'no-store','Access-Control-Allow-Origin':'*'}).json(data));
   }
-  metadata('/.well-known/oauth-protected-resource/cloister-mcp',{
+  const protectedResourceMetadata = {
     resource,authorization_servers:[issuer],scopes_supported:['mcp'],bearer_methods_supported:['header']
-  });
-  metadata('/.well-known/oauth-authorization-server/cloister-mcp/oauth',{
+  };
+  const authorizationServerMetadata = {
     issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',
     authorization_response_iss_parameter_supported:true,token_endpoint_auth_methods_supported:['none'],response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],
     scopes_supported:['mcp'],code_challenge_methods_supported:['S256'],client_id_metadata_document_supported:false
-  });
+  };
+  metadata('/.well-known/oauth-protected-resource/cloister-mcp', protectedResourceMetadata);
+  metadata('/cloister-mcp/.well-known/oauth-protected-resource', protectedResourceMetadata);
+  metadata('/.well-known/oauth-authorization-server/cloister-mcp/oauth', authorizationServerMetadata);
+  metadata('/cloister-mcp/oauth/.well-known/oauth-authorization-server', authorizationServerMetadata);
+  metadata('/.well-known/openid-configuration/cloister-mcp/oauth', authorizationServerMetadata);
+  metadata('/cloister-mcp/oauth/.well-known/openid-configuration', authorizationServerMetadata);
 
   const routes = express.Router({strict:true,caseSensitive:true});
   app.use(path,routes);
