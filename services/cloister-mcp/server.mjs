@@ -1,6 +1,7 @@
 import {createMcpExpressApp} from '@modelcontextprotocol/sdk/server/express.js';
 import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StreamableHTTPServerTransport} from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {instance} from '../gitea-mcp/instance.mjs';
 import {installAuth} from './auth.mjs';
 import {projectClient,ProjectError,registerProjectTools} from './project.mjs';
 import {registerDispatchTools} from './dispatch.mjs';
@@ -8,17 +9,17 @@ import {registerDirectoryTools} from './directory.mjs';
 import {registerForgeTools} from './forge.mjs';
 
 const endpoint = '/cloister-mcp';
-const publicOrigin = 'https://xjrckj.com:18081';
 
-export function createApp(authOptions) {
-  const app = createMcpExpressApp({allowedHosts:['xjrckj.com','127.0.0.1']});
+export function createApp({projectUrl=instance().projectUrl,...authOptions}={}) {
+  const {publicOrigin,accessUrl,gitea}=instance();
+  const app = createMcpExpressApp({allowedHosts:[new URL(publicOrigin).hostname,'127.0.0.1']});
   app.disable('x-powered-by');
   app.use((req,res,next) => {
     res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});
     if (req.headers.origin && req.headers.origin !== publicOrigin) return res.sendStatus(403);
     next();
   });
-  const auth = installAuth(app, authOptions);
+  const auth = installAuth(app, {...authOptions,projectUrl});
   const challenge = 'Bearer resource_metadata="' + publicOrigin + '/.well-known/oauth-protected-resource/cloister-mcp"';
   function unauthorized(res) {
     return res.set('WWW-Authenticate',challenge).sendStatus(401);
@@ -32,7 +33,7 @@ export function createApp(authOptions) {
     if (!grant) return unauthorized(res);
     const proof = req.headers['x-cloister-receiver-proof'];
     if (proof !== undefined && (typeof proof !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(proof))) return res.sendStatus(400);
-    const project = projectClient(grant.session, undefined, proof);
+    const project = projectClient(grant.session, projectUrl, proof);
     if (req.method !== 'POST') return res.set('Allow','POST').sendStatus(405);
     if (req.originalUrl.includes('?')) return res.sendStatus(400);
     const server = new McpServer({name:'cloister',version:'1.0.0'});
@@ -52,8 +53,8 @@ export function createApp(authOptions) {
     };
     registerProjectTools(ctx);
     registerDispatchTools(ctx);
-    registerDirectoryTools(server,ctx);
-    registerForgeTools(server,ctx);
+    registerDirectoryTools(server,ctx,accessUrl);
+    registerForgeTools(server,ctx,gitea);
     const transport = new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.on('close',() => { void transport.close(); void server.close(); });
     await server.connect(transport);

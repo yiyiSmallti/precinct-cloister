@@ -37,6 +37,8 @@ const server=createServer(async(req,res)=>{
 });
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const address='http://127.0.0.1:'+server.address().port;
+const gitea={webUrl:address,apiUrl:address,humans:[{member:owner,login:who.login,id:who.id}],
+  readerIds:[13],reviewer:{id:3,login:'codex'}};
 const env={...process.env,HOME:dir,XDG_CONFIG_HOME:dir,GITEA_SERVER_TOKEN:'a'.repeat(40),NO_COLOR:'1'};
 const exec=promisify(execFile);
 let stage='setup';
@@ -52,14 +54,14 @@ try {
   globalThis.fetch=async(url,options)=>{
     assert.equal(options.method??'GET','GET');
     const path=new URL(url).pathname;
-    const result=path.endsWith('/users/codex')?{id:3,login:'codex'}:path.endsWith('/user')?{id:13,login:'cloister-agent',is_admin:false}:path.endsWith('/pulls/7')?
+    const result=path.endsWith('/users/codex')?{id:3,login:'codex'}:path.endsWith('/users/'+who.login)?who:path.endsWith('/user')?{id:13,login:'cloister-agent',is_admin:false}:path.endsWith('/pulls/7')?
       {head:{sha},base:{ref:'main'},state:'open',merged:false}:path.endsWith('/orgs/test-org')?{id:15,username:'test-org'}:path.endsWith('/permissions')?{is_owner:true}:info;
     return Response.json(result);
   };
   const tools=new Map();
   registerForgeTools(null,{member:owner,tool:(n,_d,_s,fn)=>tools.set(n,fn),
     project:async(_method,p)=>p.endsWith('/me')?{user_id:owner}:p.endsWith('/projects')?{projects:[{id:project_id,role:'owner'}]}:
-      {sources:[{project_id,repo,upstream_id:2}]}});
+      {sources:[{project_id,repo,upstream_id:2}]}},gitea);
   const title='Test "quoted" $HOME',body='line 1\nline 2 & --flag';
   for(const [tool,args,suffix,verify] of [
     ['issue_open',{title,body},'issues',b=>b.title===title && b.body===body],
@@ -74,6 +76,7 @@ try {
     const prepared=await tools.get('cloister_git_'+tool)({project_id,repo,tea_login:profile,...args});
     assert.equal(mutations.length,size);assert.equal(prepared.status,'pending_user_write');assert.equal(prepared.submitted,false);
     assert.equal(prepared.argv[0],'tea');
+    assert.equal(prepared.required_identity.origin,address);
     const check=await exec(tea,prepared.check_identity_argv.slice(1),{env,cwd:dir});
     assert.equal(JSON.parse(check.stdout).id,1);
     await exec(tea,prepared.argv.slice(1),{env,cwd:dir});

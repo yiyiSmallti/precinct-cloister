@@ -7,15 +7,15 @@ import { clientRegistrationHandler } from '@modelcontextprotocol/sdk/server/auth
 import { redirectUriMatches } from '@modelcontextprotocol/sdk/server/auth/handlers/authorize.js';
 import { InvalidClientMetadataError, InvalidGrantError, TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { canLogin, human } from './gitea.mjs';
-import { db } from './store.mjs';
+import { db, oauthStorageKey } from './store.mjs';
 import { hash, now, opaque, openOAuthStore } from './oauth-store.mjs';
+import { instance } from './instance.mjs';
 
-const origin = 'https://xjrckj.com:18081';
+const { publicOrigin: origin, gitea } = instance();
 const path = '/gitea-mcp/oauth';
 const resource = origin+'/gitea-mcp';
 const issuer = origin+path;
 const callback = issuer+'/callback';
-const gitea = 'http://127.0.0.1:13000';
 const upstreamScopes = 'read:user read:repository read:issue read:organization';
 const writeScopes = 'read:user read:organization write:repository write:issue';
 const cookieName = 'xjr_mcp_oauth';
@@ -125,12 +125,12 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
   const upstreamSecret = readSecret('oauth-client-secret').toString('utf8').trim();
   if (!upstreamId || !upstreamSecret) throw Error('Missing Gitea OAuth application credentials');
   const redirects = loadRedirectPolicy(secretDir);
-  const store = openOAuthStore(database,readSecret('oauth-key'),resource);
+  const store = openOAuthStore(database,oauthStorageKey(database,readSecret('oauth-key')),resource);
   store.sweep();
-  setInterval(()=>store.sweep(),60000).unref();
+  const sweep = setInterval(()=>store.sweep(),60000).unref();
 
   async function upstreamRequest(endpoint, params) {
-    const response = await fetchImpl(gitea+endpoint,{
+    const response = await fetchImpl(gitea.apiUrl+endpoint,{
       ...params,redirect:'error',signal:AbortSignal.timeout(15000)
     });
     if (!response.ok) { await response.body?.cancel(); throw new UpstreamStatus(response.status); }
@@ -258,15 +258,17 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
   routes.get('/consent',(req,res)=>{
     const session=binding(req);
     const data=session && store.pending('consent',session,session);
-    if (!data || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
-    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+new URL(data.redirect).origin);
-    res.type('html').send(consentPage(data));
+    if (!data || data.resource!==resource || !redirects.valid(data.redirect)) return jsonError(res,400,'invalid_request');
+    // A consent POST can redirect the browser to the forge or back to the registered client.
+    const formTargets = new Set([new URL(gitea.webUrl).origin, new URL(data.redirect).origin]);
+    res.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+[...formTargets].join(' '));
+    res.set('Referrer-Policy', 'same-origin').type('html').send(consentPage(data));
   });
   routes.post('/consent',form,(req,res)=>{
     if (req.headers.origin!==origin || !req.is('application/x-www-form-urlencoded')) return jsonError(res,403,'access_denied');
     const session=binding(req);
     const data=session && store.pending('consent',session,session);
-    if (!data || !redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny','write'].includes(req.body?.decision)) return jsonError(res,403,'access_denied');
+    if (!data || data.resource!==resource || !redirects.valid(data.redirect) || data.csrf!==req.body?.csrf || !['allow','deny','write'].includes(req.body?.decision)) return jsonError(res,403,'access_denied');
     if (!store.pending('consent',session,session,true)) return jsonError(res,403,'access_denied');
     if (req.body.decision==='deny') return clientRedirect(res,data,{error:'access_denied'});
 
@@ -274,7 +276,7 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
     const state=opaque(), verifier=opaque();
     const {csrf, ...flow}=data;
     store.put('login',state,freshBrowser(res),{...flow,verifier,wantsWrite:req.body.decision==='write'},600);
-    const to=new URL(origin+'/gitea/login/oauth/authorize');
+    const to=new URL(gitea.webUrl+'/login/oauth/authorize');
     to.search=new URLSearchParams({response_type:'code',client_id:upstreamId,redirect_uri:callback,scope:req.body.decision==='write'?writeScopes:upstreamScopes,
       state,code_challenge_method:'S256',code_challenge:hash(verifier)}).toString();
     res.status(303).set('Location',to.href).end();
@@ -284,7 +286,7 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
     const {state,code,error}=req.query;
     if (!browser || typeof state!=='string' || !randomPattern.test(state)) return jsonError(res,400,'invalid_request');
     const login=store.pending('login',state,browser,true);
-    if (!login || !redirects.valid(login.redirect)) return jsonError(res,400,'invalid_grant');
+    if (!login || login.resource!==resource || !redirects.valid(login.redirect)) return jsonError(res,400,'invalid_grant');
     if (error!==undefined) return clientRedirect(res,login,{error:'access_denied'});
     if (typeof code!=='string' || !code || code.length>4096) return jsonError(res,400,'invalid_grant');
     try {
@@ -307,7 +309,7 @@ export function installOAuth(app, {database=db,secretDir='/secret',fetchImpl=fet
   routes.use((err,req,res,next)=>{
     if (!res.headersSent) jsonError(res,err.status===413?413:400,'invalid_request');
   });
-  return {resolveBearer(raw) {
+  return {close:()=>clearInterval(sweep), resolveBearer(raw) {
     const grant=store.readAccess(raw);
     if (!grant) return null;
     return {id:grant.principal,token:{accessToken:grant.credential.access,

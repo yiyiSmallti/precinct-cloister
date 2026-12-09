@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _migrations as migrations
 import _runtime as rt
+import receiver_feed
 from _compat import approvals
 from source import Release, ReleaseSource
 from source_verify import GitTree
@@ -69,13 +70,14 @@ def snapshot(src, dst):
     return hashlib.sha1(f"tree {len(blob)}\0".encode() + blob).digest()
 
 
-def build(source, stage, suffix, commit, tag, schema, release_site_files):
+def build(source, stage, suffix, commit, tag, schema, release_site_files, receiver_profile):
     dist = source / "deploy/xjr-cloister"
     (stage / "mcp").mkdir(parents=True)
     (stage / "receivers").mkdir()
     sources = {"compose.yaml": dist / "compose.yaml", "launch.sh": dist / "launch.sh",
                "cloister.conf": dist / "cloister.conf",
-               "mcp/compose.yaml": source / "services/cloister-mcp/compose.yaml"}
+               "mcp/compose.yaml": (dist / "mcp/compose.yaml" if (dist / "mcp/compose.yaml").is_file()
+                                    else source / "services/cloister-mcp/compose.yaml")}
     # A site may keep any of these four files entirely outside the published tree.
     # Selection is explicit in root-owned config, never inferred from a missing file.
     if release_site_files is None:
@@ -94,11 +96,14 @@ def build(source, stage, suffix, commit, tag, schema, release_site_files):
         rt.validate_config(rt.config(ROOT, mcp), rt.config(stage, mcp), mcp, refs)
     rt.run(sys.executable, "-IB", ROOT / "update/package-receivers.py",
            "--source-root", source, stage / rt.PACKAGE)
+    receiver_digest = receiver_feed.check_package(stage / rt.PACKAGE, receiver_profile)
     images = {}
     for svc, ref in refs.items():
         log("Building " + svc)
         directory = "cloister-mcp" if svc == "mcp" else svc
         mode = ["--build-arg", "CLOISTER_MEMBER_ADMISSION_ACTIVATION=verified-release"] if svc == "project" else []
+        if svc in ("project", "mcp") and (dist / "instance.json").is_file():
+            mode += ["--target", "configured", "--build-arg", "CLOISTER_INSTANCE_CONFIG=deploy/xjr-cloister/instance.json"]
         rt.run("docker", "build", "--quiet", *mode, "--label", "org.opencontainers.image.revision=" + commit,
                "--label", "org.opencontainers.image.version=" + tag, "--file",
                source / "services" / directory / "Dockerfile", "--tag", ref, source)
@@ -106,7 +111,7 @@ def build(source, stage, suffix, commit, tag, schema, release_site_files):
     ids = {s: image["id"] for s, image in images.items()}
     if migrations.read_images(rt.run, ids, running=False) != schema:
         raise ValueError("built migration bytes differ from the release tree")
-    return images
+    return images, receiver_digest
 
 
 def baseline():
@@ -185,12 +190,20 @@ def activate(args):
             return
         schema = migrations.check_release(source, current["migrations"],
                     approvals(ROOT / "update/migration-approvals", args.commit))
+        receiver_profile = receiver_feed.read_profile(source / "deploy/xjr-cloister/instance.json")
+        if receiver_profile is not None:
+            receiver_feed.signing_identity(ROOT, receiver_profile, cfg.get("repo"))
         stage = Path(work) / "candidate"
         # Unique per build; never replace a tag referenced by an existing receipt.
         suffix = args.commit + "-" + os.urandom(6).hex()
-        images = build(source, stage, suffix, args.commit, args.tag, schema, cfg.get("release_site_files"))
+        images, receiver_digest = build(source, stage, suffix, args.commit, args.tag, schema,
+                                        cfg.get("release_site_files"), receiver_profile)
         next_state = {"tag": args.tag, "commit": args.commit, "tree": expected, "images": images,
                       "files": {key: rt.digest(stage / key) for key in rt.FILES}, "migrations": schema}
+        if next_state["files"][rt.PACKAGE] != receiver_digest:
+            raise ValueError("receiver archive changed after the build")
+        if receiver_profile is not None:
+            next_state[receiver_feed.RECEIPT_FIELD] = receiver_profile
         directory = Path(tempfile.mkdtemp(prefix="activation.", dir=ROOT / "rollback"))
         before = directory / "before"
         log("Saving pre-switch runtime and databases in " + str(before))
@@ -200,16 +213,22 @@ def activate(args):
             raise ValueError("configuration changed during backup")
         next_state["recovery"] = str(before)
         save(directory / "previous.json", current)
-        save(directory / "candidate.json", next_state)
         pending = {"current": current, "pending": {"directory": str(directory), "migrations": schema}}
         # Builds and backups can outlast a withdrawal or tag edit. Recheck the exact
         # published identity before marking the runtime as pending and touching it.
         ReleaseSource(cfg).verify(Release(args.tag, args.commit, args.release_id, args.tag_object))
+        receiver_feed.check_package(stage / rt.PACKAGE, receiver_profile, receiver_digest)
+        if receiver_profile is not None:
+            receiver_feed.signing_identity(ROOT, receiver_profile, cfg.get("repo"))
+        save(directory / "candidate.json", next_state)
         save(STATE, pending)
         try:
             log("Switching both Compose projects, receiver package and Cloister site fragment")
             rt.switch(stage)
             verify_current(next_state)
+            receiver_feed.check_package(rt.live(rt.PACKAGE), receiver_profile, receiver_digest)
+            if receiver_profile is not None:
+                receiver_feed.signing_identity(ROOT, receiver_profile, cfg.get("repo"))
             save(directory / "verified.json", next_state)
             save(STATE, {"current": next_state})
         except BaseException:

@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { decisionURL, loadInstance } from '../agent-inbox/instance.mjs';
 
-const origin = 'https://xjrckj.com:18081';
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
 function binding(item, receiver) {
@@ -9,18 +9,17 @@ function binding(item, receiver) {
       !Number.isSafeInteger(item.generation) || item.generation < 0) {
     throw Error('Invalid dispatch identity or generation');
   }
+  const url = decisionURL(loadInstance().publicOrigin, item.id, receiver);
+  if (item.decision_url !== url) throw Error('Dispatch confirmation URL does not match this receiver');
   return { id: item.id, generation: item.generation, receiver };
 }
 
 export function offerMessage(item, receiver) {
   const data = binding(item, receiver);
-  const url = `${origin}/board/dispatch/${data.id}/${receiver}`;
-  if (item.phase !== 'offer' || item.decision_url !== url) {
-    throw Error('Dispatch confirmation URL does not match this receiver');
-  }
+  if (item.phase !== 'offer') throw Error('Expected a dispatch invitation');
   return {
     ...data,
-    content: `收到连廊派单 ${data.id}（第 ${data.generation} 代）。是否开始？请本人在连廊确认：${url}。确认前等待，不调用工具或执行任务。`
+    content: `收到连廊派单 ${data.id}（第 ${data.generation} 代）。是否开始？请本人在连廊确认：${item.decision_url}。确认前等待，不调用工具或执行任务。`
   };
 }
 

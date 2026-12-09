@@ -1,6 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { parse } from 'parse5';
 import { CookieJar } from 'tough-cookie';
+import { instance } from '../instance.mjs';
+import { keychainService } from '../keychain-profile.mjs';
 
 export class AcceptanceError extends Error {}
 
@@ -29,9 +31,7 @@ function inside(origin, value) {
 
 const fieldType = input => (attr(input, 'type') ?? (input.tagName === 'button' ? 'submit' : 'text')).toLowerCase();
 const enabled = input => attr(input, 'disabled') === undefined;
-const loginPath = '/gitea/user/login';
-const nativeAuthorize = '/gitea/login/oauth/authorize';
-const nativeGrant = '/gitea/login/oauth/grant';
+const routeOf = url => url.origin + url.pathname;
 const mcpPath = '/gitea-mcp/oauth/';
 
 function mcpDecisionTarget(path) {
@@ -79,6 +79,8 @@ function buildSubmission(form, submit, current) {
 }
 
 export function readPageForm(html, current, choice, expected) {
+  const web = instance().gitea.webUrl;
+  const loginUrl = web + '/user/login';
   const page = parse(html);
   const forms = elements(page, 'form');
   const login = forms.find(form => formControls(form).some(input => fieldType(input) === 'password'));
@@ -90,14 +92,14 @@ export function readPageForm(html, current, choice, expected) {
     requireCheck(user && attr(user, 'name') && attr(password, 'name'), '实际 Gitea 登录表单缺少可识别的账号字段');
     const loginSubmit = inputs.find(input => fieldType(input) === 'submit');
     const submission = buildSubmission(login, loginSubmit, current);
-    requireCheck(inside(current.origin, submission.target) && submission.target.pathname === loginPath &&
-      current.pathname === loginPath, '拒绝向非 Gitea 登录表单发送钥匙串密码');
+    requireCheck(inside(new URL(web).origin, submission.target) && routeOf(submission.target) === loginUrl &&
+      routeOf(current) === loginUrl, '拒绝向非 Gitea 登录表单发送钥匙串密码');
     return { ...submission, kind: 'login', userField: attr(user, 'name'), passwordField: attr(password, 'name') };
   }
   // Gitea may ask for its own grant after the client has approved the MCP request.
-  const native = current.pathname === nativeAuthorize;
-  requireCheck(native || mcpDecisionTarget(current.pathname) ||
-    (expected.afterLogin && current.pathname === mcpPath + 'callback'),
+  const native = routeOf(current) === web + '/login/oauth/authorize';
+  requireCheck(native || (inside(instance().publicOrigin, current) && (mcpDecisionTarget(current.pathname) ||
+    (expected.afterLogin && current.pathname === mcpPath + 'callback'))),
   '网页流程没有到达预期的 Gitea 或 MCP 授权页面');
   if (!native) {
     const display = text(elements(page, 'main')[0] ?? page);
@@ -113,8 +115,8 @@ export function readPageForm(html, current, choice, expected) {
   const candidates = forms.flatMap(form => formControls(form)
     .filter(control => {
       if (decision(control) !== wanted) return false;
-      const path = targetOf(form, control, current).pathname;
-      return native ? path === nativeGrant : mcpDecisionTarget(path);
+      const target = targetOf(form, control, current);
+      return native ? routeOf(target) === web + '/login/oauth/grant' : mcpDecisionTarget(target.pathname);
     })
     .map(control => ({ form, control })));
   requireCheck(candidates.length === 1, '实际授权页没有唯一可识别的同意或拒绝按钮');
@@ -129,7 +131,7 @@ function readKeychain(user) {
   let password;
   try {
     password = execFileSync('/usr/bin/security',
-      ['find-generic-password', '-a', user, '-s', 'Precinct Gitea account', '-w'],
+      ['find-generic-password', '-a', user, '-s', keychainService('Precinct Gitea account'), '-w'],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 }).replace(/\r?\n$/, '');
   } catch {
     throw new AcceptanceError('无法从 Mac 登录钥匙串读取普通 Gitea 账号');
@@ -141,6 +143,8 @@ function readKeychain(user) {
 const redirects = new Set([301, 302, 303, 307, 308]);
 
 export async function authorizeInBrowser({ url, callback, origin, resource, user, clientName, choice }) {
+  const web = instance().gitea.webUrl;
+  const forgeOrigin = new URL(web).origin;
   const jar = new CookieJar();
   let current = url, body, source;
   let loginSubmitted = false, forgeVisited = false;
@@ -158,8 +162,10 @@ export async function authorizeInBrowser({ url, callback, origin, resource, user
       return { cookieForResource: await jar.getCookieString(resource.href),
         accountConfirmed: decisions.has('mcp-account-confirmation') };
     }
-    requireCheck(inside(origin, current), 'OAuth 网页跳转离开了固定的 HTTPS 服务');
-    if (current.pathname === '/gitea' || current.pathname.startsWith('/gitea/')) {
+    const mcp = inside(origin, current) && current.pathname.startsWith(mcpPath);
+    const forge = inside(forgeOrigin, current) && (routeOf(current) === web || routeOf(current).startsWith(web + '/'));
+    requireCheck(mcp || forge, 'OAuth 网页跳转离开了配置的 MCP 或 Gitea 入口');
+    if (!mcp) {
       requireCheck(choice === 'approve' && decisions.has('mcp-pre-consent'),
         '服务端在用户同意之前或拒绝之后试图跳往 Gitea，验收已在请求前停止');
       forgeVisited = true;
@@ -170,7 +176,7 @@ export async function authorizeInBrowser({ url, callback, origin, resource, user
     });
     if (cookie) headers.set('cookie', cookie);
     if (body) {
-      headers.set('origin', origin);
+      headers.set('origin', source.origin);
       headers.set('referer', source.origin + source.pathname);
       headers.set('sec-fetch-site', 'same-origin');
     }
@@ -195,7 +201,7 @@ export async function authorizeInBrowser({ url, callback, origin, resource, user
       user, callback, clientName, afterLogin: loginSubmitted
     });
     if (submission.kind === 'login') {
-      requireCheck(!loginSubmitted, 'Gitea 重新展示登录表单，停止重试以免影响普通账号');
+      requireCheck(choice === 'approve' && decisions.has('mcp-pre-consent') && !loginSubmitted, 'Gitea 重新展示登录表单，停止重试以免影响普通账号');
       submission.body.set(submission.userField, user);
       submission.body.set(submission.passwordField, readKeychain(user));
       loginSubmitted = true;

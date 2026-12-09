@@ -1,6 +1,6 @@
 # Gitea MCP 网页 OAuth 验收
 
-需要 Node.js 24 和当前 Mac 登录钥匙串。普通账号 `cloister-agent` 的网页密码位于 `Precinct Gitea account`，已有 PAT 位于 `Precinct Gitea MCP PAT`。旧 stdio 桥接器使用它原有的 `../npm` 依赖。
+需要 Node.js 24 和当前 Mac 登录钥匙串。请设置 `CLOISTER_INSTANCE_FILE` 为本站配置文件的绝对路径。脚本将 MCP 请求限定在 `publicOrigin`，将密码表单限定在 `gitea.webUrl` 的登录路径。xjr 的普通账号 `cloister-agent` 的网页密码位于 `Precinct Gitea account`，已有 PAT 位于 `Precinct Gitea MCP PAT`。其他站点通过 `gitea.keychainLogin` 指定默认普通账号，也可通过 `GITEA_MCP_LOGIN` 覆盖，并在上述两个服务名后追加 ` [<publicOrigin> <gitea.webUrl>]`。旧 stdio 桥接器使用它原有的 `../npm` 依赖。
 
 ```sh
 npm ci --ignore-scripts

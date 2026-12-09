@@ -1,5 +1,6 @@
-// Public Ed25519 key for healthy Cloister receiver releases on xjrckj.
-export const releasePublicKey = `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEAi7nE/iZ3x16X8PVv4V4HMR0gj+EPLDON7VSgvZUShAQ=
------END PUBLIC KEY-----
-`;
+// Older xjr updaters probe this export before they switch to a new archive.
+import {packagedInstance} from './instance.mjs';
+import {legacyInstance} from './legacy-instance.mjs';
+
+const profile = packagedInstance(import.meta.dirname);
+export const releasePublicKey = profile && legacyInstance(profile) ? profile.receiver.publicKey : null;

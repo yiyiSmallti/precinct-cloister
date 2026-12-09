@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // The orchestrator image need not ship system zoneinfo.
 
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/api"
 	"github.com/yiyiSmallti/precinct-cloister/services/orchestrator/internal/ctrexec"
@@ -48,6 +49,13 @@ func mustURL(name string) *url.URL {
 }
 
 func main() {
+	timezone, explicitTimezone := os.LookupEnv("CLOISTER_TIMEZONE")
+	if explicitTimezone {
+		if _, err := time.LoadLocation(timezone); timezone == "" || timezone == "Local" || err != nil {
+			log.Fatal("CLOISTER_TIMEZONE must name a valid IANA time zone")
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -96,6 +104,7 @@ func main() {
 		ProjectArgs: strings.Fields(env("SANDBOX_PROJECT_CMD", "/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs")),
 		UID:         uint32(uid), GID: uint32(gid),
 		Upstreams:   upstreams,
+		Timezone:    timezone,
 		CodeWrapper: os.Getenv("CLOISTER_CODE_WRAPPER"),
 	}, st, sc, ex, iss)
 	dm := daily.New(daily.Config{
@@ -104,6 +113,7 @@ func main() {
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
 		Args:        strings.Fields(env("SANDBOX_DAILY_CMD", "/usr/local/bin/dsh --profile daily")),
 		UID:         uint32(uid), GID: uint32(gid), Upstreams: upstreams,
+		Timezone: timezone,
 		HostAddr: env("BOTHOST_DAILY_ADDR", "bothost:8084"), HostKey: serviceToken,
 	}, ex, iss, sc)
 	if err := m.Recover(ctx); err != nil {

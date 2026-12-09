@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "publicOrigin": "https://xjrckj.com:18081",
+  "projectUrl": "http://127.0.0.1:18085",
+  "accessUrl": "http://127.0.0.1:18086",
+  "gitea": {
+    "webUrl": "https://xjrckj.com:18081/gitea",
+    "apiUrl": "http://127.0.0.1:13000",
+    "humans": [
+      {
+        "member": "rc001",
+        "login": "rc001",
+        "id": 1,
+        "allowAdminOAuth": true
+      }
+    ],
+    "reviewer": {
+      "login": "codex",
+      "id": 3
+    },
+    "ci": {
+      "login": "workbench-ci",
+      "id": 2
+    },
+    "readerIds": [
+      2,
+      3,
+      4,
+      13,
+      20,
+      24
+    ],
+    "botRepositories": [
+      {
+        "fullName": "rc001/gxqt-fdyworkbench",
+        "id": 2,
+        "ownerId": 1,
+        "ciContext": "workbench/ci",
+        "review": true
+      }
+    ],
+    "projectReader": {
+      "id": 24,
+      "login": "cloister-forge"
+    },
+    "keychainLogin": "cloister-agent"
+  },
+  "receiver": {
+    "repo": "yiyiSmallti/precinct-cloister",
+    "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAi7nE/iZ3x16X8PVv4V4HMR0gj+EPLDON7VSgvZUShAQ=\n-----END PUBLIC KEY-----\n"
+  }
+}

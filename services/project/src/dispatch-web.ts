@@ -70,6 +70,8 @@ export function registerDispatchPage(app: FastifyInstance, db: Db, cfg: Config, 
         const message = otherAgentMessage(offer) ?? '这笔派单已处理或已失效，请在看板查看最新状态。'
         return page(reply,'任务确认状态',details+`<p>${escape(message)}</p>`+link)
       }
+      // Native HTML form POSTs need a same-origin Origin header for the CSRF check.
+      reply.header('referrer-policy', 'same-origin')
       const expires = String(Math.min(Math.floor(member.expires_at.getTime()/1000),Math.floor(Date.now()/1000)+600))
       return page(reply,'收到这个任务，是否开始？',details+`<form method="post" action="${escape(path)}">
 <input type="hidden" name="expires" value="${expires}"><input type="hidden" name="csrf" value="${csrf(cfg.serviceToken,session,id,receiver,expires)}">

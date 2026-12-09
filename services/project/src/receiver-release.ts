@@ -1,4 +1,4 @@
-import { createHash, createHmac } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, verify, type KeyObject } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -12,7 +12,6 @@ const maxManifest = 4096
 const path = '/v1/project/receivers'
 const archiveName = 'cloister-agent-clients.tar.gz'
 const downloadLifetimeMs = 5 * 60 * 1000
-const repo = 'yiyiSmallti/precinct-cloister'
 
 function isSha256(value: unknown): value is string {
   return typeof value === 'string' && value.length === 64 && !/[^a-f0-9]/.test(value)
@@ -51,12 +50,14 @@ function decodeBase64(value: unknown) {
   return bytes
 }
 
-function parseManifest(bytes: Buffer) {
+function parseManifest(bytes: Buffer, repo: string, key: KeyObject) {
   try {
     const { payload, signature } = JSON.parse(bytes.toString('utf8'))
-    const raw = new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(payload))
+    const signed = decodeBase64(payload)
+    if (!verify(null, signed, key, decodeBase64(signature))) throw unavailable()
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(signed)
     const { schema, repo: repository, tag, commit, release_id, sha256, size } = JSON.parse(raw)
-    if (decodeBase64(signature).length !== 64 || schema !== 1 || repository !== repo ||
+    if (schema !== 1 || repository !== repo ||
         typeof tag !== 'string' || tag !== tag.trim() ||
         !/^v(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$/.test(tag) ||
         typeof commit !== 'string' || commit.length !== 40 || /[^a-f0-9]/.test(commit) ||
@@ -68,15 +69,22 @@ function parseManifest(bytes: Buffer) {
   }
 }
 
-export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: string, origin: string, serviceToken: Buffer) {
-  if (basename(archive) !== archiveName) return
+export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: string, origin: string, serviceToken: Buffer, trust: {repo: string; publicKey: string}) {
+  if (basename(archive) !== archiveName) return false
   const manifest = join(dirname(archive), 'release.json')
+  const {repo, publicKey} = trust
+  const key = createPublicKey(publicKey)
+  if (key.asymmetricKeyType !== 'ed25519') throw new Error('invalid receiver verification key')
   const downloadUrl = new URL(path + '/download', origin)
   const localHttp = downloadUrl.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(downloadUrl.hostname)
+  // A dedicated key keeps these download tickets separate from the Project service's other credentials.
+  const linkKey = serviceToken.length && (downloadUrl.protocol === 'https:' || localHttp)
+    ? createHmac('sha256', serviceToken).update('cloister/receiver-download/v1').digest()
+    : undefined
 
   async function readRelease(requested?: string) {
     const before = await readBounded(manifest, maxManifest)
-    const { envelope, sha256, size } = parseManifest(before)
+    const { envelope, sha256, size } = parseManifest(before, repo, key)
     if (requested !== undefined && requested !== sha256)
       throw new Problem(410, 'receiver release changed')
     const data = await readBounded(archive, size)
@@ -90,10 +98,6 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
       reply.header('cache-control', 'private, no-store').header('x-content-type-options', 'nosniff')
         .header('referrer-policy', 'no-referrer')
     })
-    // A dedicated key keeps these download tickets separate from the Project service's other credentials.
-    const linkKey = serviceToken.length && (downloadUrl.protocol === 'https:' || localHttp)
-      ? createHmac('sha256', serviceToken).update('cloister/receiver-download/v1').digest()
-      : undefined
     area.register(async memberArea => {
       memberArea.addHook('onRequest', async req => {
         const token = sessionToken(req)
@@ -152,4 +156,5 @@ export function registerReceiverRelease(app: FastifyInstance, db: Db, archive: s
         .type('application/gzip').send(data)
     })
   })
+  return Boolean(linkKey)
 }

@@ -25,9 +25,11 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 
-export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow) {
+export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow, receiverAgentInstall = false) {
   const board = cfg.webBoardUrl
   if (!board) return
+  // The installation prompt requires the Agent's MCP and package download to share an origin.
+  const canInstallReceiver = Boolean(receiverAgentInstall && cfg.mcpUrl && new URL(cfg.mcpUrl).origin === board)
   const forgeLogin = cfg.forgeLogin
   if (forgeLogin && process.env.CLOISTER_MEMBER_ADMISSION_ACTIVATION !== 'verified-release')
     app.addHook('onReady', () => ensureMemberAdmissionBaseline(db, forgeLogin.members))
@@ -155,7 +157,16 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
     if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider })
     return reply.header('cache-control', 'private, no-store').send({
-      user_id: who.org_user_id, display_name: who.display_name, ...(who.enrollment_attempt ? {enrollment_attempt: who.enrollment_attempt} : {}), session_expires_at: who.expires_at.toISOString(), cloud_dispatch_enabled: cfg.cloudDispatchEnabled, receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)), mcp_url: cfg.mcpUrl ?? null, login, provider
+      user_id: who.org_user_id,
+      display_name: who.display_name,
+      ...(who.enrollment_attempt ? { enrollment_attempt: who.enrollment_attempt } : {}),
+      session_expires_at: who.expires_at.toISOString(),
+      cloud_dispatch_enabled: cfg.cloudDispatchEnabled,
+      receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)),
+      receiver_agent_install: canInstallReceiver,
+      mcp_url: cfg.mcpUrl ?? null,
+      login,
+      provider
     })
   })
 

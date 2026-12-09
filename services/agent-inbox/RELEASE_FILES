@@ -11,6 +11,9 @@ npm/package.json
 npm/package-lock.json
 update.mjs
 update-archive.mjs
+instance.mjs
+legacy-instance.mjs
+receiver-instance.mjs
 release-key.mjs
 adopt.mjs
 update-probe.mjs

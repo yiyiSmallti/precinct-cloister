@@ -18,7 +18,7 @@ runner=$(compose ps -q runner)
 docker cp e2e/c10/runner.mjs "$runner:/runner.mjs"
 docker exec "$runner" touch /go
 # Stream only the inputs, even when the daemon is a Colima VM without a host path mount.
-COPYFILE_DISABLE=1 tar -czf "$archive" node_modules package.json services/access services/project services/sync services/bothost services/orchestrator/migrations contracts e2e/c10.ts e2e/c10/setup.ts
+COPYFILE_DISABLE=1 tar -czf "$archive" node_modules package.json services/access services/project services/gitea-mcp/instance.mjs services/sync services/bothost services/orchestrator/migrations contracts e2e/c10.ts e2e/c10/setup.ts
 docker cp "$archive" "$driver:/tmp/work.tgz"
 docker exec "$driver" sh -c 'mkdir -p /work; tar --warning=no-unknown-keyword -xzf /tmp/work.tgz -C /work; rm /tmp/work.tgz'
 docker exec "$driver" sh -c 'umask 077; mkdir /private; openssl rand -hex 24 > /private/bootstrap'

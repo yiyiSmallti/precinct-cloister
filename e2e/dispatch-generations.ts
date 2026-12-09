@@ -133,10 +133,14 @@ await withFixture(async (f) => {
         .rowCount,
       1
     )
-    assert.equal(
-      (await db.query("SELECT FROM bot_triggers WHERE trigger->'meta'->>'issue_id'=$1", [i.id])).rowCount,
-      1
-    )
+    const triggers = (await db.query(
+      `SELECT org_user_id, trigger->'meta'->>'cloisterSource' AS observer
+       FROM bot_triggers WHERE trigger->'meta'->>'issue_id'=$1 AND trigger->'meta'->>'kind'='issue.assigned'`,
+      [i.id]
+    )).rows
+    assert.equal(triggers.filter(row => row.org_user_id === worker && row.observer === null).length, 1)
+    assert.equal(triggers.filter(row => row.observer === 'project').length, 1)
+    assert.equal(triggers.length, 2)
     await post('/v1/projects/' + p + '/issues/' + i.id + '/close', { reason: 'QA' })
     assert.equal((await db.query('SELECT FROM bot_project_tasks')).rowCount, 0)
     console.log(

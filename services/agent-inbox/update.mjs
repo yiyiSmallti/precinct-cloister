@@ -11,7 +11,8 @@ import {promisify} from 'node:util';
 import {setTimeout as pause} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {verifyFile} from './storage.mjs';
-import {releasePublicKey} from './release-key.mjs';
+import {loadInstance, packagedInstance, sameInstance} from './instance.mjs';
+import {legacyInstance} from './legacy-instance.mjs';
 import {unpack} from './update-archive.mjs';
 
 const execute = promisify(execFile);
@@ -37,11 +38,11 @@ function decode(text, max) {
   return bytes;
 }
 
-function release(envelope) {
+function release(envelope, issuer) {
   requireUpdate(exactKeys(envelope, ['payload', 'signature']), 'Invalid receiver release envelope');
   const payload = decode(envelope.payload, 4096);
   const signature = decode(envelope.signature, 64);
-  const key = createPublicKey(releasePublicKey);
+  const key = createPublicKey(issuer.publicKey);
   requireUpdate(signature.length === 64 && key.asymmetricKeyType === 'ed25519' &&
     verify(null, payload, key, signature), 'Receiver release signature rejected');
   const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(payload);
@@ -50,7 +51,7 @@ function release(envelope) {
   // as well as parsed keys so a repeated key cannot select a different value.
   const separators = text.replace(/"(?:[^"\\]|\\.)*"/g, '').split(':').length - 1;
   requireUpdate(exactKeys(row, fields) && separators === fields.length &&
-    row.schema === 1 && row.repo === 'yiyiSmallti/precinct-cloister' &&
+    row.schema === 1 && row.repo === issuer.repo &&
     typeof row.tag === 'string' && tagPattern.test(row.tag) &&
     typeof row.commit === 'string' && /^[0-9a-f]{40}$/.test(row.commit) &&
     typeof row.sha256 === 'string' && /^[0-9a-f]{64}$/.test(row.sha256) &&
@@ -86,33 +87,42 @@ function privateDir(path, create = false) {
     'Invalid private receiver update directory');
 }
 
-function publicState(store, row) {
+function verifyPackageInstance(root, instance) {
+  const candidate = packagedInstance(join(root, 'agent-inbox'));
+  requireUpdate(candidate ? sameInstance(instance, candidate) : legacyInstance(instance),
+    'Receiver package targets a different instance or release issuer');
+}
+
+function publicState(store, row, instance) {
   const versions = join(store, 'versions');
   const root = join(versions, row.sha256);
   privateDir(versions);
   privateDir(root);
   requireUpdate(adapters.every(adapter => stat(join(root, adapter))?.isDirectory()), 'Incomplete receiver version');
+  verifyPackageInstance(root, instance);
   return {root, tag: row.tag, commit: row.commit, sha256: row.sha256};
 }
 
-function current(db) {
+function current(db, issuer) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='active'").get()) return null;
   const envelope = db.prepare('SELECT payload, signature FROM active WHERE id=1').get();
   requireUpdate(envelope, 'Invalid receiver update pointer');
-  return release(envelope);
+  return release(envelope, issuer);
 }
 
 export function activeInstall(installRoot) {
   try {
     const store = location(installRoot);
     if (!stat(store)) return null;
+    const instance = loadInstance(installRoot);
+    if (!instance.receiver) return null;
     privateDir(store);
     const path = join(store, 'pointer.sqlite');
     if (!verifyFile(path)) return null;
     const db = new DatabaseSync(path, {readOnly: true, timeout: 1000});
     try {
-      const row = current(db);
-      return row && publicState(store, row);
+      const row = current(db, instance.receiver);
+      return row && publicState(store, row, instance);
     } finally {
       db.close();
     }
@@ -161,14 +171,15 @@ function checkLock(dir) {
   }
 }
 
-async function probeCandidate(root, home) {
+async function probeCandidate(root, home, instance) {
   const probe = fileURLToPath(new URL('./update-probe.mjs', import.meta.url));
   const flags = ['--permission', '--no-global-search-paths', '--allow-fs-read=' + root, '--allow-fs-read=' + probe];
   const options = {cwd: root, env: {HOME: home, TMPDIR: home}, timeout: 15_000,
     killSignal: 'SIGKILL', maxBuffer: 64 * 1024};
   try {
-    const pinned = createPublicKey(releasePublicKey).export({type: 'spki', format: 'der'});
-    const {stdout} = await execute(process.execPath, [...flags, probe, pinned.toString('base64')], options);
+    const args = legacyInstance(instance) ?
+      [createPublicKey(instance.receiver.publicKey).export({type: 'spki', format: 'der'}).toString('base64')] : [];
+    const {stdout} = await execute(process.execPath, [...flags, probe, ...args], options);
     requireUpdate(stdout === 'receiver-probe-ok\n', 'Receiver candidate probe failed');
     // Exercise the actual Claude stdio entry and SDK, without sending the
     // initialized notification that starts the profile-bound receiver.
@@ -191,7 +202,7 @@ async function probeCandidate(root, home) {
   }
 }
 
-async function installTree(store, row, bytes) {
+async function installTree(store, row, bytes, instance) {
   const versions = join(store, 'versions');
   const root = join(versions, row.sha256);
   const stage = mkdtempSync(join(store, 'candidate-'));
@@ -202,6 +213,7 @@ async function installTree(store, row, bytes) {
     } catch {
       throw new UpdateError('Invalid receiver package archive');
     }
+    verifyPackageInstance(stage, instance);
     mkdirSync(home, {mode: 0o700});
     for (const adapter of adapters) {
       const dir = join(stage, adapter);
@@ -220,7 +232,7 @@ async function installTree(store, row, bytes) {
       mkdirSync(join(dir, 'npm/node_modules'), {recursive: true, mode: 0o700});
       symlinkSync('npm/node_modules', join(dir, 'node_modules'));
     }
-    await probeCandidate(stage, home);
+    await probeCandidate(stage, home, instance);
     rmSync(home, {recursive: true});
     // Only unregistered trees reach here (e.g. process death after rename).
     // Finish the replacement in private staging before moving the orphan.
@@ -252,17 +264,19 @@ async function fetchPackage(call, row) {
 export async function checkForUpdate({installRoot, call}) {
   let stage = 'Cannot check receiver release';
   try {
+    const instance = loadInstance(installRoot);
+    if (!instance.receiver) return null;
     const store = location(installRoot);
     const reply = await call('cloister_receiver_release', {});
-    const row = release(reply);
+    const row = release(reply, instance.receiver);
     const {payload, signature} = reply;
     stage = 'Cannot prepare receiver update';
     const db = writablePointer(store);
     try {
       await lock(db);
-      const old = current(db);
+      const old = current(db, instance.receiver);
       if (old) {
-        const active = publicState(store, old);
+        const active = publicState(store, old, instance);
         const order = compareTags(row.tag, old.tag);
         requireUpdate(order >= 0, 'Receiver release rollback rejected');
         if (order === 0) {
@@ -271,7 +285,7 @@ export async function checkForUpdate({installRoot, call}) {
         }
         requireUpdate(row.release_id > old.release_id, 'Receiver release ID rollback rejected');
         requireUpdate(row.sha256 !== old.sha256 || row.size === old.size, 'Receiver release size changed');
-      } else {
+      } else if (legacyInstance(instance)) {
         requireUpdate(compareTags(row.tag, 'v0.1.1') >= 0, 'Receiver release predates installation baseline');
       }
 
@@ -286,10 +300,10 @@ export async function checkForUpdate({installRoot, call}) {
         stage = 'Cannot download receiver package';
         const bytes = await fetchPackage(call, row);
         stage = 'Cannot install receiver package';
-        await installTree(store, row, bytes);
+        await installTree(store, row, bytes, instance);
         db.prepare('INSERT INTO installed VALUES (?, ?)').run(row.sha256, row.size);
       }
-      const active = publicState(store, row);
+      const active = publicState(store, row, instance);
       stage = 'Cannot activate receiver installation';
       db.exec('CREATE TABLE IF NOT EXISTS active (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, signature TEXT NOT NULL)');
       db.prepare('INSERT OR REPLACE INTO active VALUES (1, ?, ?)').run(payload, signature);

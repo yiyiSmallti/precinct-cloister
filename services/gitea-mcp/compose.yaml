@@ -13,9 +13,15 @@ services:
     mem_limit: 256m
     restart: unless-stopped
     environment:
-      REVIEW_UID: "3"
+      CLOISTER_INSTANCE_FILE: /etc/cloister/instance.json
       NODE_ENV: production
     volumes:
+      - type: bind
+        source: "${CLOISTER_INSTANCE_FILE:-/srv/gitea-mcp/instance.json}"
+        target: /etc/cloister/instance.json
+        read_only: true
+        bind:
+          create_host_path: false
       - /srv/gitea-mcp/app:/app:ro
       - /srv/gitea-mcp/state:/state
       - /srv/gitea-mcp/secret/oauth-client-id:/secret/oauth-client-id:ro

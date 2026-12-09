@@ -37,6 +37,8 @@ def run():
                 "TERM": "xterm-256color",
                 "CLOISTER_AGENT_INBOX_MODULE": str(HERE / "receiver.mjs"),
             }
+            if "CLOISTER_INSTANCE_FILE" in os.environ:
+                env["CLOISTER_INSTANCE_FILE"] = os.environ["CLOISTER_INSTANCE_FILE"]
             args = [
                 pi, "--agent-dir", str(root / "agent"), "--no-session", "--no-tools", "--no-mcp",
                 "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files",

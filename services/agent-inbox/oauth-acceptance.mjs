@@ -1,14 +1,20 @@
-// Offline OAuth client integration. The pinned live origin is rewritten in this test process
+// Offline OAuth client integration. The configured public origin is rewritten in this test process
 // to a temporary mock issuer/resource; no production credential, receiver or network call.
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {mkdtemp,writeFile,readFile,rm,stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {randomBytes,createHash} from 'node:crypto';
-import {openState,origin} from './state.mjs';
+import {openState} from './state.mjs';
+import {loadInstance} from './instance.mjs';
 import {connectRemote,forget,safeFailure} from './oauth.mjs';
 
 const d=await mkdtemp('/tmp/receiver-oauth-'),helper=join(d,'helper.mjs');
+const legacyOrigin='https://xjrckj.com:18081';
+const {publicOrigin:origin}=loadInstance();
+const foreignOrigin=origin===legacyOrigin?'https://receiver.other.invalid:8443':legacyOrigin;
 const bearer=()=>randomBytes(32).toString('base64url');
 const resource=origin+'/cloister-mcp',issuer=resource+'/oauth';
 const prm=origin+'/.well-known/oauth-protected-resource/cloister-mcp';
@@ -35,7 +41,7 @@ const server=createServer(async(req,res)=>{
     }
     check(!req.headers['x-cloister-receiver-proof'],'proof escaped resource');
     if(req.url==='/.well-known/oauth-protected-resource/cloister-mcp')return reply(200,{resource,authorization_servers:[issuer],scopes_supported:['mcp']});
-    if(req.url==='/.well-known/oauth-authorization-server/cloister-mcp/oauth')return reply(200,{issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['mcp']});
+    if(req.url==='/.well-known/oauth-authorization-server/cloister-mcp/oauth')return reply(200,{issuer:inject==='issuer'?foreignOrigin+'/cloister-mcp/oauth':issuer,authorization_endpoint:issuer+'/authorize',token_endpoint:issuer+'/token',registration_endpoint:issuer+'/register',response_types_supported:['code'],grant_types_supported:['authorization_code','refresh_token'],code_challenge_methods_supported:['S256'],token_endpoint_auth_methods_supported:['none'],scopes_supported:['mcp']});
     if(req.url==='/cloister-mcp/oauth/register')return reply(201,{...JSON.parse(raw),client_id:clientId});
     if(req.url==='/cloister-mcp/oauth/token'){
       if(inject==='code')return reply(400,{error:'invalid_grant'});
@@ -55,6 +61,9 @@ const server=createServer(async(req,res)=>{
       back.search=new URLSearchParams({state:auth.searchParams.get('state'),iss:issuer,code}).toString();
       const wrong=new URL(back);wrong.searchParams.set('state','not-expected');
       check((await network(wrong)).status===400,'wrong state rejected');
+      wrong.searchParams.set('state',back.searchParams.get('state'));
+      wrong.searchParams.set('iss',foreignOrigin+'/cloister-mcp/oauth');
+      check((await network(wrong)).status===400,'foreign OAuth callback issuer rejected');
       authorizations++;
       return reply(200,{to:back.href});
     }
@@ -83,6 +92,33 @@ try{
   await first.close();first=null;
   check(state.get('member')===expectedMember,'first login member');
   check(((await stat(join(d,'oauth.json'))).mode&0o777)===0o600,'private file storage');
+  const foreign=join(d,'other-site.json');
+  await writeFile(foreign,JSON.stringify({version:1,publicOrigin:foreignOrigin}));
+  state.set('binding',{type:'stdio',executable:'/local/receiver',conversation:'existing'});
+  if(origin===legacyOrigin)state.db.exec("DELETE FROM settings WHERE k='publicOrigin'");
+  const cli=spawnSync(process.execPath,[join(import.meta.dirname,'inbox.mjs'),'login',
+    '--state-dir',d,'--credential-store','file','--login-helper',helper],{
+    encoding:'utf8',timeout:5000,env:{...process.env,CLOISTER_INSTANCE_FILE:foreign}
+  });
+  assert.equal(cli.error,undefined);
+  assert.equal(cli.status,1);
+  assert.match(cli.stderr,/profile belongs to a different Cloister instance/);
+  const reopened=openState(d);
+  assert.equal(reopened.receiver,state.receiver);
+  assert.equal(reopened.proof,state.proof);
+  assert.equal(reopened.get('member'),expectedMember);
+  assert.equal(reopened.get('binding').conversation,'existing');
+  reopened.db.close();
+  await assert.rejects(connectRemote({get(key){
+    assert.equal(key,'publicOrigin','the foreign origin must be refused before reading credentials');
+    return foreignOrigin;
+  }}),/profile belongs to a different Cloister instance/);
+  const vault=join(d,'oauth.json');
+  const saved=JSON.parse(await readFile(vault,'utf8'));
+  await writeFile(vault,JSON.stringify({...saved,publicOrigin:foreignOrigin}));
+  await assert.rejects(connectRemote(state),{inboxStage:'credential_read',inboxReason:'unexpected_destination'});
+  if(origin===legacyOrigin)delete saved.publicOrigin;
+  await writeFile(vault,JSON.stringify(saved));
   access=bearer(); // Existing access is rejected, while the stored refresh remains valid.
   second=await connectRemote(state);await second.call('whoami',{});await second.close();second=null;
   check(authorizations===1 && refreshes===1,'single browser and refresh');
@@ -91,7 +127,7 @@ try{
   check(rejected,'cross-member denial');
   if(wait<1000){
     state.set('member',expectedMember);
-    for(const [kind,stage,reason] of [['code','code_exchange','invalid_grant'],['initialize','authenticated_initialize','http_5xx']]){
+    for(const [kind,stage,reason] of [['issuer','initialize','unexpected_destination'],['code','code_exchange','invalid_grant'],['initialize','authenticated_initialize','http_5xx']]){
       inject=kind;let failure;
       try {const c=await connectRemote(state,true,helper);await c.close();}catch(e){failure=safeFailure('qa_setup',e);}
       check(failure?.inboxStage===stage && failure?.inboxReason===reason,'fault isolation '+kind);
@@ -100,6 +136,6 @@ try{
     check(safeFailure('codex_adapter_init',{code:'ECONNREFUSED',message:'sensitive address'}).inboxReason==='adapter_disconnected','adapter diagnostic');
     console.log('PASS redacted diagnostics: code exchange invalid_grant, authenticated initialize HTTP 503, member mismatch, inbox tool error, Codex disconnect');
   }
-  console.log('PASS loopback SDK login, PKCE/state, proof isolation, refresh rotation, same member pin, private file credentials; helper delay '+wait+'ms');
-}catch(e){console.error('FAIL isolated OAuth',e.inboxStage??'setup',errorLabel?'test server rejected request':'');process.exitCode=1;}
+  console.log('PASS '+origin+' loopback login, PKCE, issuer, refresh and profile isolation; helper delay '+wait+'ms');
+}catch(e){console.error('FAIL isolated OAuth',e.inboxStage??'setup',errorLabel?'test server rejected request':e.message);process.exitCode=1;}
 finally{globalThis.fetch=network;await first?.close();await second?.close();forget(state);state.db.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(d,{recursive:true,force:true});}

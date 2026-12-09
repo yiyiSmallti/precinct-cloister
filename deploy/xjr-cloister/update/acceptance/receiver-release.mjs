@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { generateKeyPairSync, createHash, randomBytes, verify } from 'node:crypto'
+import { generateKeyPairSync, createHash, randomBytes, sign, verify } from 'node:crypto'
 import { mkdir, writeFile, readFile, rename, stat, unlink, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -22,6 +22,7 @@ const activation = join(root, 'update/activation.json')
 const current = join(root, 'update/state/current.json')
 const keyPath = join(root, 'update/secret/receiver-release-ed25519.pem')
 const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+const receiverTrust = {repo:'receiver-test/releases', publicKey:publicKey.export({type:'spki',format:'pem'})}
 const orgKey = generateKeyPairSync('ed25519').publicKey.export({ format: 'pem', type: 'spki' })
 const digest = data => createHash('sha256').update(data).digest('hex')
 const publish = async (status = 'healthy') => JSON.parse((await run(python,
@@ -29,7 +30,7 @@ const publish = async (status = 'healthy') => JSON.parse((await run(python,
 const pending = { directory: join(root, 'unused') }
 const images = { project: { ref: 'fixture/project', id: 'sha256:fixture' } }
 const limit = 2 * 1024 * 1024
-const old = Buffer.alloc(limit, 0xa1), next = Buffer.alloc(limit, 0xb2)
+const old = await readFile(join(root, 'old.tar.gz')), next = await readFile(join(root, 'next.tar.gz'))
 const oldSha = digest(old), nextSha = digest(next)
 const identity = (n, phase = 'healthy') => ({ tag: 'v0.1.' + n, commit: String(n).repeat(40), release_id: n, phase })
 
@@ -40,7 +41,8 @@ async function replace(path, data) {
 }
 const save = (path, value) => replace(path, JSON.stringify(value))
 const accepted = (n, sha) => ({ current: { ...identity(n), images, files: { 'receivers/cloister-agent-clients.tar.gz': sha } } })
-const projectBase = 'http://127.0.0.1:18085'
+const publicBoard = 'https://receiver.fixture.invalid'
+let projectBase
 const receiverPath = '/v1/project/receivers/'
 const boardCookie = ['cloister', 'board'].join('_')
 function read(path, as = session[0]) {
@@ -57,7 +59,7 @@ function checkSignature(envelope, n, sha) {
   const raw = Buffer.from(envelope.payload, 'base64')
   assert.ok(verify(null, raw, publicKey, Buffer.from(envelope.signature, 'base64')))
   const { phase: _phase, ...id } = identity(n)
-  assert.deepEqual(JSON.parse(raw), { schema: 1, repo: 'yiyiSmallti/precinct-cloister', ...id, sha256: sha, size: limit })
+  assert.deepEqual(JSON.parse(raw), { schema: 1, repo: receiverTrust.repo, ...id, sha256: sha, size: limit })
 }
 function checkPackage(value, sha) {
   assert.deepEqual(Object.keys(value), ['data'])
@@ -69,8 +71,8 @@ function checkPackage(value, sha) {
 const oauthDb = new DatabaseSync(':memory:')
 const secretDir = join(root, 'oauth')
 const oauthKey = randomBytes(32)
-const app = buildApp(db, { tokenKeyPem: orgKey, orgId: 'fixture', webBoardUrl: projectBase,
-  serviceToken: randomBytes(32).toString('base64url'), receiverArchive: archive })
+const app = buildApp(db, { tokenKeyPem: orgKey, orgId: 'fixture', webBoardUrl: publicBoard,
+  serviceToken: randomBytes(32).toString('base64url'), receiverArchive: archive, receiverTrust })
 let mcp
 try {
   await migrate(db)
@@ -85,8 +87,9 @@ try {
   }
   for (const directory of ['receivers', 'update/state', 'update/secret', 'oauth'])
     await mkdir(join(root, directory), { recursive: true, mode: 0o700 })
+  await save(join(root,'update/config.json'), {repo:receiverTrust.repo})
   await writeFile(join(secretDir, 'oauth-key'), oauthKey, { mode: 0o600 })
-  await app.listen({ port: 18085, host: '127.0.0.1' })
+  projectBase = await app.listen({ port: 0, host: '127.0.0.1' })
   const mcpApp = createApp({ database: oauthDb, secretDir, projectUrl: projectBase })
   mcp = mcpApp.listen(0, '127.0.0.1')
   await new Promise((resolve, reject) => mcp.once('listening', resolve).once('error', reject))
@@ -151,6 +154,13 @@ try {
   assert.equal(await publish(), true)
   assert.deepEqual(await readFile(manifest), first)
   checkSignature(JSON.parse(first), 1, oldSha)
+  const differentSigner = generateKeyPairSync('ed25519').privateKey
+  const foreign = JSON.parse(first)
+  foreign.signature = sign(null, Buffer.from(foreign.payload, 'base64'), differentSigner).toString('base64')
+  await replace(manifest, JSON.stringify(foreign))
+  await expect(503, read('release'))
+  await replace(manifest, first)
+
   console.log('PASS host receipts, missing key, archive mismatch, Ed25519 pin and idempotent backfill')
 
   const listed = await (await rpc('tools/list')).json()
@@ -175,13 +185,16 @@ try {
   assert.equal(link.filename, 'cloister-agent-clients.tar.gz')
   assert.ok(Date.parse(link.expires_at) > Date.now() && Date.parse(link.expires_at) <= Date.now() + 300000)
   const download = new URL(link.url)
-  assert.equal(download.origin, projectBase)
+  assert.equal(download.origin, publicBoard)
   assert.equal(download.pathname, receiverPath + 'download')
   assert.equal(download.search, '')
   assert.equal(download.href.includes(session[0]), false)
   assert.match(link.download_token, /^[A-Za-z0-9_-]+$/)
   function downloadPackage({ url, download_token }, credential = download_token) {
-    return fetch(url, { redirect: 'error', headers: { authorization: 'Bearer ' + credential } })
+    const destination = new URL(url)
+    assert.equal(destination.origin, publicBoard)
+    return fetch(projectBase + destination.pathname + destination.search,
+      { redirect: 'error', headers: { authorization: 'Bearer ' + credential } })
   }
   // The agent can retrieve binary bytes without carrying its OAuth token or the browser cookie.
   const fetched = await downloadPackage(link)

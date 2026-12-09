@@ -1,6 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ReadResourceRequestSchema, SubscribeRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { decisionURL, loadInstance } from '../../agent-inbox/instance.mjs';
 
 export const uri = 'cloister://qa/dispatch/current';
 export const id = '178b32d8-1cee-4dae-9e44-2116ee6ff121';
@@ -25,7 +26,7 @@ export async function runResource() {
     if (params.uri !== uri || !available) throw Error('Unknown resource');
     const offer = {
       id, generation: 7, phase: 'offer', title: privateTitle, body: privateBody,
-      decision_url: `https://xjrckj.com:18081/board/dispatch/${id}/${receiver}`
+      decision_url: decisionURL(loadInstance().publicOrigin, id, receiver)
     };
     return {contents: [{uri, mimeType: 'application/json', text: JSON.stringify(offer)}]};
   });

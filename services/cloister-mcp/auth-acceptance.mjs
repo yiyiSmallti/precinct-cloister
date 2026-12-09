@@ -20,9 +20,11 @@ import { startCloud } from '../../e2e/cloud-env.ts';
 import { TemporarilyUnavailableError } from '@modelcontextprotocol/sdk/server/auth/errors.js';
 import { createApp } from './server.mjs';
 import { installAuth } from './auth.mjs';
+import { instance } from '../gitea-mcp/instance.mjs';
 
+const {publicOrigin:origin}=instance();
+const resource=origin+'/cloister-mcp',issuer=resource+'/oauth';
 const work=await mkdtemp('/tmp/cloister-member-auth-');
-const origin='https://xjrckj.com:18081',resource=origin+'/cloister-mcp',issuer=resource+'/oauth';
 const finish='/cloister-mcp/oauth/finish';
 const callback='http://127.0.0.1:43567/callback';
 const nativeCallback='com.example.cloister-acceptance:/oauth/callback';

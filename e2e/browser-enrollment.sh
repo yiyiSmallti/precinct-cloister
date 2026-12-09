@@ -41,7 +41,7 @@ trap 'exit 143' TERM
 mkdir -p "$stage/services/cloister-mcp" "$stage/services/gitea-mcp"
 ln -s "$mcp/npm/node_modules" "$stage/node_modules"
 cp "$mcp/"*.mjs "$stage/services/cloister-mcp/"
-cp "$repo/services/gitea-mcp/oauth-store.mjs" "$stage/services/gitea-mcp/"
+cp "$repo/services/gitea-mcp/oauth-store.mjs" "$repo/services/gitea-mcp/instance.mjs" "$repo/services/gitea-mcp/site-fingerprint.mjs" "$stage/services/gitea-mcp/"
 
 env -i PATH="$PATH" LC_ALL=C "$pg_bin/initdb" -D "$stage/pg" -A trust -U enrollment --no-locale --encoding=UTF8 >"$stage/initdb.log" 2>&1 || {
   printf 'Temporary PostgreSQL initialization failed.\n' >&2
@@ -54,4 +54,5 @@ env -i PATH="$PATH" LC_ALL=C "$pg_bin/pg_ctl" -D "$stage/pg" -l "$stage/postgres
   fi
   exit 1
 }
-env -i PATH="$PATH" node "$repo/e2e/browser-enrollment.mjs" "$stage" "$@"
+env -i PATH="$PATH" CLOISTER_INSTANCE_FILE="$repo/deploy/xjr-cloister/instance.json" \
+  node "$repo/e2e/browser-enrollment.mjs" "$stage" "$@"

@@ -86,7 +86,7 @@ async function tools(member, session) {
       try { return {content:[{type:'text',text:JSON.stringify(await handler(args))}]} }
       catch (err) { return {isError:true,content:[{type:'text',text:err instanceof ProjectError ? err.message : 'unexpected'}]} }
     })
-  }})
+  }}, api)
   await server.connect(a); await client.connect(b)
   return (name, arguments_ = {}) => client.callTool({ name:'cloister_directory_'+name, arguments:arguments_ })
 }
