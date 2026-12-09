@@ -24,7 +24,7 @@
 | POST | `/v1/access/export` | none | `api#/$defs/refresh_request` | 已退出的成员取回自己的导出：`{ org_user_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）。凭据是**随这次退出被撤销的设备**手里最后一个（未用过的）refresh_token；别的设备、还在组织里的成员、没有导出，一律 404；令牌不认识或已用过 401 |
 | POST | `/v1/access/export/workspace` | none | `api#/$defs/refresh_request` | 同上，返回编排器上 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar；导出里没有则 404 |
 | GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
-| GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match: "<policy_version>"` → 304 |
+| GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match` → 304：回传上次响应的 `ETag` 原值（1.12.0 起 ETag 不透明，除策略版本外还随成员声明公钥变化；只带 `"<policy_version>"` 的旧客户端总拿到完整策略） |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
 | POST | `/v1/access/gateway-token` | org | `api#/$defs/gateway_token_request` | `api#/$defs/gateway_token_grant`；工作区未登记 404；策略关了本机执行或本机组织工作区 403 `forbidden` |
 | POST | `/v1/access/bot-gateway-token` | org | — | `api#/$defs/bot_gateway_token_grant`（1.5.0）：成员在这台设备上的日常 bot 引擎用（组织成员的 bot 工作区归组织，模型调用同样经组织网关）；不带工作区，分级固定 internal，解析出的网关上下文没有 `workspace_id`；策略关了本机执行（`executors.local.enabled: false`）403 `forbidden` |

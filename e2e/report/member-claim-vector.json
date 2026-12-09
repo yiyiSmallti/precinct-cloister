@@ -1,18 +1,18 @@
 {
   "note": "A member claim Cloister signed in e2e/member-claim.ts, with the key the policy snapshot carried: Alcove verifies it at iat.",
   "member_claim_keys": [
-    "SfHxD5bklsxkpYbxwFcjUR+Q/mBgnkFnGBi27AFfiTU="
+    "o196xK+7RT8FSYkvfS0IGMp0DToPQlPIpz8p0WyMD14="
   ],
-  "claim": "mc1.eyJ2IjoxLCJpc3MiOiJjbG9pc3RlciIsIm9yZ19pZCI6Im9yZ19lMmUiLCJvcmdfdXNlcl9pZCI6InpoYW5nc2FuIiwiZGV2aWNlX2lkIjoiZGV2XzE5ZjIzNmUyZjBhNTc1ZDI5OWE3IiwibWVzaF9kZXZpY2VfaWQiOiJtZXNoLWxhcHRvcC0wMDAxIiwibWVzaF9wdWJsaWNfa2V5IjoiZ1UzNDBIT2hTZGJoU2xmN0wrbjlicGpaaUVpWldoaG1VOE5YRExDMFlVRT0iLCJpYXQiOjE3OTY3ODA2ODIsImV4cCI6MTc5Njc4NDI4Mn0.BYMmo18f5OnueDJZLLJGV9jaMDtx8KCTUYcSuQHtWM8CnKNOQ3bHbcEYGZccAwuZgtbgo9L0cOiZooqDgufICg",
+  "claim": "mc1.eyJ2IjoxLCJpc3MiOiJjbG9pc3RlciIsIm9yZ19pZCI6Im9yZ19lMmUiLCJvcmdfdXNlcl9pZCI6InpoYW5nc2FuIiwiZGV2aWNlX2lkIjoiZGV2Xzc2MzYyMmJjYmI3Nzk4OTNhYzBjIiwibWVzaF9kZXZpY2VfaWQiOiJtZXNoLWxhcHRvcC0wMDAxIiwibWVzaF9wdWJsaWNfa2V5IjoidkRoNUR1amFHVHNWdGZBQnlkUVZRd3ErT3B3SWUrOFJhZzZwQ1o3NW13Yz0iLCJpYXQiOjE3OTY3ODM0NDQsImV4cCI6MTc5Njc4NzA0NH0.XVFU770Igx58U37ON3I6ijNKIpSNf2rNlHbPTIns_F1EQ6K86AMvwzsFFbbgCEZVpXVNQodGsVgLhVDpduqrBA",
   "payload": {
     "v": 1,
     "iss": "cloister",
     "org_id": "org_e2e",
     "org_user_id": "zhangsan",
-    "device_id": "dev_19f236e2f0a575d299a7",
+    "device_id": "dev_763622bcbb779893ac0c",
     "mesh_device_id": "mesh-laptop-0001",
-    "mesh_public_key": "gU340HOhSdbhSlf7L+n9bpjZiEiZWhhmU8NXDLC0YUE=",
-    "iat": 1796780682,
-    "exp": 1796784282
+    "mesh_public_key": "vDh5DujaGTsVtfABydQVQwq+OpwIe+8Rag6pCZ75mwc=",
+    "iat": 1796783444,
+    "exp": 1796787044
   }
 }

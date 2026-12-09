@@ -48,6 +48,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   const contracts = loadContracts()
   const signer = new TokenSigner(cfg.signingKeyPem)
   const claimKey = rawPublicKey(signer.publicKey)
+  // The policy's ETag names the claim key too (API 1.12.0): a device that cached the policy before it carried
+  // member_claim_keys, or before the signing key changed, gets the whole policy instead of a 304.
+  const policyTag = (version: number) => `"${version}-k${sha256(claimKey).slice(0, 12)}"`
 
   const body = <T = any>(req: FastifyRequest, ref: string): T => {
     const r = contracts.validate(ref, req.body ?? {})
@@ -355,8 +358,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.get('/v1/access/policy', async (req, reply) => {
     const a = await orgAuth(req)
     const snap = await snapshot(db, cfg.orgId, { org_user_id: a.user, department: a.department })
-    reply.header('etag', `"${snap.policy_version}"`)
-    if (req.headers['if-none-match'] === `"${snap.policy_version}"`) return reply.code(304).send()
+    const tag = policyTag(snap.policy_version)
+    reply.header('etag', tag)
+    if (req.headers['if-none-match'] === tag) return reply.code(304).send()
     // The keys member claims are checked with (POST /v1/access/member-claim) come with the policy: the device
     // fetched it over its org_token, so they are the organisation's.
     return { ...snap, member_claim_keys: [claimKey] }

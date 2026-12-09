@@ -5,6 +5,8 @@
 //
 // Ways this could look right while being wrong, and the step that rules each out:
 //   - a claim nobody can check → the policy snapshot carries the key, and the claim verifies with it alone;
+//   - a device that cached the policy before the key came with it never seeing the key → the ETag names the key, so
+//     the old ETag gets the whole policy;
 //   - a claim that says more or less than the device it went to → its payload names the org, the member, the
 //     Cloister device and the mesh identity asked for, and expires after CLOISTER_MEMBER_CLAIM_TTL_S;
 //   - one device claiming for any Alcove it likes → the first claim binds the mesh identity, another is 409, and a
@@ -59,6 +61,13 @@ try {
   const keys: string[] = pol.json?.member_claim_keys ?? []
   step('策略快照带上签成员声明用的公钥 member_claim_keys（32 字节 Ed25519，base64），符合契约',
     pol.status === 200 && conforms('policy', pol.json) && keys.length === 1 && Buffer.from(keys[0], 'base64').length === 32, pol.json?.member_claim_keys)
+  // A device that cached the policy before 1.12.0 polls with the bare version as its ETag; it must not get a 304
+  // that leaves it without member_claim_keys. The ETag this answer gave is what a current device sends back.
+  const etag = pol.headers.get('etag') ?? ''
+  const before = await call('GET', `${env.access}/v1/access/policy`, { token: laptop.token, headers: { 'if-none-match': `"${pol.json?.policy_version}"` } })
+  const same = await call('GET', `${env.access}/v1/access/policy`, { token: laptop.token, headers: { 'if-none-match': etag } })
+  step('策略的 ETag 随签声明的公钥变：只带版本号的旧 ETag 拿到完整策略和公钥，回传这次的 ETag 才是 304',
+    etag !== `"${pol.json?.policy_version}"` && before.status === 200 && before.json?.member_claim_keys?.[0] === keys[0] && same.status === 304, [etag, before.status, same.status])
 
   const m1 = 'mesh-laptop-0001', k1 = meshKey()
   const t0 = Math.floor(Date.now() / 1000)

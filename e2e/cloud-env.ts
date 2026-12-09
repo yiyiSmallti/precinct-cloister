@@ -52,8 +52,8 @@ export function writeReport(file: string, title: string, artifacts: string) {
 }
 
 // ---------- HTTP ----------
-export async function call(method: string, url: string, opts: { token?: string; body?: unknown; raw?: Buffer } = {}) {
-  const headers: Record<string, string> = {}
+export async function call(method: string, url: string, opts: { token?: string; body?: unknown; raw?: Buffer; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { ...opts.headers }
   if (opts.token) headers.authorization = `Bearer ${opts.token}`
   let payload: BodyInit | undefined
   if (opts.raw) { headers['content-type'] = 'application/octet-stream'; payload = new Uint8Array(opts.raw) }
