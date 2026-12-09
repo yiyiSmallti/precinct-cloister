@@ -52,7 +52,7 @@ function vault(state,operation,value){
     if(verifyFile(path))unlinkSync(path);
     return;
   }
-  if(backend!=='keychain' || process.platform!=='darwin')throw Error('Select --credential-store file explicitly on Linux');
+  if(backend!=='keychain' || process.platform!=='darwin')throw Error('Select --credential-store file explicitly on Linux or Windows');
   const p=spawnSync(keychainHelper,[operation,state.receiver],{
     ...(value && {input:JSON.stringify(value)}),stdio:['pipe','pipe','ignore'],encoding:'utf8',timeout:60000
   });
@@ -92,11 +92,18 @@ async function callback(expected,issuer) {
 }
 
 function launchBrowser(url,helper) {
-  if(!helper)return spawn(process.platform==='darwin'?'/usr/bin/open':'xdg-open',[url.href],{stdio:'ignore'});
+  if(!helper) {
+    if(process.platform==='win32') return spawn('rundll32.exe',['url.dll,FileProtocolHandler',url.href],{stdio:'ignore'});
+    return spawn(process.platform==='darwin'?'/usr/bin/open':'xdg-open',[url.href],{stdio:'ignore'});
+  }
   if(!isAbsolute(helper))throw Error('Expected absolute helper path');
   const st=lstatSync(helper);
-  if(!st.isFile() || st.uid!==process.getuid() || st.mode&0o022)throw Error('Untrusted login helper');
-  const child=spawn(helper,[],{stdio:['pipe','ignore','ignore'],env:{HOME:process.env.HOME,PATH:process.env.PATH,LANG:process.env.LANG??'en_US.UTF-8'}});
+  if(!st.isFile() || (process.platform!=='win32' && (st.uid!==process.getuid() || st.mode&0o022)))throw Error('Untrusted login helper');
+  const env={HOME:process.env.HOME,PATH:process.env.PATH,LANG:process.env.LANG??'en_US.UTF-8',
+    ...(process.platform==='win32' ? {USERPROFILE:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,SystemRoot:process.env.SystemRoot} : {})};
+  const cmd=process.platform==='win32' && /\.(?:mjs|cjs|js)$/i.test(helper)?process.execPath:helper;
+  const args=cmd===process.execPath?[helper]:[];
+  const child=spawn(cmd,args,{stdio:['pipe','ignore','ignore'],env});
   child.stdin.on('error',()=>{});
   child.stdin.end(JSON.stringify({purpose:'receiver_login',authorization_url:url.href})+'\n');
   return child;

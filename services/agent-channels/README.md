@@ -27,12 +27,14 @@ QA 使用合成事件和临时目录，输出只包含断言结果。Claude 的 
 
 Claude Code 和 Pi 共用桌面收件端的正式版更新。在线时，收件轮询在当前宿主会话内切换版本，保留已展示通知和等待确认的状态。宿主启动器与界面扩展的修改会在下次正常启动时加载。原有 profile、conversation 和可执行文件路径继续有效。旧版本首次接入见[桌面收件端的原地升级说明](../agent-inbox/README.md#已安装-v010-或-v011)。
 
-将看板下载的目录展开，保持 `agent-inbox/` 和 `agent-channels/` 并排。需要 Node.js 24、npm、已安装的宿主 CLI、终端和可访问的浏览器。macOS 的共享接收器安装会用 Xcode Command Line Tools 编译钥匙串辅助程序。登录使用被允许接单的本人 Cloister 账号。
+将看板下载的目录展开，保持 `agent-inbox/` 和 `agent-channels/` 并排。需要 Node.js 24、npm、已安装的宿主与可访问的浏览器，支持 macOS / Linux / Windows。macOS 的共享接收器安装会用 Xcode Command Line Tools 编译钥匙串辅助程序。登录使用被允许接单的本人 Cloister 账号。
 
 ```sh
-./agent-inbox/install.sh
-./agent-channels/install.sh
+node ./agent-inbox/install.mjs
+node ./agent-channels/install.mjs
 ```
+
+如需在后台持续自动收件，请在**征得用户明确同意后**使用 `node ./agent-inbox/service.mjs install --profile <profile>` 添加到当前用户的系统启动项 / 系统服务（Windows 计划任务、macOS LaunchAgent 或 Linux systemd --user）。
 
 每个接收对话选用独立 profile 和 conversation。示例中的绝对路径用实际解包位置、CLI 路径和工作目录替换。
 
@@ -59,6 +61,7 @@ Pi 使用临时会话。Claude 的正式启动器生成只供该次启动使用�
 ```text
 README.md
 install.sh
+install.mjs
 run-pi.sh
 run-claude.sh
 run-agy.sh

@@ -11,11 +11,20 @@ const loopbackHost = /^(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/;
 
 export function resolveAgyConfig(env = process.env) {
   let fileConfig = {};
-  const configPath = env.CLOISTER_AGY_CONFIG || join(homedir(), '.config', 'cloister-agy-ls.json');
-  try {
-    const raw = JSON.parse(readFileSync(configPath, 'utf8'));
-    if (raw && typeof raw === 'object') fileConfig = raw;
-  } catch {}
+  const candidates = env.CLOISTER_AGY_CONFIG
+    ? [env.CLOISTER_AGY_CONFIG]
+    : [
+        ...(process.platform === 'win32' && env.LOCALAPPDATA
+          ? [join(env.LOCALAPPDATA, 'Cloister Agent Inbox', 'agy-ls.json')]
+          : []),
+        join(homedir(), '.config', 'cloister-agy-ls.json')
+      ];
+  for (const configPath of candidates) {
+    try {
+      const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+      if (raw && typeof raw === 'object') { fileConfig = raw; break; }
+    } catch {}
+  }
   const address = (env.ANTIGRAVITY_LS_ADDRESS || fileConfig.address || '').trim();
   const csrfToken = (env.ANTIGRAVITY_CSRF_TOKEN || fileConfig.csrfToken || '').trim();
   const projectId = (env.CLOISTER_AGY_PROJECT_ID || env.ANTIGRAVITY_PROJECT_ID || fileConfig.projectId || '').trim();

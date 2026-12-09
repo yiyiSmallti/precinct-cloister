@@ -13,8 +13,12 @@ export class StdioAdapter {
       data.text=promptFor(e);
       if(e.phase==='start')data.task=task;
     }
-    const p=spawn(this.executable,[],{stdio:['pipe','pipe','ignore'],env:{
-      HOME:process.env.HOME,PATH:process.env.PATH,LANG:process.env.LANG??'en_US.UTF-8'
+    const isWin=process.platform==='win32';
+    const cmd=isWin && /\.(?:mjs|cjs|js)$/i.test(this.executable)?process.execPath:this.executable;
+    const args=cmd===process.execPath?[this.executable]:[];
+    const p=spawn(cmd,args,{stdio:['pipe','pipe','ignore'],env:{
+      HOME:process.env.HOME,PATH:process.env.PATH,LANG:process.env.LANG??'en_US.UTF-8',
+      ...(isWin ? {USERPROFILE:process.env.USERPROFILE,LOCALAPPDATA:process.env.LOCALAPPDATA,APPDATA:process.env.APPDATA,SystemRoot:process.env.SystemRoot,COMSPEC:process.env.COMSPEC} : {})
     }});
     return new Promise((resolve,reject)=>{
       let text='',size=0;

@@ -16,6 +16,7 @@ const updates = inbox.receiverUpdates();
 methods(updates, ['atBoundary', 'check', 'disconnect', 'close']);
 methods(updates.core, ['cycle', 'connectRemote', 'createAdapter']);
 methods(await load('agent-inbox/update.mjs'), ['activeInstall', 'checkForUpdate']);
+methods(await load('agent-inbox/service.mjs'), ['describeServicePlan', 'installService', 'uninstallService', 'serviceStatus']);
 if (process.argv[2]) {
   const {releasePublicKey} = await load('agent-inbox/release-key.mjs');
   const key = createPublicKey(releasePublicKey).export({type: 'spki', format: 'der'});
