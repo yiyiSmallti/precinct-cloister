@@ -75,6 +75,8 @@ export interface Config {
     groupPerMin: number
     /** The app's name in group chats; a message with @<name> is marked as addressed to the org bot. */
     botName?: string
+    /** When true, never send proactive pushes to WeCom (only reply to inbound user messages). */
+    silentProactive: boolean
   }
 }
 
@@ -132,7 +134,8 @@ export function loadConfig(env = process.env): Config {
       heldRecheckS: Number(env.WECOM_HELD_RECHECK_S ?? 60),
       sendTimeoutS: Number(env.WECOM_SEND_TIMEOUT_S ?? 120),
       groupPerMin: Number(env.WECOM_GROUP_PER_MIN ?? 60),
-      botName: env.WECOM_BOT_NAME || undefined
+      botName: env.WECOM_BOT_NAME || undefined,
+      silentProactive: env.WECOM_SILENT_PROACTIVE === 'true'
     } : undefined
   }
 }

@@ -36,6 +36,7 @@
     "e2e:wecom-binding": "npm run wecom-binding -w @precinct/cloister-e2e",
     "e2e:wecom-auto-provision": "npm run wecom-auto-provision -w @precinct/cloister-e2e",
     "e2e:wecom-bot-auth": "npm run wecom-bot-auth -w @precinct/cloister-e2e",
+    "e2e:wecom-profiles": "npm run wecom-profiles -w @precinct/cloister-e2e",
     "e2e:c7": "npm run c7 -w @precinct/cloister-e2e",
     "watchdog": "npm start -w @precinct/cloister-watchdog",
     "e2e:c6": "npm run c6 -w @precinct/cloister-e2e",

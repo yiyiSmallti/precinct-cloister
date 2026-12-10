@@ -464,6 +464,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
   let wecom: WecomChannel | undefined
   if (cfg.wecom) {
     const ch = wecom = new WecomChannel({ cfg, db, log: m => app.log.info(m), onText: bot.wecomText, onAction: bot.wecomAction,
+      onDeliver: bot.wecomDeliver,
       onGroupText: async m => { await bot.wecomGroupText(m, { perMin: cfg.wecom!.groupPerMin, botName: cfg.wecom!.botName }) } })
     bot.attachWecom(ch)
   }

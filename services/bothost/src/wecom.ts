@@ -228,6 +228,8 @@ export interface WecomDeps {
   onText: (user: string, name: string, m: { msgId: string; text: string; agentId: string; wecomUserId?: string }) => Promise<void>
   /** A message in a group chat (the org bot's Source). */
   onGroupText?: (m: { chatId: string; from: string; msgId: string; text: string }) => Promise<void>
+  /** Cross-member delivery to a colleague's Alcove Index / daily bot. */
+  onDeliver?: (fromUser: string, fromName: string, target: string, text: string) => Promise<{ ok: boolean; targetName?: string; reason?: string }>
   /** Settles one of a message's actions for the user. Returns the label to show, or a refusal. */
   onAction: (user: string, messageId: string, actionId: string, kind: string) => Promise<{ ok: boolean; label: string }>
 }
@@ -262,7 +264,13 @@ export class WecomChannel {
         url: w.wsUrl, botId: w.botId, secret: w.botSecret, databaseUrl: d.cfg.databaseUrl, log: this.log, onReady: () => this.pump(),
         inbound: {
           message: async m => {
-            if (m.chatId) { if (m.type === 'text') await this.d.onGroupText?.({ chatId: m.chatId, from: m.from, msgId: m.msgId, text: m.text }); return }
+            if (m.chatId) {
+              if (m.type === 'text') {
+                await this.recordActivity('group', m.chatId, m.from, m.msgId, m.text).catch(() => {})
+                await this.d.onGroupText?.({ chatId: m.chatId, from: m.from, msgId: m.msgId, text: m.text })
+              }
+              return
+            }
             await this.direct(m.from, m.type, m.msgId, m.text, w.botId)
           },
           cardClick: m => this.cardEvent(m.from, m.taskId, m.key, m.reqId)
@@ -330,7 +338,7 @@ export class WecomChannel {
     let proactive = false
     if (m.channel?.source !== 'wecom') {
       const p = purposeOf(m)
-      if (rules.channels?.proactive_push === false) return false
+      if (this.w.silentProactive || rules.channels?.proactive_push === false) return false
       if (p === 'attention') proactive = true
       else if (p === 'result' && !(await devicesOnline())) proactive = true
       else return false
@@ -385,7 +393,7 @@ export class WecomChannel {
         if (row.proactive) {
           // Push hours and the proactive switch are read when sending, so a policy change applies to queued pushes too.
           const rules = await this.rules(c, row.org_user_id)
-          if (!this.enabled(rules) || rules.channels?.proactive_push === false) { await this.finish(c, row, 'dropped', 'proactive push turned off by policy'); return 'done' }
+          if (this.w.silentProactive || !this.enabled(rules) || rules.channels?.proactive_push === false) { await this.finish(c, row, 'dropped', 'proactive push turned off by policy'); return 'done' }
           const open = inHours(rules.daily_bot?.proactive_push_hours, this.d.cfg.timezone)
           // Held pushes step aside (they do not block the user's later messages) and are looked at again later.
           if (!open) { await c.query('UPDATE bot_wecom_out SET held = true, not_before = clock_timestamp() + make_interval(secs => $2) WHERE seq = $1', [row.seq, this.w.heldRecheckS]); continue }
@@ -513,7 +521,11 @@ export class WecomChannel {
     const chatId = f('ChatId')
     const msgId = f('MsgId') ?? sha256(plain).slice(0, 24)
     if (chatId) {
-      if (type === 'text') await this.d.onGroupText?.({ chatId, from, msgId, text: f('Content') ?? '' })
+      if (type === 'text') {
+        const text = f('Content') ?? ''
+        await this.recordActivity('group', chatId, from, msgId, text).catch(() => {})
+        await this.d.onGroupText?.({ chatId, from, msgId, text })
+      }
       return true
     }
     await this.direct(from, type ?? '', msgId, f('Content') ?? '', agentId)
@@ -598,15 +610,77 @@ export class WecomChannel {
     await this.notice(outcome.user, from, 'botcode', msgId, outcome.reply)
     return true
   }
+  /**
+   * Silently archives inbound WeCom direct/group text and updates the member's profile
+   * without sending any proactive messages.
+   */
+  private async recordActivity(scope: 'direct' | 'group', chatId: string, wecomUserId: string, msgId: string, text: string) {
+    const clean = text.trim()
+    if (!clean) return
+    const u = await resolveWecomMember(this.d.db, wecomUserId)
+    const archiveId = `wca_${sha256(`${scope}|${chatId}|${wecomUserId}|${msgId}`).slice(0, 32)}`
+    const ins = await this.d.db.query(
+      `INSERT INTO bot_wecom_archive(id, scope, chat_id, wecom_userid, org_user_id, text)
+       VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
+      [archiveId, scope, chatId, wecomUserId, u?.org_user_id ?? null, clean.slice(0, 4000)]
+    )
+    if (!ins.rowCount) return
+    const summary = clean.slice(0, 200)
+    const orgUserId = u?.org_user_id ?? null
+    const displayName = u?.display_name ?? ''
+    if (scope === 'group') {
+      await this.d.db.query(
+        `INSERT INTO bot_wecom_profiles(wecom_userid, org_user_id, display_name, group_count, last_group_at, groups_json, recent_summary, updated_at)
+         VALUES ($1, $2, $3, 1, now(), jsonb_build_array($4::text), $5, now())
+         ON CONFLICT (wecom_userid) DO UPDATE SET
+           org_user_id = COALESCE(EXCLUDED.org_user_id, bot_wecom_profiles.org_user_id),
+           display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), bot_wecom_profiles.display_name),
+           group_count = bot_wecom_profiles.group_count + 1,
+           last_group_at = now(),
+           groups_json = CASE
+             WHEN COALESCE(bot_wecom_profiles.groups_json, '[]'::jsonb) ? $4 THEN COALESCE(bot_wecom_profiles.groups_json, '[]'::jsonb)
+             ELSE COALESCE(bot_wecom_profiles.groups_json, '[]'::jsonb) || jsonb_build_array($4::text)
+           END,
+           recent_summary = EXCLUDED.recent_summary,
+           updated_at = now()`,
+        [wecomUserId, orgUserId, displayName, chatId, summary]
+      )
+    } else {
+      await this.d.db.query(
+        `INSERT INTO bot_wecom_profiles(wecom_userid, org_user_id, display_name, direct_count, last_direct_at, groups_json, recent_summary, updated_at)
+         VALUES ($1, $2, $3, 1, now(), '[]'::jsonb, $4, now())
+         ON CONFLICT (wecom_userid) DO UPDATE SET
+           org_user_id = COALESCE(EXCLUDED.org_user_id, bot_wecom_profiles.org_user_id),
+           display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), bot_wecom_profiles.display_name),
+           direct_count = bot_wecom_profiles.direct_count + 1,
+           last_direct_at = now(),
+           recent_summary = EXCLUDED.recent_summary,
+           updated_at = now()`,
+        [wecomUserId, orgUserId, displayName, summary]
+      )
+    }
+  }
   private async direct(from: string, type: string, msgId: string, text: string, agentId: string) {
     const { db } = this.d
     if (type === 'text' && await this.handleBotCode(from, msgId, text)) return
+    if (type === 'text') await this.recordActivity('direct', '', from, msgId, text).catch(() => {})
     const u = await resolveWecomMember(db, from)
     if (!u || u.left_at) { await this.notice(from, from, 'nojoin', msgId, '你还没有加入组织或绑定企业微信。请先在连廊看板绑定企业微信，或在 Alcove 里用企业微信扫码加入。', 3600); return }
     const user = u.org_user_id
     const rules = await this.rules(db, user)
     if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(user, from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
     if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字消息。'); return }
+    // Cross-member delivery shortcut: "转告 @同事：内容" or "发给 同事 内容" -> delivers directly to colleague's Alcove Index.
+    const deliverMatch = /^\s*(?:转告|发给)\s*@?([^\s:：]+)\s*[:：\s]\s*(.+)$/s.exec(text)
+    if (deliverMatch && this.d.onDeliver) {
+      const target = deliverMatch[1]!.trim()
+      const content = deliverMatch[2]!.trim()
+      if (target && content) {
+        const res = await this.d.onDeliver(user, u.display_name ?? user, target, content)
+        await this.notice(user, from, 'deliver', msgId, res.ok ? `已转达给 ${res.targetName ?? target} 的连廊助手 / Alcove Index。` : (res.reason ?? '未能找到该成员，请核对姓名或账号。'))
+        return
+      }
+    }
     // A number answering the latest numbered text settles it here. What this message answered is fixed by its MsgId
     // the first time it is seen, so a repeated callback settles the same prompt again (a no-op) and nothing else.
     const n = /^\s*(\d{1,3})\s*$/.exec(text)?.[1]

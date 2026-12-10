@@ -555,6 +555,33 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   })
 
+  app.get('/v1/project/web/profiles', async (req, reply) => {
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    const rows = (await db.query(
+      `SELECT wecom_userid, org_user_id, display_name, direct_count, group_count,
+              last_direct_at, last_group_at, COALESCE(groups_json, '[]'::jsonb) AS groups, recent_summary, updated_at
+       FROM bot_wecom_profiles
+       ORDER BY updated_at DESC
+       LIMIT 200`
+    )).rows
+    return reply.header('cache-control', 'private, no-store').send({
+      profiles: rows.map((r: any) => ({
+        wecom_userid: r.wecom_userid,
+        org_user_id: r.org_user_id ?? null,
+        display_name: r.display_name || r.org_user_id || r.wecom_userid,
+        direct_count: Number(r.direct_count ?? 0),
+        group_count: Number(r.group_count ?? 0),
+        last_direct_at: r.last_direct_at ? new Date(r.last_direct_at).toISOString() : null,
+        last_group_at: r.last_group_at ? new Date(r.last_group_at).toISOString() : null,
+        groups: Array.isArray(r.groups) ? r.groups : [],
+        recent_summary: r.recent_summary ?? '',
+        updated_at: r.updated_at ? new Date(r.updated_at).toISOString() : null
+      }))
+    })
+  })
+
   app.get('/v1/project/web/agents', async (req, reply) => {
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
