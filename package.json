@@ -50,6 +50,7 @@
     "e2e:c9": "npm run c9 -w @precinct/cloister-e2e",
     "e2e:c10": "npm run c10 -w @precinct/cloister-e2e",
     "e2e:web-board": "npm run web-board -w @precinct/cloister-e2e",
+    "e2e:bound-agents": "npm run bound-agents -w @precinct/cloister-e2e",
     "e2e:c11": "npm run c11 -w @precinct/cloister-e2e",
     "e2e:c12": "npm run c12 -w @precinct/cloister-e2e"
   },

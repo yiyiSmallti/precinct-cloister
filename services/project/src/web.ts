@@ -281,6 +281,83 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   })
 
+  app.get('/v1/project/web/agents', async (req, reply) => {
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    const [receiversRes, devicesRes] = await Promise.all([
+      db.query(
+        `SELECT r.id,
+          split_part(r.binding, ':', 1) AS binding_type,
+          r.label,
+          r.kind,
+          r.created_at,
+          r.last_seen_at,
+          (r.last_seen_at > now() - interval '2 minutes') AS online,
+          (SELECT count(*)::int FROM project_assignment_offers o
+            WHERE o.receiver = r.id AND o.status IN ('accepted', 'running') AND o.expires_at > now()) AS active_offers
+         FROM project_dispatch_receivers r
+         WHERE r.owner_id = $1 AND r.revoked_at IS NULL
+         ORDER BY r.last_seen_at DESC, r.created_at DESC`,
+        [who.org_user_id]
+      ),
+      db.query(
+        `SELECT d.device_id, d.name, d.platform, d.client_version, d.state, d.registered_at, d.approved_at,
+          p.seen_at AS last_seen_at,
+          (p.seen_at IS NOT NULL AND p.seen_at > now() - interval '2 minutes') AS online
+         FROM devices d
+         LEFT JOIN device_presence p USING (device_id)
+         WHERE d.org_user_id = $1 AND d.state IN ('approved', 'pending')
+         ORDER BY d.registered_at DESC`,
+        [who.org_user_id]
+      )
+    ])
+    return reply.header('cache-control', 'private, no-store').send({
+      receivers: receiversRes.rows.map((r: any) => ({
+        id: r.id,
+        binding_type: r.binding_type,
+        label: r.label ?? null,
+        kind: r.kind ?? null,
+        created_at: r.created_at ? new Date(r.created_at).toISOString() : null,
+        last_seen_at: r.last_seen_at ? new Date(r.last_seen_at).toISOString() : null,
+        online: Boolean(r.online),
+        active_offers: Number(r.active_offers ?? 0)
+      })),
+      devices: devicesRes.rows.map((d: any) => ({
+        device_id: d.device_id,
+        name: d.name,
+        platform: d.platform,
+        client_version: d.client_version ?? null,
+        state: d.state,
+        registered_at: d.registered_at ? new Date(d.registered_at).toISOString() : null,
+        approved_at: d.approved_at ? new Date(d.approved_at).toISOString() : null,
+        last_seen_at: d.last_seen_at ? new Date(d.last_seen_at).toISOString() : null,
+        online: Boolean(d.online)
+      }))
+    })
+  })
+
+  app.delete('/v1/project/web/agents/receivers/:id', async (req, reply) => {
+    if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    const id = String((req.params as any).id ?? '')
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid receiver id' })
+    const revoked = await tx(db, async c => {
+      const r = await c.query(
+        'UPDATE project_dispatch_receivers SET revoked_at=now() WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL RETURNING id',
+        [id, who.org_user_id]
+      )
+      if (!r.rowCount) return false
+      await audit(c, { origin: 'project', actor: who.org_user_id, action: 'receiver.revoke', resource: 'receiver:' + id })
+      return true
+    })
+    if (!revoked) return reply.code(404).send({ error: 'not_found', message: 'receiver not found' })
+    return reply.code(204).send()
+  })
+
   app.post('/v1/project/web/logout', async (req, reply) => {
     if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
     const token = sessionToken(req)

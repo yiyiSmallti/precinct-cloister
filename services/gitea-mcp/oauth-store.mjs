@@ -150,6 +150,25 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
         .run(seal(grantLabel(row),upstream),row.id,row.refresh_hash,now());
     },
     revoke(id) { db.prepare('DELETE FROM oauth_grants WHERE id=?').run(id); },
+    revokeForUid(id, uid) {
+      return db.prepare('DELETE FROM oauth_grants WHERE id=? AND uid=? AND resource=?').run(id, uid, resource).changes > 0;
+    },
+    listGrants(uid) {
+      const rows = db.prepare(`SELECT g.id, g.client, g.expires, g.access_until, c.metadata
+        FROM oauth_grants g LEFT JOIN oauth_clients c ON c.id=g.client
+        WHERE g.uid=? AND g.resource=? AND g.expires>?
+        ORDER BY g.expires DESC`).all(uid, resource, now());
+      return rows.map(row => {
+        let clientName = 'Local MCP client';
+        try { const meta = row.metadata && JSON.parse(row.metadata); if (meta?.client_name) clientName = meta.client_name; } catch {}
+        return {
+          id: row.id,
+          client_id: row.client,
+          client_name: clientName,
+          expires_at: new Date(row.expires * 1000).toISOString()
+        };
+      });
+    },
     readAccess,
     resolveBearer(raw) {
       const entry=readAccess(raw);
