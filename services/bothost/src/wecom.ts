@@ -706,7 +706,7 @@ export class WecomChannel {
     const user = u.org_user_id
     const rules = await this.rules(db, user)
     if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(user, from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
-    if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字、语音、图文混排与转发聊天记录。'); return }
+    if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字消息。'); return }
     const archivedCustomer = await this.maybeArchiveCustomerRecord(from, user, msgId, text, meta).catch(e => {
       this.log(`wecom customer archive error: ${(e as Error).message}`)
       return null
