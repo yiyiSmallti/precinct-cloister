@@ -15,12 +15,27 @@ export function chromeBin() {
 }
 export async function startChrome(shots: string) {
   const folder = basename(shots)
-  const dir = mkdtempSync(join(tmpdir(), 'sessions-board-chrome-'))
-  const proc: ChildProcess = spawn(chromeBin(), ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--lang=zh-CN', '--force-color-profile=srgb', '--hide-scrollbars',
-    ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'about:blank'], { stdio: 'ignore' })
-  const portFile = join(dir, 'DevToolsActivePort')
-  for (let i = 0; i < 150 && !existsSync(portFile); i++) await sleep(100)
+  const launch = async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sessions-board-chrome-'))
+    const args = [
+      '--headless=new', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
+      '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--lang=zh-CN', '--force-color-profile=srgb', '--hide-scrollbars',
+      ...(process.env.CI || process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+      'about:blank'
+    ]
+    const proc: ChildProcess = spawn(chromeBin(), args, { stdio: 'ignore' })
+    const portFile = join(dir, 'DevToolsActivePort')
+    for (let i = 0; i < 300 && !existsSync(portFile) && proc.exitCode === null; i++) await sleep(100)
+    if (!existsSync(portFile)) {
+      try { proc.kill('SIGKILL') } catch {}
+      try { rmSync(dir, { recursive: true, force: true }) } catch {}
+      return null
+    }
+    return { dir, proc, portFile }
+  }
+  const started = (await launch()) ?? (await launch())
+  if (!started) throw new Error('Chrome failed to write DevToolsActivePort after retry')
+  const { dir, proc, portFile } = started
   const port = readFileSync(portFile, 'utf8').split('\n')[0]
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[]
   const ws = new WebSocket(targets.find(t => t.type === 'page')!.webSocketDebuggerUrl)
