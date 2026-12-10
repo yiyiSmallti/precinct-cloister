@@ -20,7 +20,8 @@ export async function resolveWecomMember(q: Queryable, wecomUserId: string): Pro
      FROM users
      WHERE lower(wecom_userid) = lower($1)
         OR (wecom_userid IS NULL AND lower(org_user_id) = lower($1)
-            AND NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton))
+            AND (NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)
+                 OR EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = users.org_user_id AND d.state = 'approved')))
      ORDER BY (wecom_userid IS NOT NULL) DESC, (wecom_userid = $1) DESC, (org_user_id = $1) DESC, created_at, org_user_id
      LIMIT 1`,
     [wecomUserId]
@@ -31,13 +32,15 @@ export async function resolveWecomMember(q: Queryable, wecomUserId: string): Pro
 /**
  * Resolves a Cloister member (`org_user_id`) to their outbound WeCom `touser`.
  * Returns undefined if the member does not exist, has left, or has not bound a WeCom account
- * in Gitea member-admission mode.
+ * in Gitea member-admission mode (unless they have an approved native device).
  */
 export async function resolveWecomTouser(q: Queryable, orgUserId: string): Promise<string | undefined> {
   const row = (await q.query<{ touser: string | null }>(
     `SELECT CASE
        WHEN u.wecom_userid IS NOT NULL THEN u.wecom_userid
-       WHEN NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton) THEN u.org_user_id
+       WHEN NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)
+         OR EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
+         THEN u.org_user_id
        ELSE NULL
      END AS touser
      FROM users u

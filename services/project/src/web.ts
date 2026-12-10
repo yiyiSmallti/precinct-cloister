@@ -119,17 +119,22 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       if (!row) return { next: '/board/?login_error=expired' }
       if (locked.rows[0]?.org_user_id === row.org_user_id) {
         const session = secret('wbs')
-        const approval = await approvedMember(c, row.org_user_id)
-        const issued = approval
-          ? await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
-              SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),$4,'wecom'
-              WHERE ${webAdmissionDecisionAllows('$2::text')}`,
-            [sha256(session), row.org_user_id, SESSION_TTL_S, approval.approval_id])
-          : await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
-              SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
-              WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
-                AND ${webAdmissionDecisionAllows('$2::text')}`,
-            [sha256(session), row.org_user_id, SESSION_TTL_S])
+        // Prefer independent native device authorization when the member has an approved device;
+        // fall back to Gitea member admission only for bound WeCom members without a native device.
+        let issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+            SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
+            WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
+              AND ${webAdmissionDecisionAllows('$2::text')}`,
+          [sha256(session), row.org_user_id, SESSION_TTL_S])
+        if (!issued.rowCount) {
+          const approval = await approvedMember(c, row.org_user_id)
+          if (approval) {
+            issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+                SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),$4,'wecom'
+                WHERE ${webAdmissionDecisionAllows('$2::text')}`,
+              [sha256(session), row.org_user_id, SESSION_TTL_S, approval.approval_id])
+          }
+        }
         if (issued.rowCount) {
           await audit(c, { origin: 'project', actor: row.org_user_id, action: 'web.session_start', resource: 'user:' + row.org_user_id })
           return { next: boardPath(row.return_to), session }
@@ -179,11 +184,12 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
         const u = (await c.query('SELECT left_at FROM users WHERE org_user_id=$1 FOR UPDATE', [who.org_user_id])).rows[0]
         if (!u || u.left_at) return { next: wecomBindReturnPath(row.return_to, 'wecom_error', 'unauthorized') }
         const taken = (await c.query(
-          `SELECT 1 FROM users
-           WHERE org_user_id <> $1 AND left_at IS NULL
-             AND (lower(wecom_userid) = lower($2)
-               OR (wecom_userid IS NULL AND lower(org_user_id) = lower($2)
-                   AND NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)))
+          `SELECT 1 FROM users u
+           WHERE u.org_user_id <> $1 AND u.left_at IS NULL
+             AND (lower(u.wecom_userid) = lower($2)
+               OR (u.wecom_userid IS NULL AND lower(u.org_user_id) = lower($2)
+                   AND (NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)
+                        OR EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved'))))
            LIMIT 1`,
           [who.org_user_id, row.wecom_userid]
         )).rowCount
