@@ -34,9 +34,52 @@ import { WecomApiError } from './wecom.ts'
 
 export interface AibotInbound {
   /** A member's message. `chatId` is set for a group chat; `type` is WeCom's msgtype ("voice" carries its transcript). */
-  message(m: { from: string; msgId: string; type: string; text: string; chatId?: string }): Promise<void>
+  message(m: { from: string; msgId: string; type: string; text: string; chatId?: string; forwarded?: boolean; title?: string }): Promise<void>
   /** A button on a card the bot sent. `reqId` answers the click (aibot_respond_update_msg). */
   cardClick(m: { from: string; taskId: string; key: string; reqId: string }): Promise<void>
+}
+
+function extractItemText(item: any): string {
+  if (!item || typeof item !== 'object') return ''
+  const t = String(item.msgtype ?? item.type ?? '')
+  if (t === 'text') return String(item.text?.content ?? item.content ?? '').trim()
+  if (t === 'voice') return String(item.voice?.content ?? item.content ?? '').trim()
+  if (t === 'image') return '[图片]'
+  if (t === 'file') {
+    const name = String(item.file?.filename ?? item.file?.name ?? item.filename ?? '').trim()
+    return name ? `[文件: ${name}]` : '[文件]'
+  }
+  const raw = item.content ?? item.text?.content
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function extractMixed(mixed: any): string {
+  const items = Array.isArray(mixed?.msg_item) ? mixed.msg_item : Array.isArray(mixed?.item) ? mixed.item : []
+  return items.map(extractItemText).filter(Boolean).join('\n').trim()
+}
+
+function extractQuote(quote: any): string {
+  if (!quote || typeof quote !== 'object') return ''
+  const qt = String(quote.msgtype ?? '')
+  if (qt === 'mixed') return extractMixed(quote.mixed)
+  return extractItemText(quote)
+}
+
+function extractForwarded(b: any): { text: string; title: string } | null {
+  const rec = b.chatrecord ?? b.merged_msg ?? b.forward
+  if (!rec || typeof rec !== 'object') return null
+  const title = String(rec.title ?? '').trim()
+  const items = Array.isArray(rec.item) ? rec.item : Array.isArray(rec.items) ? rec.items : []
+  const lines: string[] = []
+  for (const it of items) {
+    const sender = String(it?.from_name ?? it?.sender_name ?? it?.from?.name ?? it?.from ?? '').trim()
+    const body = extractItemText(it)
+    if (!body) continue
+    lines.push(sender ? `${sender}: ${body}` : body)
+  }
+  if (!lines.length && !title) return null
+  const header = title ? `[转发聊天记录: ${title}]` : '[转发聊天记录]'
+  return { title, text: lines.length ? `${header}\n${lines.join('\n')}` : header }
 }
 
 export interface AibotOptions {
@@ -218,10 +261,26 @@ export class AibotConnection {
     const from = b.from?.userid
     if (!from || !b.msgid) return
     const type = String(b.msgtype ?? '')
-    // Voice arrives transcribed; it is taken as what the member said.
-    const text = type === 'text' ? String(b.text?.content ?? '') : type === 'voice' ? String(b.voice?.content ?? '') : ''
+    let text = ''
+    let forwarded = false
+    let title = ''
+    if (type === 'text') text = String(b.text?.content ?? '')
+    else if (type === 'voice') text = String(b.voice?.content ?? '')
+    else if (type === 'mixed') text = extractMixed(b.mixed)
+    else if (type === 'chatrecord' || type === 'merged_msg' || type === 'forward') {
+      const fwd = extractForwarded(b)
+      if (fwd) { text = fwd.text; title = fwd.title; forwarded = true }
+    }
+    const quoted = extractQuote(b.quote)
+    if (quoted) text = text.trim() ? `[引用] ${quoted}\n${text}` : `[引用] ${quoted}`
     const chatId = b.chattype === 'group' ? b.chatid : undefined
-    this.serial(from, () => this.o.inbound.message({ from, msgId: String(b.msgid), type: type === 'voice' && text ? 'text' : type, text, ...(chatId ? { chatId } : {}) }))
+    const effectiveType = text.trim() && (type === 'voice' || type === 'mixed' || forwarded || quoted) ? 'text' : type
+    this.serial(from, () => this.o.inbound.message({
+      from, msgId: String(b.msgid), type: effectiveType, text,
+      ...(chatId ? { chatId } : {}),
+      ...(forwarded ? { forwarded: true } : {}),
+      ...(title ? { title } : {})
+    }))
   }
   private onEvent(f: any) {
     const b = f.body ?? {}

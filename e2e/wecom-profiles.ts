@@ -17,12 +17,12 @@ const members = [
   { userid: 'wangwu', name: '王五', department: [3] }
 ]
 
+process.env.CLOISTER_E2E_WECOM = 'aibot'
 const env = await startCloud('wecom-profiles', {
   bothost: true,
   project: true,
   sandbox: false,
   fakeOrch: true,
-  wecomTransport: 'aibot',
   members,
   bothostEnv: {
     WECOM_SILENT_PROACTIVE: 'true'
@@ -94,6 +94,51 @@ try {
     wProf?.group_count === 1 &&
     wProf?.recent_summary?.includes('数据库备份'),
     profRes.profiles)
+
+  // 5. Forwarded customer chatrecord + mixed/quote customer note archiving & Alcove sync
+  await env.wecom.say('zhangsan', '', {
+    msgId: 'fwd_c1',
+    type: 'chatrecord',
+    extra: {
+      chatrecord: {
+        title: '与宏远科技客户群的聊天记录',
+        item: [
+          { from_name: '客户王总', msgtype: 'text', text: { content: '希望月底前交付私有化部署方案' } },
+          { from_name: '张三', msgtype: 'text', text: { content: '好的，周五发正式报价单' } }
+        ]
+      }
+    }
+  })
+  const fwdReply = await waitSent('zhangsan', s => !!s.text?.includes('已归档客户「宏远科技客户群」'))
+  const zhangFwdTrg = await engZhang.waitTrigger(t => t.source === 'wecom' && t.text.includes('希望月底前交付私有化部署方案'))
+
+  await env.wecom.say('zhangsan', '', {
+    msgId: 'mix_c2',
+    type: 'mixed',
+    extra: {
+      quote: { msgtype: 'text', text: { content: '预算30万以内' } },
+      mixed: {
+        msg_item: [
+          { msgtype: 'text', text: { content: '客户：星河科技 需要下周三给POC演示' } },
+          { msgtype: 'image', image: { url: 'https://example.invalid/poc.png' } }
+        ]
+      }
+    }
+  })
+  const mixReply = await waitSent('zhangsan', s => !!s.text?.includes('已归档客户「星河科技」'))
+  const custRes = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
+  const hongyuan = custRes.records?.find((r: any) => r.customer_name === '宏远科技客户群')
+  const xinghe = custRes.records?.find((r: any) => r.customer_name === '星河科技')
+  step('合并转发客户聊天记录与图文/引用客户笔记自动归档入库、同步至发送人 Alcove Index 并支持 /v1/project/web/customers 查询',
+    Boolean(fwdReply) &&
+    Boolean(zhangFwdTrg) &&
+    Boolean(mixReply) &&
+    hongyuan?.source === 'forwarded' &&
+    hongyuan?.raw_text?.includes('客户王总: 希望月底前交付私有化部署方案') &&
+    xinghe?.source === 'note' &&
+    xinghe?.raw_text?.includes('[引用] 预算30万以内') &&
+    xinghe?.raw_text?.includes('[图片]'),
+    { fwdReply, mixReply, records: custRes.records })
 
   mkdirSync(reportDir, { recursive: true })
   writeReport('wecom-profiles', 'WeCom Silent Profiling & Cross-Member Delivery E2E Report')

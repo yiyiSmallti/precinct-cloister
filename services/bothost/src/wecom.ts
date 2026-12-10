@@ -271,7 +271,7 @@ export class WecomChannel {
               }
               return
             }
-            await this.direct(m.from, m.type, m.msgId, m.text, w.botId)
+            await this.direct(m.from, m.type, m.msgId, m.text, w.botId, { forwarded: m.forwarded, title: m.title })
           },
           cardClick: m => this.cardEvent(m.from, m.taskId, m.key, m.reqId)
         }
@@ -660,7 +660,44 @@ export class WecomChannel {
       )
     }
   }
-  private async direct(from: string, type: string, msgId: string, text: string, agentId: string) {
+  /**
+   * Detects forwarded chat records or explicit customer notes ("客户：XX公司 ...")
+   * and archives them into bot_customer_records idempotently.
+   */
+  private async maybeArchiveCustomerRecord(
+    from: string,
+    orgUserId: string | null,
+    msgId: string,
+    text: string,
+    meta?: { forwarded?: boolean; title?: string }
+  ): Promise<{ customerName: string; title: string } | null> {
+    const clean = text.trim()
+    if (!clean) return null
+    let customerName = ''
+    let title = (meta?.title ?? '').trim()
+    let source = meta?.forwarded ? 'forwarded' : ''
+    const bodyWithoutQuote = clean.replace(/^\[引用\]\s*[^\n]*\n+/, '')
+    const noteMatch = /^\s*(?:客户|记录客户|客户记录|【客户】)\s*[:：\s]\s*([^\n:：\s]+)(?:[:：\s\n]+([\s\S]*))?$/.exec(bodyWithoutQuote)
+    if (noteMatch) {
+      customerName = noteMatch[1]!.trim().slice(0, 120)
+      source = source || 'note'
+      if (!title) title = `客户记录：${customerName}`
+    } else if (meta?.forwarded) {
+      const m = /(?:与|群聊[：:]?)\s*([^的\s]+?)\s*的聊天记录/.exec(title)
+      customerName = (m?.[1] || title || '未命名客户').slice(0, 120)
+    } else {
+      return null
+    }
+    const id = `bcr_${sha256(`${from}|${msgId}`).slice(0, 32)}`
+    const summary = clean.replace(/\s+/g, ' ').slice(0, 240)
+    await this.d.db.query(
+      `INSERT INTO bot_customer_records(id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING`,
+      [id, customerName, source, from, orgUserId, title.slice(0, 200), clean.slice(0, 16000), summary]
+    )
+    return { customerName, title }
+  }
+  private async direct(from: string, type: string, msgId: string, text: string, agentId: string, meta?: { forwarded?: boolean; title?: string }) {
     const { db } = this.d
     if (type === 'text' && await this.handleBotCode(from, msgId, text)) return
     if (type === 'text') await this.recordActivity('direct', '', from, msgId, text).catch(() => {})
@@ -669,7 +706,16 @@ export class WecomChannel {
     const user = u.org_user_id
     const rules = await this.rules(db, user)
     if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(user, from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
-    if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字消息。'); return }
+    if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字、语音、图文混排与转发聊天记录。'); return }
+    const archivedCustomer = await this.maybeArchiveCustomerRecord(from, user, msgId, text, meta).catch(e => {
+      this.log(`wecom customer archive error: ${(e as Error).message}`)
+      return null
+    })
+    if (archivedCustomer) {
+      await this.d.onText(user, u.display_name ?? user, { msgId, text, agentId, wecomUserId: from })
+      await this.notice(user, from, 'customer', msgId, `已归档客户「${archivedCustomer.customerName}」沟通记录，并同步至连廊档案与你的 Alcove Index。`)
+      return
+    }
     // Cross-member delivery shortcut: "转告 @同事：内容" or "发给 同事 内容" -> delivers directly to colleague's Alcove Index.
     const deliverMatch = /^\s*(?:转告|发给)\s*@?([^\s:：]+)\s*[:：\s]\s*(.+)$/s.exec(text)
     if (deliverMatch && this.d.onDeliver) {

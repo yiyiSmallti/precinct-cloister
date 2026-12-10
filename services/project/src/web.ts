@@ -582,6 +582,41 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   })
 
+  app.get('/v1/project/web/customers', async (req, reply) => {
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    const q = String((req.query as Record<string, unknown> | undefined)?.customer ?? '').trim()
+    const rows = q
+      ? (await db.query(
+          `SELECT id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary, created_at
+           FROM bot_customer_records
+           WHERE customer_name ILIKE $1
+           ORDER BY created_at DESC
+           LIMIT 200`,
+          [`%${q}%`]
+        )).rows
+      : (await db.query(
+          `SELECT id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary, created_at
+           FROM bot_customer_records
+           ORDER BY created_at DESC
+           LIMIT 200`
+        )).rows
+    return reply.header('cache-control', 'private, no-store').send({
+      records: rows.map((r: any) => ({
+        id: r.id,
+        customer_name: r.customer_name,
+        source: r.source,
+        reporter_wecom_userid: r.reporter_wecom_userid,
+        reporter_org_user_id: r.reporter_org_user_id ?? null,
+        title: r.title ?? '',
+        raw_text: r.raw_text,
+        summary: r.summary ?? '',
+        created_at: r.created_at ? new Date(r.created_at).toISOString() : null
+      }))
+    })
+  })
+
   app.get('/v1/project/web/agents', async (req, reply) => {
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
