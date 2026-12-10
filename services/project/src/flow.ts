@@ -99,7 +99,7 @@ export class Flow {
       )
     ).rows[0]
     const hasReceiver = !!(
-      await c.query('SELECT 1 FROM project_dispatch_receivers WHERE owner_id=$1 LIMIT 1', [i.assignee])
+      await c.query('SELECT 1 FROM project_dispatch_receivers WHERE owner_id=$1 AND revoked_at IS NULL LIMIT 1', [i.assignee])
     ).rowCount
     if (device && !i.trigger_id && i.state === 'pending') {
       await this.dispatchDevice(c, i)

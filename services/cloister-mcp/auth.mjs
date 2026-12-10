@@ -493,6 +493,26 @@ export function installAuth(app, {
       clientRedirect(res,data,{code:issueCode(data,credential)},issuer);
     } catch(error) {finishError(res,error);}
   });
+  routes.get('/grants', async (req, res) => {
+    const session = cookie(req, 'cloister_board', boardSessionPattern);
+    if (!session) return jsonError(res, 401, 'unauthorized');
+    let actor;
+    try { actor = await checkBoard(session); }
+    catch (error) { return res.status(boardDenied(error) ? 401 : 503).json({ error: boardDenied(error) ? 'unauthorized' : 'unavailable' }); }
+    res.json({ grants: store.listGrants(actor.member) });
+  });
+  routes.post('/revoke-grant', express.json({ limit: '4kb' }), async (req, res) => {
+    if (req.headers['x-cloister-web'] !== '1') return jsonError(res, 403, 'forbidden');
+    const session = cookie(req, 'cloister_board', boardSessionPattern);
+    if (!session) return jsonError(res, 401, 'unauthorized');
+    let actor;
+    try { actor = await checkBoard(session); }
+    catch (error) { return res.status(boardDenied(error) ? 401 : 503).json({ error: boardDenied(error) ? 'unauthorized' : 'unavailable' }); }
+    const grantId = typeof req.body?.grant_id === 'string' ? req.body.grant_id : '';
+    if (!grantId) return jsonError(res, 400, 'invalid_request');
+    if (!store.revokeForUid(grantId, actor.member)) return jsonError(res, 404, 'not_found');
+    res.status(204).end();
+  });
   // Prevent parser errors or upstream diagnostics from escaping to the host logger.
   routes.use((err,req,res,next)=>{
     if (!res.headersSent) jsonError(res,err.status===413?413:400,'invalid_request');

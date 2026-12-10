@@ -21,7 +21,7 @@ export const boardIssues = `SELECT i.*,o.id AS offer_id,${statusSql} AS dispatch
 
 async function receiverOwned(q: Queryable, id: string, actor: string, binding?: string) {
   const owned = await q.query(
-    `SELECT 1 FROM project_dispatch_receivers WHERE id=$1 AND owner_id=$2
+    `SELECT 1 FROM project_dispatch_receivers WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL
     AND ($3::text IS NULL OR binding=$3)`,
     [uuid(id), actor, binding ?? null]
   )
@@ -173,11 +173,27 @@ export function registerAssignments(
             ? 'session:' + sha256(session)
             : null
     if (!binding) throw new Problem(401, 'authenticated receiver required')
+    const meta = (header: string, queryKey: string) => {
+      const raw = (req.query as Record<string, unknown> | undefined)?.[queryKey] ?? req.headers[header]
+      if (typeof raw !== 'string') return null
+      let v = raw
+      if (raw === req.headers[header]) {
+        try { v = decodeURIComponent(raw) } catch { v = raw }
+      }
+      const t = v.trim()
+      return t && t.length <= 100 && !/[\u0000-\u001f\u007f]/.test(t) ? t : null
+    }
+    const label = meta('x-cloister-receiver-label', 'label')
+    const kind = meta('x-cloister-receiver-kind', 'kind')
     if (discover)
       await db.query(
-        `INSERT INTO project_dispatch_receivers(id,owner_id,binding) VALUES($1,$2,$3)
-      ON CONFLICT DO NOTHING`,
-        [id, actor, binding]
+        `INSERT INTO project_dispatch_receivers(id,owner_id,binding,label,kind) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT (id) DO UPDATE SET
+        last_seen_at=now(),
+        label=COALESCE(EXCLUDED.label, project_dispatch_receivers.label),
+        kind=COALESCE(EXCLUDED.kind, project_dispatch_receivers.kind)
+      WHERE project_dispatch_receivers.owner_id=$2 AND project_dispatch_receivers.binding=$3 AND project_dispatch_receivers.revoked_at IS NULL`,
+        [id, actor, binding, label, kind]
       )
     await receiverOwned(db, id, actor, binding)
     return { actor, receiver: id }

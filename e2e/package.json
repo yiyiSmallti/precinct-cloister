@@ -35,6 +35,7 @@
     "c9": "node c9.ts",
     "c10": "sh c10/run.sh",
     "web-board": "node web-board.ts",
+    "bound-agents": "node bound-agents.ts",
     "c11": "node c11.ts",
     "c12": "node c12.ts"
   },
