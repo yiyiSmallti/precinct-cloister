@@ -476,6 +476,40 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     }
     return tx(db, c => route(c, ORG_BOT, trigger))
   }
+  /** Cross-member delivery to a colleague's Alcove Index / daily bot by org_user_id, wecom_userid, or display_name. */
+  async function wecomDeliver(fromUser: string, fromName: string, targetQuery: string, text: string): Promise<{ ok: boolean; targetName?: string; reason?: string }> {
+    const q = targetQuery.trim()
+    if (!q || !text.trim()) return { ok: false, reason: '请提供接收人和消息内容。' }
+    const rows = (await db.query<{ org_user_id: string; display_name: string }>(
+      `SELECT org_user_id, display_name FROM users
+       WHERE left_at IS NULL AND (lower(org_user_id) = lower($1) OR lower(wecom_userid) = lower($1) OR lower(display_name) = lower($1))
+       ORDER BY (lower(org_user_id) = lower($1)) DESC, (lower(wecom_userid) = lower($1)) DESC
+       LIMIT 2`,
+      [q]
+    )).rows
+    if (!rows.length) return { ok: false, reason: `未找到组织成员「${q}」。` }
+    if (rows.length > 1 && rows[0]!.org_user_id.toLowerCase() !== q.toLowerCase()) {
+      return { ok: false, reason: `有多个成员匹配「${q}」，请改用成员 ID 指定。` }
+    }
+    const target = rows[0]!
+    const trigger = {
+      id: `trg_deliv_${id('d')}`,
+      source: 'delivery',
+      threads: [{ source: 'client', id: 'main' }],
+      actor: { source: 'delivery', id: fromUser, name: fromName },
+      human: true,
+      addressed: 'direct',
+      at: new Date().toISOString(),
+      text: text.trim().slice(0, 4000),
+      channel: { source: 'client', thread: 'main', address: {} },
+      meta: { from_user: fromUser, from_name: fromName }
+    }
+    await tx(db, async c => {
+      await route(c, target.org_user_id, trigger)
+      await audit(c, { origin: 'bothost', actor: fromUser, action: 'bot.deliver', resource: `user:${target.org_user_id}`, reason: 'cross-member delivery' })
+    })
+    return { ok: true, targetName: target.display_name || target.org_user_id }
+  }
   /** A button or numbered answer on WeCom. Never throws: the label says what happened. */
   async function wecomAction(user: string, messageId: string, actionId: string, kind: string): Promise<{ ok: boolean; label: string }> {
     try {
@@ -590,5 +624,5 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     })
   }
 
-  return { projectControl, route, fanOut, lockUser, cloudLease, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
+  return { projectControl, route, fanOut, lockUser, cloudLease, tryLockUser, toUser, toDevice, onlineDevices, wecomText, wecomGroupText, wecomDeliver, wecomAction, attachWecom: (ch: WecomChannel) => { wecom = ch } }
 }

@@ -30,4 +30,11 @@ if [ "$service" = project ]; then
         done
     fi
 fi
+if [ -r "/run/cloister/optional.env" ]; then
+    set -a
+    # shellcheck disable=SC1091
+    . /run/cloister/optional.env
+    set +a
+fi
+
 exec node "services/$service/src/main.ts"

@@ -22,6 +22,7 @@
     "wecom-binding": "node wecom-binding.ts",
     "wecom-auto-provision": "node wecom-auto-provision.ts",
     "wecom-bot-auth": "node wecom-bot-auth.ts",
+    "wecom-profiles": "node wecom-profiles.ts",
     "c7": "node c7.ts",
     "c6": "node c6.ts",
     "c6-engine": "node c6-engine.ts",

@@ -31,6 +31,7 @@ services:
     volumes:
       - /srv/cloister/data/postgres:/var/lib/postgresql/data
       - /srv/cloister/secrets/postgres-password:/run/secrets/postgres-password:ro
+    ports: ["127.0.0.1:15432:5432"]
     healthcheck:
       test: [CMD, pg_isready, -h, 127.0.0.1, -U, cloister_bootstrap, -d, cloister]
       interval: 3s
@@ -75,7 +76,7 @@ services:
       CLOISTER_PROJECT_PUBLIC_URL: https://xjrckj.com:18081
       CLOISTER_BOTHOST_URL: http://bothost:8083
       CLOISTER_SYNC_URL: http://sync:8081
-      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      CLOISTER_ORCHESTRATOR_URL: http://host.docker.internal:18082
       CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/cloister/org-public.pem
       CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
       GITEA_URL: https://xjrckj.com:18081/gitea
@@ -90,6 +91,7 @@ services:
       CLOISTER_WEB_GITEA_CLIENT_SECRET_FILE: /run/cloister/forge/web-client-secret
       CLOISTER_WEB_GITEA_MEMBERS_FILE: /run/cloister/forge/web-members.json
     ports: ["127.0.0.1:18085:8085"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - /srv/cloister/receivers:/run/cloister/receivers:ro
       - /srv/cloister/launch.sh:/run/cloister/launch:ro
@@ -145,12 +147,14 @@ services:
       PORT: "8083"
       CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/cloister/org-public.pem
       CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
-      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      CLOISTER_ORCHESTRATOR_URL: http://host.docker.internal:18082
       CLOISTER_SYNC_URL: http://sync:8081
       CLOISTER_DAILY_HOST_PORT: "8084"
-      CLOISTER_LOCAL_TASKS: "off"
+      CLOISTER_LOCAL_TASKS: "online"
+      WECOM_SILENT_PROACTIVE: "true"
       DSH_VERSION: 0.2.1-rc.5
-    ports: ["127.0.0.1:18088:8083"]
+    ports: ["127.0.0.1:18088:8083", "127.0.0.1:18089:8084"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
       - /srv/cloister/launch.sh:/run/cloister/launch:ro
       - /srv/cloister/secrets/db-bothost-password:/run/cloister/db-password:ro
