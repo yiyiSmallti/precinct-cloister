@@ -26,7 +26,7 @@ import { createServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 
-export interface FakeMember { userid: string; name: string; department: number[] }
+export interface FakeMember { userid: string; name: string; department: number[]; status?: number; biz_mail?: string }
 export interface FakeWecomOptions { port?: number; host?: string; corpId?: string; secret?: string; members?: FakeMember[]; transport?: 'app' | 'aibot' }
 
 /** The server side of RFC 6455, as much as the fake needs: text frames (client frames are masked), ping, close. */
@@ -230,7 +230,11 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
     if (url.pathname === '/cgi-bin/user/get') {
       const m = members.get(q.get('userid') ?? '')
       if (!m) return json({ errcode: 60111, errmsg: 'userid not found' })
-      return json({ errcode: 0, errmsg: 'ok', userid: m.userid, name: m.name, department: m.department, main_department: m.department[0] })
+      return json({
+        errcode: 0, errmsg: 'ok', userid: m.userid, name: m.name, department: m.department, main_department: m.department[0],
+        ...(m.status !== undefined ? { status: m.status } : {}),
+        ...(m.biz_mail ? { biz_mail: m.biz_mail } : {})
+      })
     }
     if (url.pathname === '/cgi-bin/message/send' && req.method === 'POST') {
       let raw = ''; for await (const ch of req) raw += ch

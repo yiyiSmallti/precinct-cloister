@@ -35,11 +35,16 @@ export function loadConfig(env = process.env) {
   }
   const boardUrl = env.CLOISTER_WEB_BOARD_URL ?? site?.publicOrigin
   const publicMcp = env.CLOISTER_MCP_PUBLIC_URL ?? (site && site.publicOrigin + '/cloister-mcp')
+  const forgeAdminToken = pem('GITEA_ADMIN_TOKEN')?.trim() || undefined
+  const forgeEmailDomain = (env.GITEA_PROVISION_EMAIL_DOMAIN || (boardUrl ? new URL(boardUrl).hostname : 'cloister.local')).trim()
   const forgeLogin = provider === 'gitea' ? {
     publicUrl: forgeUrl(pem('CLOISTER_WEB_GITEA_URL') || site?.gitea.webUrl || forgeSetting('URL')),
     apiUrl: forgeUrl(env.CLOISTER_WEB_GITEA_API_URL || site?.gitea.apiUrl || forgeSetting('URL')),
     clientId: forgeSetting('CLIENT_ID'), clientSecret: forgeSetting('CLIENT_SECRET'),
-    members: loadBoardMembers(env, site)
+    members: loadBoardMembers(env, site),
+    autoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true' && Boolean(forgeAdminToken)
+      ? { adminToken: forgeAdminToken!, emailDomain: forgeEmailDomain }
+      : undefined
   } : undefined
   const wecomEnabled = env.CLOISTER_WECOM_ENABLED === 'true'
     ? true

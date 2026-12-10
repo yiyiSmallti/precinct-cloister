@@ -3,7 +3,7 @@
 // The same code talks to the real WeCom or to e2e/fake-wecom (set WECOM_*_BASE).
 import type { Config } from './config.ts'
 
-export interface WecomMember { userid: string; name: string; department: string }
+export interface WecomMember { userid: string; name: string; department: string; email?: string }
 
 export class WecomError extends Error {
   errcode: number
@@ -54,12 +54,15 @@ export class Wecom {
     }
   }
 
-  /** Resolves a single-use login code (valid 5 min) to an organization member. Non-members (openid only) are rejected. */
+  /** Resolves a single-use login code (valid 5 min) to an active organization member. Non-members (openid only) and inactive members are rejected. */
   async memberFromCode(code: string): Promise<WecomMember> {
     const info = await this.withToken(t => this.call('/cgi-bin/auth/getuserinfo', { access_token: t, code }))
     if (!info.userid) throw new WecomError(60011, 'login is not an organization member')
     const user = await this.withToken(t => this.call('/cgi-bin/user/get', { access_token: t, userid: info.userid }))
+    // WeCom user/get status: 1 = active, 2 = disabled, 4 = inactive, 5 = departed.
+    if (typeof user.status === 'number' && user.status !== 1) throw new WecomError(60011, 'WeCom member is not active')
     const dept = Array.isArray(user.department) && user.department.length ? String(user.main_department ?? user.department[0]) : ''
-    return { userid: info.userid, name: user.name || info.userid, department: dept }
+    const email = typeof user.biz_mail === 'string' && user.biz_mail ? user.biz_mail : (typeof user.email === 'string' ? user.email : '')
+    return { userid: info.userid, name: user.name || info.userid, department: dept, ...(email ? { email } : {}) }
   }
 }
