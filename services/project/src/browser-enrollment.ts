@@ -5,6 +5,7 @@ import { lockInviteIdentity } from '@precinct/cloister-access/invites'
 import { admitProvisionedGiteaMember, approvedMember, getGiteaMemberReview, isMemberAdmissionActive, readMemberAdmission, requestMemberAdmission } from '@precinct/cloister-access/member-admission'
 import { boardPath } from '@precinct/cloister-access/web-return'
 import { Problem } from './access.ts'
+import { loadEffectiveForgeMembers } from './gitea-provision.ts'
 
 type Identity = { uid: string; member: string }
 type Members = Record<string, string>
@@ -81,7 +82,7 @@ export async function attestEnrollment(db: Db, attempt: string, member: string, 
   const row = (await db.query<Enrollment>(selectEnrollment +
     ' WHERE e.proof_hash=$1 AND e.mcp_attempt=$2 AND e.org_user_id=$3', [sha256(proof), attempt, member])).rows[0]
   if (!row) return false
-  const problem = enrollmentProblem(row, members)
+  const problem = enrollmentProblem(row, await loadEffectiveForgeMembers(db, members))
   if (problem) throw problem
   return !row.denied
 }
@@ -178,7 +179,7 @@ export async function beginEnrollment(db: Db, identity: Identity, returnTo: stri
 export async function enrollmentView(db: Db, token: string, members: Members) {
   const row = await enrollment(db, token)
   if (!row) return null
-  const problem = enrollmentProblem(row, members)
+  const problem = enrollmentProblem(row, await loadEffectiveForgeMembers(db, members))
   if (problem) throw problem
   const { member, state, approvalId, returnTo, mcpAttempt } = row
   const reauthRequired = !row.denied && state !== 'rejected' && state !== 'revoked' &&
@@ -195,7 +196,7 @@ async function lockedEnrollment(c: Queryable, token: string, members: Members) {
   await lockMember(c, found.org_user_id)
   const row = await enrollment(c, token, true)
   if (!row) throw expired()
-  const problem = enrollmentProblem(row, members)
+  const problem = enrollmentProblem(row, await loadEffectiveForgeMembers(c, members))
   if (problem) throw problem
   if (row.denied) throw forbidden()
   return { row, review }

@@ -45,7 +45,7 @@ const EVENT_TONES = {
   blocked: 'danger', withdrawn: 'danger', closed: 'danger', delivery: 'waiting', running: 'running', assigned: 'running', confirmed: 'running'
 }
 const LOGIN_ERRORS = {
-  not_member: '此账号尚未取得看板访问权限，请与组织管理员核对账号和成员审批状态。',
+  not_member: '此账号尚未取得看板访问权限，或该企业微信尚未绑定连廊账号。如你是组织成员，请先用 Gitea 登录后在左下角绑定企业微信。',
   expired: '登录链接已经过期，请重新登录。',
   wecom: '企业微信登录没有完成，请重试。'
 }
@@ -107,14 +107,19 @@ const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_nam
 const base = () => '/v1/projects/' + encodeURIComponent(S.project.id)
 
 class Unauthorized extends Error {
-  constructor(login, provider, wecomLogin) { super(login); this.provider = provider; this.wecomLogin = wecomLogin }
+  constructor(login, provider, wecomLogin, wecomAutoProvision) {
+    super(login)
+    this.provider = provider
+    this.wecomLogin = wecomLogin
+    this.wecomAutoProvision = Boolean(wecomAutoProvision)
+  }
 }
 async function api(method, path, body) {
   const headers = { 'x-cloister-web': '1' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
   const data = r.status === 204 ? null : await r.json().catch(() => null)
-  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login)
+  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login, data?.wecom_auto_provision)
   if (!r.ok) throw new Error(data?.message || '请求失败（' + r.status + '）')
   return data
 }
@@ -220,7 +225,7 @@ async function start() {
   try {
     S.me = await api('GET', '/v1/project/web/me')
   } catch (e) {
-    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider, e.wecomLogin)
+    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider, e.wecomLogin, e.wecomAutoProvision)
     throw e
   }
   if (error || wecomBound || wecomError) history.replaceState(null, '', '/board/' + location.hash)
@@ -232,29 +237,52 @@ async function start() {
     load().catch(fail)
   })
   setInterval(() => {
-    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin))
+    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision))
   }, 8000)
 }
 
 function fail(e) {
-  if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin)
+  if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision)
   $('main').replaceChildren(empty('看板没有打开', e.message, h('button', { class: 'btn', onclick: () => location.reload(), text: '重新加载' })))
 }
 
 // ---------- sign-in ----------
-function signIn(login, error, provider = S.me?.provider, wecomLogin) {
-  const identity = provider === 'gitea' ? 'Gitea' : '企业微信'
+function signIn(login, error, provider = S.me?.provider, wecomLogin, wecomAutoProvision = false) {
+  const isGitea = provider === 'gitea'
+  const identity = isGitea ? 'Gitea' : '企业微信'
   $('top').hidden = $('side').hidden = true
   closePeek()
   const back = '/board/' + location.hash
   const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
-  const actions = [
-    h('a', { class: 'btn primary', href: to, text: '用' + identity + '登录' }),
-    provider === 'gitea' && wecomLogin && h('a', { class: 'btn', href: wecomLogin + '?return=' + encodeURIComponent(back), text: '用企业微信登录' })
-  ]
-  $('main').replaceChildren(empty('登录连廊', '用' + identity + '登录，查看你参与的项目。组织成员需要有已获批的设备。',
-    [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
-      h('div', { class: 'row signin-actions' }, actions)]))
+  const hasWecom = isGitea && Boolean(wecomLogin)
+  const lead = isGitea
+    ? '使用组织账号登录看板，查看项目进展、评审交付并接入你的 Agent。'
+    : '使用企业微信登录看板，查看你参与的项目与交付进度。'
+  const card = h('div', { class: 'login-card' },
+    h('div', { class: 'login-brand' },
+      h('div', { class: 'login-mark', 'aria-hidden': 'true' }, logo()),
+      h('h1', { text: '登录连廊' }),
+      h('p', { class: 'login-sub', text: '人和 Agent 一起做项目' })),
+    h('p', { class: 'login-lead', text: lead }),
+    error && h('div', { class: 'alert login-alert', role: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
+    h('div', { class: 'login-methods' },
+      h('a', { class: 'btn primary login-btn', href: to },
+        icon(isGitea ? 'code' : 'user'),
+        h('span', { text: '使用 ' + identity + ' 登录' })),
+      hasWecom && h('div', { class: 'login-divider', 'aria-hidden': 'true' }, h('span', { text: '或' })),
+      hasWecom && h('a', { class: 'btn wecom-btn login-btn', href: wecomLogin + '?return=' + encodeURIComponent(back) },
+        icon('chat'),
+        h('span', { text: '使用企业微信扫码登录' }))),
+    isGitea && h('div', { class: 'login-tip' },
+      h('b', { text: wecomAutoProvision ? '企业微信自动建号说明' : '企业微信绑定说明' }),
+      h('p', {
+        text: wecomAutoProvision
+          ? '仅限本企业已激活的企业微信成员使用：首次扫码将自动为你创建并绑定专属 Gitea 账号；若你已有 Gitea 账号，请先用 Gitea 登录后在左下角绑定企业微信。'
+          : hasWecom
+            ? '首次使用企业微信登录？请先通过 Gitea 登录，在页面左下角点击个人账号旁的齿轮图标扫码绑定企业微信，绑定后即可直接扫码登录。'
+            : '支持将连廊账号与企业微信 1:1 绑定。管理员在服务端配置企业微信自建应用后，登录后可在左下角绑定企业微信并在此直接扫码登录。'
+      })))
+  $('main').replaceChildren(h('div', { class: 'login-stage' }, card))
 }
 
 function empty(title, text, action) {

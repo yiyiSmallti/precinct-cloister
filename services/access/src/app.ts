@@ -200,8 +200,24 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     }
     // Resolve WeCom userid to the bound Cloister member (or legacy WeCom-native org_user_id).
     const resolved = await resolveWecomMember(db, member.userid)
-    if (!resolved || resolved.left_at) {
+    if (!resolved) {
+      if (cfg.wecomAutoProvision) {
+        const ticket = secret('wbt')
+        await db.query('DELETE FROM web_provision_tickets WHERE expires_at < now()')
+        await db.query(
+          `INSERT INTO web_provision_tickets(ticket_hash, wecom_userid, wecom_name, wecom_department, wecom_email, return_to, nonce_hash, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
+          [sha256(ticket), member.userid, member.name, member.department, member.email ?? '', row.return_to, row.nonce_hash, WEB_TICKET_TTL_S]
+        )
+        const to = new URL('/v1/project/web/wecom/provision', cfg.webBoardUrl)
+        to.searchParams.set('ticket', ticket)
+        return reply.header('referrer-policy', 'no-referrer').redirect(to.toString(), 302)
+      }
       await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'unbound or unknown WeCom account' })
+      return refuse('not_member')
+    }
+    if (resolved.left_at) {
+      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'departed member' })
       return refuse('not_member')
     }
     const orgUserId = resolved.org_user_id

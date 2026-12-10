@@ -143,7 +143,7 @@ export async function startCloud(name: string, opts: {
   /** The gateway address devices are told (gateway_url of a gateway token). Without it, an address nothing answers at. */
   gatewayUrl?: string
   /** false starts access without a self-built app: no WeCom sign-in, members join with invite codes. */
-  project?: boolean; projectEnv?: Record<string,string>
+  project?: boolean; projectEnv?: Record<string,string>; accessEnv?: Record<string,string>
   wecomSignIn?: boolean
 } = {}): Promise<CloudEnv> {
   const sandbox = opts.sandbox ?? true
@@ -259,7 +259,8 @@ export async function startCloud(name: string, opts: {
       }),
       CLOISTER_GATEWAY_SECRET: gatewaySecret, CLOISTER_GATEWAY_URL: gatewayUrl,
       CLOISTER_BIZ_PUBLIC_KEY: bizPub.export({ type: 'spki', format: 'pem' }).toString(),
-      ...(opts.project ? { CLOISTER_WEB_BOARD_URL: project } : {})
+      ...(opts.project ? { CLOISTER_WEB_BOARD_URL: project } : {}),
+      ...opts.accessEnv
     })
     await ready(access, acc)
     const syn = start('sync', process.execPath, [join(here, '../services/sync/src/main.ts')], {

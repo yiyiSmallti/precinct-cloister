@@ -34,6 +34,7 @@
     "e2e:local-tasks": "npm run local-tasks -w @precinct/cloister-e2e",
     "e2e:wecom": "npm run wecom -w @precinct/cloister-e2e",
     "e2e:wecom-binding": "npm run wecom-binding -w @precinct/cloister-e2e",
+    "e2e:wecom-auto-provision": "npm run wecom-auto-provision -w @precinct/cloister-e2e",
     "e2e:c7": "npm run c7 -w @precinct/cloister-e2e",
     "watchdog": "npm start -w @precinct/cloister-watchdog",
     "e2e:c6": "npm run c6 -w @precinct/cloister-e2e",

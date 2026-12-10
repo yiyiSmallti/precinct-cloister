@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Db } from '@precinct/cloister-access/db'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
 import type { Config } from './config.ts'
+import { loadEffectiveForgeMembers } from './gitea-provision.ts'
 
 type Login = NonNullable<Config['forgeLogin']>
 export const forgeCallback = '/v1/project/web/gitea/callback'
@@ -44,7 +45,8 @@ export async function finishForgeLogin(db: Db, config: Login, board: string, non
   const user = await me.json() as { id: number; active?: boolean; prohibit_login?: boolean }
   // Gitea account names can be renamed and reassigned. Only an explicitly mapped immutable ID grants a Cloister identity.
   const id = String(user.id)
+  const effectiveMembers = await loadEffectiveForgeMembers(db, config.members)
   const member = Number.isSafeInteger(user.id) && user.id > 0 && user.active !== false && !user.prohibit_login &&
-    Object.hasOwn(config.members, id) ? config.members[id] : null
+    Object.hasOwn(effectiveMembers, id) ? effectiveMembers[id] : null
   return { member, uid: id, returnTo: row.return_to, mcpAttempt: row.mcp_attempt }
 }

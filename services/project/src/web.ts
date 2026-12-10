@@ -3,7 +3,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
+import { lockInviteIdentity } from '@precinct/cloister-access/invites'
 import { wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
+import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
 import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db } from '@precinct/cloister-access/db'
@@ -231,6 +233,83 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   }
 
+  if (cfg.forgeLogin?.autoProvision && cfg.wecomEnabled) {
+    const provCfg = { apiUrl: cfg.forgeLogin.apiUrl, ...cfg.forgeLogin.autoProvision }
+    app.get('/v1/project/web/wecom/provision', async (req, reply) => {
+      reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+      await requireMemberAdmissionActive(db)
+      const ticket = (req.query as Record<string, string>).ticket ?? ''
+      const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
+      nonceCookie(reply, '', 0)
+      const row = (await db.query(
+        `DELETE FROM web_provision_tickets
+         WHERE ticket_hash=$1 AND nonce_hash=$2 AND expires_at > clock_timestamp()
+         RETURNING wecom_userid, wecom_name, wecom_department, wecom_email, return_to`,
+        [sha256(ticket), sha256(nonce)]
+      )).rows[0]
+      if (!row) return reply.redirect('/board/?login_error=expired', 302)
+
+      // Pick a non-colliding org_user_id before calling Gitea so existing members are never overwritten.
+      const baseId = normalizeGiteaUsername(row.wecom_userid)
+      const existingByWecom = (await db.query('SELECT org_user_id, left_at FROM users WHERE lower(wecom_userid)=lower($1) LIMIT 1', [row.wecom_userid])).rows[0]
+      if (existingByWecom) return reply.redirect(loginRefusalPath(row.return_to, 'not_member'), 302)
+      const collision = (await db.query('SELECT 1 FROM users WHERE lower(org_user_id)=lower($1) LIMIT 1', [baseId])).rowCount
+      const candidateId = collision ? `${baseId.slice(0, 32)}_${sha256(row.wecom_userid).slice(0, 6)}` : baseId
+
+      let giteaUser: { uid: string; login: string }
+      try {
+        giteaUser = await provisionGiteaAccount(provCfg, {
+          wecomUserId: row.wecom_userid,
+          name: row.wecom_name,
+          email: row.wecom_email || undefined
+        })
+      } catch (err) {
+        req.log.error(err, 'WeCom auto-provision Gitea account failed')
+        return reply.redirect(loginRefusalPath(row.return_to, 'wecom'), 302)
+      }
+
+      const result = await tx(db, async c => {
+        await lockInviteIdentity(c, candidateId)
+        const dupWecom = (await c.query('SELECT 1 FROM users WHERE lower(wecom_userid)=lower($1) LIMIT 1', [row.wecom_userid])).rowCount
+        if (dupWecom) return { next: loginRefusalPath(row.return_to, 'not_member') }
+        const dupUser = (await c.query('SELECT 1 FROM users WHERE lower(org_user_id)=lower($1) LIMIT 1', [candidateId])).rowCount
+        if (dupUser) return { next: loginRefusalPath(row.return_to, 'not_member') }
+
+        await c.query(
+          `INSERT INTO users(org_user_id, display_name, department, wecom_userid, wecom_name, wecom_bound_at)
+           VALUES ($1, $2, $3, $4, $5, now())`,
+          [candidateId, row.wecom_name || candidateId, row.wecom_department ?? '', row.wecom_userid, row.wecom_name || row.wecom_userid]
+        )
+        await c.query(
+          `INSERT INTO forge_member_mappings(forge_uid, org_user_id, gitea_login) VALUES ($1, $2, $3)`,
+          [giteaUser.uid, candidateId, giteaUser.login]
+        )
+        const approval = (await c.query<{ approval_id: string }>(
+          `INSERT INTO member_admissions(org_user_id, state, departure_count, requested_by, decided_at, decided_by, gitea_policy_approved)
+           VALUES ($1, 'approved', 0, 'wecom:auto-provision', clock_timestamp(), 'policy:wecom-corp', true)
+           RETURNING approval_id`,
+          [candidateId]
+        )).rows[0]!
+        const session = secret('wbs')
+        await c.query(
+          `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+           VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3), $4, 'wecom')`,
+          [sha256(session), candidateId, SESSION_TTL_S, approval.approval_id]
+        )
+        await audit(c, {
+          origin: 'project',
+          actor: candidateId,
+          action: 'wecom.auto_provision',
+          resource: 'user:' + candidateId,
+          reason: `wecom:${row.wecom_userid}; gitea:${giteaUser.uid}/${giteaUser.login}`
+        })
+        return { next: boardPath(row.return_to), session }
+      })
+      if (result.session) cookie(reply, result.session, SESSION_TTL_S)
+      return reply.redirect(result.next, 302)
+    })
+  }
+
   if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     await requireMemberAdmissionActive(db)
@@ -244,7 +323,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     if (reauthTab && !enrollment!.matchesTab(req, reauthTab))
       return reply.redirect(browserLoginRefusal(result.returnTo, result.mcpAttempt), 302)
     // Provisioning must identify this member by exactly one immutable Gitea UID.
-    if (!result.member || !result.uid || !mappedIdentity(cfg.forgeLogin!.members, result.uid, result.member)) {
+    const effectiveMembers = await loadEffectiveForgeMembers(db, cfg.forgeLogin!.members)
+    if (!result.member || !result.uid || !mappedIdentity(effectiveMembers, result.uid, result.member)) {
       await enrollment?.invalidate(req)
       enrollment?.clear(reply)
       cookie(reply, '', 0)
@@ -260,7 +340,15 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const who = token && (await webMember(db, token))
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
     const wecomLogin = cfg.forgeLogin && cfg.wecomEnabled ? '/v1/project/web/login/wecom' : undefined
-    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider, ...(wecomLogin ? { wecom_login: wecomLogin } : {}) })
+    const wecomAutoProvision = Boolean(cfg.forgeLogin?.autoProvision && cfg.wecomEnabled)
+    if (!who) return reply.code(401).send({
+      error: 'unauthorized',
+      message: 'sign in to see your projects',
+      login,
+      provider,
+      ...(wecomLogin ? { wecom_login: wecomLogin } : {}),
+      ...(wecomAutoProvision ? { wecom_auto_provision: true } : {})
+    })
     return reply.header('cache-control', 'private, no-store').send({
       user_id: who.org_user_id,
       display_name: who.display_name,

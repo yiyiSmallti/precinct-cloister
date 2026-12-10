@@ -25,6 +25,8 @@ export interface Config {
   }
   /** Where services/project serves the web board (origin, no path); unset turns web sign-in off. */
   webBoardUrl?: string
+  /** When true, unbound active WeCom members in this corp receive a short-lived provision ticket for the board. */
+  wecomAutoProvision?: boolean
   /** Organization member IDs explicitly allowed to manage directory invitations. */
   directoryAdmins?: readonly string[]
   /** Allowed client redirect targets after the WeCom round trip. */
@@ -79,6 +81,7 @@ export function loadConfig(env = process.env): Config {
       loginBase: env.WECOM_LOGIN_BASE ?? 'https://login.work.weixin.qq.com'
     } : undefined,
     webBoardUrl: env.CLOISTER_WEB_BOARD_URL ? new URL(env.CLOISTER_WEB_BOARD_URL).origin : undefined,
+    wecomAutoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true',
     directoryAdmins: (env.CLOISTER_MCP_DIRECTORY_ADMINS ?? '').split(',').map(id => id.trim()).filter(Boolean),
     // Alcove listens on loopback or registers a custom scheme; nothing else may receive a WeCom code.
     clientRedirectAllow: new RegExp(env.CLOISTER_CLIENT_REDIRECT_ALLOW ?? '^(http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?/|alcove://)'),
