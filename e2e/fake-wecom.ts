@@ -177,12 +177,12 @@ export async function startFakeWecom(opts: FakeWecomOptions = {}) {
   }
 
   /** A member sends a text message to the app (direct), or in a group chat when chatId is given. */
-  const say = async (userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature' } = {}) => {
+  const say = async (userid: string, text: string, o: { chatId?: string; msgId?: string; type?: string; tamper?: 'signature'; extra?: Record<string, unknown> } = {}) => {
     const msgId = o.msgId ?? String(++msgSeq)
     if (transport === 'aibot') {
       const type = o.type ?? 'text'
       return botPush({ msgid: msgId, aibotid: botId, chattype: o.chatId ? 'group' : 'single', ...(o.chatId ? { chatid: o.chatId } : {}),
-        from: { userid }, msgtype: type, ...(type === 'text' ? { text: { content: text } } : {}) }, 'aibot_msg_callback')
+        from: { userid }, msgtype: type, ...(type === 'text' ? { text: { content: text } } : {}), ...(o.extra ?? {}) }, 'aibot_msg_callback')
     }
     return post(`<xml><ToUserName><![CDATA[${corpId}]]></ToUserName><FromUserName><![CDATA[${userid}]]></FromUserName><CreateTime>${Math.floor(Date.now() / 1000)}</CreateTime>` +
       `<MsgType><![CDATA[${o.type ?? 'text'}]]></MsgType><Content><![CDATA[${text}]]></Content><MsgId>${msgId}</MsgId><AgentID>${cb?.agentId}</AgentID>` +
