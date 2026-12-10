@@ -303,7 +303,14 @@ function signIn(login, error, provider = S.me?.provider, wecomLogin, wecomAutoPr
             stopBotPoll()
             statusText.textContent = '验证通过，正在登录…'
             const done = await api('POST', '/v1/project/web/login/wecom-bot/complete', { code: res.code })
-            location.replace(done.redirect || '/board/')
+            const target = done.redirect || '/board/'
+            const dest = new URL(target, location.origin)
+            if (dest.origin === location.origin && dest.pathname === location.pathname && dest.search === location.search) {
+              if (dest.hash !== location.hash) location.hash = dest.hash
+              location.reload()
+            } else {
+              location.replace(target)
+            }
           } else if (st.status === 'expired') {
             stopBotPoll()
             botBox.replaceChildren(
