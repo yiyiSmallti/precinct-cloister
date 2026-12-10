@@ -15,6 +15,7 @@ import type pg from 'pg'
 import { audit } from '@precinct/cloister-access/audit'
 import { type Db, type Queryable, tx } from '@precinct/cloister-access/db'
 import { HttpError } from '@precinct/cloister-access/http-error'
+import { canReadAllSessions, effectiveManagedDepartments, loadActorAuth } from '@precinct/cloister-access/roles'
 import { type BlobStore, DIGEST_LOCK, lockDigest } from './blobs.ts'
 import type { Config, SessionsConfig } from './config.ts'
 import { Detector, maskEvents } from './ner.ts'
@@ -183,7 +184,15 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
     if (r.kind === 'admin') return 'full'
     if (r.kind === 'bot') return policy.visibility === 'self' ? 'none' : 'summary'
     if (s.member === r.user) return 'full'
-    if (await permitted(r.user, 'sessions.read')) return 'full'
+    const auth = await loadActorAuth(db, r.user)
+    if (auth && canReadAllSessions(auth)) return 'full'
+    if (auth?.org_role === 'dept_lead') {
+      const managed = await effectiveManagedDepartments(db, auth)
+      if (managed.length) {
+        const ownerDept = (await db.query('SELECT department FROM users WHERE org_user_id = $1', [s.member])).rows[0]?.department ?? ''
+        if (ownerDept && managed.includes(ownerDept)) return 'full'
+      }
+    }
     if (policy.visibility !== 'project' || !s.scope_project || !(await has('project_members'))) return 'none'
     const m = (await db.query(`SELECT m.role FROM project_members m JOIN users u ON u.org_user_id = m.user_id AND u.left_at IS NULL
       WHERE m.project_id = $1 AND m.user_id = $2`, [s.scope_project, r.user])).rows[0]
@@ -421,16 +430,24 @@ export function registerSessions(app: FastifyInstance, d: SessionsDeps) {
       // The member's name too: a two-character Chinese name has no trigram and is found by the scan within the other filters.
       where.push(`(s.title ILIKE ${pat} OR s.summary ILIKE ${pat} OR u.display_name ILIKE ${pat} OR EXISTS (SELECT 1 FROM session_text t WHERE t.session_id = s.id AND t.text ILIKE ${pat}))`)
     }
-    // Who sees what (ADR 0013 第 7 节), as a condition on the rows.
-    let everyone = r.kind === 'admin' || (r.kind === 'member' && (await permitted(r.user, 'sessions.read')))
+    // Who sees what (ADR 0013 第 7 节 + org hierarchy), as a condition on the rows.
+    const actorAuth = r.kind === 'member' ? await loadActorAuth(db, r.user) : undefined
+    let everyone = r.kind === 'admin' || (actorAuth ? canReadAllSessions(actorAuth) : false)
     if (r.kind === 'bot') { if (policy.visibility === 'self') return { sessions: [] }; everyone = true }
     if (!everyone && r.kind === 'member') {
       const u = arg(r.user)
+      const deptClause = actorAuth?.org_role === 'dept_lead'
+        ? (() => {
+            return effectiveManagedDepartments(db, actorAuth)
+          })()
+        : Promise.resolve<string[]>([])
+      const managed = await deptClause
+      const dept = managed.length ? ` OR (u.department <> '' AND u.department = ANY(${arg(managed)}::text[]))` : ''
       const project = policy.visibility === 'project' && (await has('project_members'))
         ? ` OR (s.scope_project IS NOT NULL AND EXISTS (SELECT 1 FROM project_members m JOIN users mu ON mu.org_user_id = m.user_id AND mu.left_at IS NULL
             WHERE m.project_id = s.scope_project AND m.user_id = ${u} AND (s.issue_id IS NOT NULL OR m.role = 'owner')))`
         : ''
-      where.push(`(s.member = ${u}${project})`)
+      where.push(`(s.member = ${u}${dept}${project})`)
     }
     const limit = Math.min(Math.max(int(q.limit, 'limit', 100), 1), 500)
     const rows = (await db.query(`SELECT ${COLS} FROM ${FROM} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
+import { canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
 import { lockInviteIdentity } from '@precinct/cloister-access/invites'
 import { resolveWecomMember, wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
@@ -536,6 +537,10 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     return reply.header('cache-control', 'private, no-store').send({
       user_id: who.org_user_id,
       display_name: who.display_name,
+      org_role: who.org_role,
+      department: who.department,
+      managed_departments: who.managed_departments,
+      permissions: who.permissions,
       ...(who.enrollment_attempt ? { enrollment_attempt: who.enrollment_attempt } : {}),
       session_expires_at: who.expires_at.toISOString(),
       cloud_dispatch_enabled: cfg.cloudDispatchEnabled,
@@ -559,13 +564,51 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
     if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
-    const rows = (await db.query(
-      `SELECT wecom_userid, org_user_id, display_name, direct_count, group_count,
-              last_direct_at, last_group_at, COALESCE(groups_json, '[]'::jsonb) AS groups, recent_summary, updated_at
-       FROM bot_wecom_profiles
-       ORDER BY updated_at DESC
-       LIMIT 200`
-    )).rows
+    let rows: any[]
+    if (canReadAllProfiles(who)) {
+      rows = (await db.query(
+        `SELECT p.wecom_userid, p.org_user_id, p.display_name, p.direct_count, p.group_count,
+                p.last_direct_at, p.last_group_at, COALESCE(p.groups_json, '[]'::jsonb) AS groups, p.recent_summary, p.updated_at
+         FROM bot_wecom_profiles p
+         ORDER BY p.updated_at DESC
+         LIMIT 200`
+      )).rows
+    } else if (who.org_role === 'dept_lead') {
+      const managed = await effectiveManagedDepartments(db, who)
+      rows = (await db.query(
+        `SELECT p.wecom_userid, p.org_user_id, p.display_name, p.direct_count, p.group_count,
+                p.last_direct_at, p.last_group_at, COALESCE(p.groups_json, '[]'::jsonb) AS groups, p.recent_summary, p.updated_at
+         FROM bot_wecom_profiles p
+         LEFT JOIN users u ON (u.org_user_id = p.org_user_id OR (p.org_user_id IS NULL AND u.wecom_userid = p.wecom_userid)) AND u.left_at IS NULL
+         WHERE p.org_user_id = $1
+            OR ($2::text IS NOT NULL AND p.wecom_userid = $2)
+            OR (u.org_user_id IS NOT NULL AND u.department <> '' AND u.department = ANY($3::text[]))
+         ORDER BY p.updated_at DESC
+         LIMIT 200`,
+        [who.org_user_id, who.wecom_userid, managed]
+      )).rows
+    } else {
+      rows = (await db.query(
+        `SELECT p.wecom_userid, p.org_user_id, p.display_name, p.direct_count, p.group_count,
+                p.last_direct_at, p.last_group_at, COALESCE(p.groups_json, '[]'::jsonb) AS groups, p.recent_summary, p.updated_at
+         FROM bot_wecom_profiles p
+         WHERE p.org_user_id = $1
+            OR ($2::text IS NOT NULL AND p.wecom_userid = $2)
+         ORDER BY p.updated_at DESC
+         LIMIT 200`,
+        [who.org_user_id, who.wecom_userid]
+      )).rows
+    }
+    const others = rows.filter(r => r.org_user_id !== who.org_user_id && (!who.wecom_userid || r.wecom_userid !== who.wecom_userid))
+    if (others.length) {
+      await audit(db, {
+        origin: 'project',
+        actor: who.org_user_id,
+        action: 'profiles.read',
+        resource: 'wecom_profiles',
+        reason: `role=${who.org_role} count=${others.length}`
+      })
+    }
     return reply.header('cache-control', 'private, no-store').send({
       profiles: rows.map((r: any) => ({
         wecom_userid: r.wecom_userid,
@@ -587,21 +630,42 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const who = token && (await webMember(db, token))
     if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
     const q = String((req.query as Record<string, unknown> | undefined)?.customer ?? '').trim()
-    const rows = q
-      ? (await db.query(
-          `SELECT id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary, created_at
-           FROM bot_customer_records
-           WHERE customer_name ILIKE $1
-           ORDER BY created_at DESC
-           LIMIT 200`,
-          [`%${q}%`]
-        )).rows
-      : (await db.query(
-          `SELECT id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary, created_at
-           FROM bot_customer_records
-           ORDER BY created_at DESC
-           LIMIT 200`
-        )).rows
+    const where: string[] = []
+    const args: unknown[] = []
+    const arg = (v: unknown) => { args.push(v); return `$${args.length}` }
+    if (q) where.push(`r.customer_name ILIKE ${arg(`%${q}%`)}`)
+    let joinUsers = ''
+    if (!canReadAllCustomers(who)) {
+      const me = arg(who.org_user_id)
+      const myWecom = arg(who.wecom_userid)
+      if (who.org_role === 'dept_lead') {
+        const managed = await effectiveManagedDepartments(db, who)
+        const depts = arg(managed)
+        joinUsers = 'LEFT JOIN users u ON (u.org_user_id = r.reporter_org_user_id OR (r.reporter_org_user_id IS NULL AND u.wecom_userid = r.reporter_wecom_userid)) AND u.left_at IS NULL'
+        where.push(`(r.reporter_org_user_id = ${me} OR (${myWecom}::text IS NOT NULL AND r.reporter_wecom_userid = ${myWecom}) OR (u.org_user_id IS NOT NULL AND u.department <> '' AND u.department = ANY(${depts}::text[])))`)
+      } else {
+        where.push(`(r.reporter_org_user_id = ${me} OR (${myWecom}::text IS NOT NULL AND r.reporter_wecom_userid = ${myWecom}))`)
+      }
+    }
+    const rows = (await db.query(
+      `SELECT r.id, r.customer_name, r.source, r.reporter_wecom_userid, r.reporter_org_user_id, r.title, r.raw_text, r.summary, r.created_at
+       FROM bot_customer_records r
+       ${joinUsers}
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY r.created_at DESC
+       LIMIT 200`,
+      args
+    )).rows
+    const others = rows.filter(r => r.reporter_org_user_id !== who.org_user_id && (!who.wecom_userid || r.reporter_wecom_userid !== who.wecom_userid))
+    if (others.length) {
+      await audit(db, {
+        origin: 'project',
+        actor: who.org_user_id,
+        action: 'customers.read',
+        resource: 'customer_records',
+        reason: `role=${who.org_role} count=${others.length}`
+      })
+    }
     return reply.header('cache-control', 'private, no-store').send({
       records: rows.map((r: any) => ({
         id: r.id,

@@ -14,6 +14,7 @@ import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
 import { layers, putLayer, snapshot } from './policy.ts'
+import { isOrgRole, normalizeDepartmentList } from './roles.ts'
 import { Wecom, WecomError } from './wecom.ts'
 
 const ORG_TOKEN_TTL_S = 15 * 60
@@ -697,6 +698,89 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'member not found')
     await audit(db, { origin: 'access', actor: 'admin', action: 'directory.permissions', resource: 'user:' + id, reason: (b.permissions as string[]).join(',') })
     return { org_user_id: id, permissions: b.permissions }
+  })
+
+  // Organization hierarchy role & department assignment (member < dept_lead < org_admin < org_owner).
+  app.put('/v1/admin/users/:id/role', async req => {
+    const admin = adminAuth(req)
+    const id = (req.params as Record<string, string>).id
+    const b = (req.body ?? {}) as Record<string, unknown>
+    if (!isOrgRole(b.org_role))
+      throw new HttpError(400, 'invalid_request', 'org_role must be one of member, dept_lead, org_admin, org_owner')
+    if (b.department !== undefined && typeof b.department !== 'string')
+      throw new HttpError(400, 'invalid_request', 'department must be a string')
+    if (b.managed_departments !== undefined && (!Array.isArray(b.managed_departments) || b.managed_departments.some(x => typeof x !== 'string')))
+      throw new HttpError(400, 'invalid_request', 'managed_departments must be an array of strings')
+    const managed = b.managed_departments === undefined ? null : normalizeDepartmentList(b.managed_departments)
+    const dept = b.department === undefined ? null : b.department.trim()
+    const r = await db.query(
+      `UPDATE users
+       SET org_role = $2,
+           department = COALESCE($3, department),
+           managed_departments = COALESCE($4::jsonb, managed_departments),
+           updated_at = now()
+       WHERE org_user_id = $1 AND left_at IS NULL
+       RETURNING org_user_id, org_role, department, managed_departments`,
+      [id, b.org_role, dept, managed === null ? null : JSON.stringify(managed)]
+    )
+    if (!r.rowCount) throw new HttpError(404, 'not_found', 'member not found')
+    const row = r.rows[0]
+    await audit(db, {
+      origin: 'access',
+      actor: admin,
+      action: 'directory.role',
+      resource: 'user:' + id,
+      reason: `role=${row.org_role}` + (row.department ? ` dept=${row.department}` : '')
+    })
+    return {
+      org_user_id: row.org_user_id,
+      org_role: row.org_role,
+      department: row.department,
+      managed_departments: normalizeDepartmentList(row.managed_departments)
+    }
+  })
+
+  app.get('/v1/admin/departments', async req => {
+    adminAuth(req)
+    const rows = (await db.query('SELECT dept_id, parent_id, name, updated_at FROM departments ORDER BY dept_id')).rows
+    return {
+      departments: rows.map((r: any) => ({
+        dept_id: r.dept_id,
+        parent_id: r.parent_id,
+        name: r.name,
+        updated_at: new Date(r.updated_at).toISOString()
+      }))
+    }
+  })
+
+  app.put('/v1/admin/departments', async req => {
+    const admin = adminAuth(req)
+    const b = (req.body ?? {}) as Record<string, unknown>
+    if (!Array.isArray(b.departments))
+      throw new HttpError(400, 'invalid_request', 'departments must be an array')
+    const items: Array<{ dept_id: string; parent_id: string; name: string }> = []
+    for (const raw of b.departments) {
+      if (!raw || typeof raw !== 'object') throw new HttpError(400, 'invalid_request', 'invalid department entry')
+      const entry = raw as Record<string, unknown>
+      const deptId = typeof entry.dept_id === 'string' ? entry.dept_id.trim() : ''
+      const parentId = typeof entry.parent_id === 'string' ? entry.parent_id.trim() : ''
+      const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+      if (!deptId || deptId.length > 128) throw new HttpError(400, 'invalid_request', 'dept_id must be a non-empty string')
+      if (parentId === deptId) throw new HttpError(400, 'invalid_request', 'department cannot be its own parent')
+      items.push({ dept_id: deptId, parent_id: parentId, name })
+    }
+    await tx(db, async c => {
+      for (const item of items) {
+        await c.query(
+          `INSERT INTO departments(dept_id, parent_id, name, updated_at)
+           VALUES ($1, $2, $3, now())
+           ON CONFLICT (dept_id) DO UPDATE SET parent_id = EXCLUDED.parent_id, name = EXCLUDED.name, updated_at = now()`,
+          [item.dept_id, item.parent_id, item.name]
+        )
+      }
+      await audit(c, { origin: 'access', actor: admin, action: 'directory.departments', resource: 'departments', reason: `upserted=${items.length}` })
+    })
+    return { departments: items }
   })
 
   app.get('/v1/admin/users/:id/export', async req => {

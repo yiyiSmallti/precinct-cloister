@@ -2,6 +2,7 @@ import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
 import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
+import { normalizeDepartmentList, normalizeOrgRole, normalizePermissions, type OrgRole } from '@precinct/cloister-access/roles'
 import { sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 
 export class Problem extends Error {
@@ -30,22 +31,29 @@ export async function webMember(q: Queryable, token: string) {
 export async function webMemberBySessionHash(q: Queryable, sessionHash: string) {
   const row = (
     await q.query(
-      `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt, u.wecom_userid, u.wecom_name, u.wecom_bound_at
+      `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt,
+              u.wecom_userid, u.wecom_name, u.wecom_bound_at,
+              u.org_role, u.department, u.managed_departments, u.permissions
     FROM web_sessions s JOIN users u USING(org_user_id)
     WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
     AND ${authorizedWebSession}`,
       [sessionHash]
     )
   ).rows[0]
-  return row as {
-    org_user_id: string
-    display_name: string
-    expires_at: Date
-    enrollment_attempt: string | null
-    wecom_userid: string | null
-    wecom_name: string | null
-    wecom_bound_at: Date | null
-  } | undefined
+  if (!row) return undefined
+  return {
+    org_user_id: row.org_user_id as string,
+    display_name: row.display_name as string,
+    expires_at: row.expires_at as Date,
+    enrollment_attempt: row.enrollment_attempt as string | null,
+    wecom_userid: row.wecom_userid as string | null,
+    wecom_name: row.wecom_name as string | null,
+    wecom_bound_at: row.wecom_bound_at as Date | null,
+    org_role: normalizeOrgRole(row.org_role) as OrgRole,
+    department: typeof row.department === 'string' ? row.department.trim() : '',
+    managed_departments: normalizeDepartmentList(row.managed_departments),
+    permissions: normalizePermissions(row.permissions)
+  }
 }
 
 /** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything

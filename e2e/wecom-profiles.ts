@@ -14,7 +14,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
 const members = [
   { userid: 'zhangsan', name: '张三', department: [2] },
   { userid: 'lisi', name: '李四', department: [3] },
-  { userid: 'wangwu', name: '王五', department: [3] }
+  { userid: 'wangwu', name: '王五', department: [3] },
+  { userid: 'zhaoliu', name: '赵六', department: [] },
+  { userid: 'qianqi', name: '钱七', department: [] }
 ]
 
 process.env.CLOISTER_E2E_WECOM = 'aibot'
@@ -39,14 +41,23 @@ try {
   resetClock()
   await env.enroll('zhangsan', '张三 MacBook')
   await env.enroll('lisi', '李四 MacBook')
+  await env.enroll('zhaoliu', '赵六 MacBook')
+  await env.enroll('qianqi', '钱七 MacBook')
 
-  const token = 'wbs_' + randomBytes(24).toString('hex')
-  await db.query(
-    `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
-     VALUES ($1, 'zhangsan', now() + interval '1 hour', NULL, 'wecom')`,
-    [sha256(token)]
-  )
-  const zhangCookie = `cloister_board=${token}`
+  const makeSessionCookie = async (userId: string) => {
+    const token = 'wbs_' + randomBytes(24).toString('hex')
+    await db.query(
+      `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+       VALUES ($1, $2, now() + interval '1 hour', NULL, 'wecom')`,
+      [sha256(token), userId]
+    )
+    return `cloister_board=${token}`
+  }
+  const zhangCookie = await makeSessionCookie('zhangsan')
+  const liCookie = await makeSessionCookie('lisi')
+  const zhaoCookie = await makeSessionCookie('zhaoliu')
+  const qianCookie = await makeSessionCookie('qianqi')
+  const adminHeaders = { authorization: `Bearer ${env.adminToken}`, 'content-type': 'application/json' }
 
   const engZhang = new Engine(env.dailyHost, env.serviceToken)
   await engZhang.hello('zhangsan', 'dr_z')
@@ -83,17 +94,22 @@ try {
     sentTo('lisi').length === 0,
     { confirmReply, liTrg, lisiWecomSent: sentTo('lisi') })
 
-  // 4. Profiles API returns accumulated group + direct stats
-  const profRes = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
-  const zProf = profRes.profiles?.find((p: any) => p.wecom_userid === 'zhangsan')
-  const wProf = profRes.profiles?.find((p: any) => p.wecom_userid === 'wangwu')
-  step('/v1/project/web/profiles 返回静默沉淀的成员档案（群聊计数、私聊计数、活跃群与摘要）',
-    zProf?.group_count === 1 &&
-    zProf?.direct_count === 1 &&
-    zProf?.groups?.includes('grp_ops_1') &&
-    wProf?.group_count === 1 &&
-    wProf?.recent_summary?.includes('数据库备份'),
-    profRes.profiles)
+  // 4. Profiles API enforces hierarchy: L1 member sees only self (not unbound wangwu or unassigned peers)
+  await env.wecom.say('zhaoliu', '未分部门成员赵六的群消息', { chatId: 'grp_ops_1', msgId: 'grp_m3' })
+  await sleep(300)
+  const zhangMe = await fetch(`${board}/v1/project/web/me`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
+  const l1ProfRes = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
+  const zProfL1 = l1ProfRes.profiles?.find((p: any) => p.wecom_userid === 'zhangsan')
+  const qianEmptyDeptProf = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: qianCookie } }).then(r => r.json() as any)
+  step('L1 普通成员仅见本人建档，看不到未绑定成员王五与未分部门成员；同为空部门的钱七也看不到赵六',
+    zhangMe?.org_role === 'member' &&
+    l1ProfRes.profiles?.length === 1 &&
+    zProfL1?.group_count === 1 &&
+    zProfL1?.direct_count === 1 &&
+    zProfL1?.groups?.includes('grp_ops_1') &&
+    !l1ProfRes.profiles?.some((p: any) => p.wecom_userid === 'wangwu' || p.wecom_userid === 'zhaoliu') &&
+    !qianEmptyDeptProf.profiles?.some((p: any) => p.wecom_userid === 'zhaoliu'),
+    { zhangMe, l1Profiles: l1ProfRes.profiles, qianProfiles: qianEmptyDeptProf.profiles })
 
   // 5. Forwarded customer chatrecord + mixed/quote customer note archiving & Alcove sync
   await env.wecom.say('zhangsan', '', {
@@ -139,6 +155,77 @@ try {
     xinghe?.raw_text?.includes('[引用] 预算30万以内') &&
     xinghe?.raw_text?.includes('[图片]'),
     { fwdReply, mixReply, records: custRes.records })
+
+  // 6. Permission hierarchy across L1 / L2 (dept_lead with tree) / capability / L3 (org_admin) + unbound records
+  await db.query(
+    `INSERT INTO bot_customer_records(id, customer_name, source, reporter_wecom_userid, reporter_org_user_id, title, raw_text, summary)
+     VALUES ('cr_unbound_1', '未绑定客户A', 'note', 'wangwu', NULL, '未绑定线索', '来自未绑定企微账号的线索', '来自未绑定企微账号的线索')`
+  )
+  const liCustAsL1 = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: liCookie } }).then(r => r.json() as any)
+  const zhaoCustAsL1 = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: zhaoCookie } }).then(r => r.json() as any)
+
+  // Configure department tree: dept_root -> 2 (zhangsan's dept); promote lisi to dept_lead managing dept_root
+  const deptPut = await fetch(`${env.access}/v1/admin/departments`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({
+      departments: [
+        { dept_id: 'dept_root', parent_id: '', name: '研发中心' },
+        { dept_id: '2', parent_id: 'dept_root', name: '平台组' },
+        { dept_id: '3', parent_id: '', name: '产品部' }
+      ]
+    })
+  })
+  assert.equal(deptPut.status, 200)
+  const liRolePut = await fetch(`${env.access}/v1/admin/users/lisi/role`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ org_role: 'dept_lead', managed_departments: ['dept_root'] })
+  })
+  assert.equal(liRolePut.status, 200)
+
+  const liProfAsL2 = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: liCookie } }).then(r => r.json() as any)
+  const liCustAsL2 = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: liCookie } }).then(r => r.json() as any)
+  step('L2 部门负责人沿部门树继承可见子部门成员建档与客户记录，但不可见未绑定记录与空部门成员',
+    liCustAsL1.records?.length === 0 &&
+    zhaoCustAsL1.records?.length === 0 &&
+    liProfAsL2.profiles?.some((p: any) => p.wecom_userid === 'zhangsan') &&
+    !liProfAsL2.profiles?.some((p: any) => p.wecom_userid === 'wangwu' || p.wecom_userid === 'zhaoliu') &&
+    liCustAsL2.records?.some((r: any) => r.customer_name === '宏远科技客户群') &&
+    !liCustAsL2.records?.some((r: any) => r.customer_name === '未绑定客户A'),
+    { liProfAsL2: liProfAsL2.profiles, liCustAsL2: liCustAsL2.records })
+
+  // Grant qianqi specialist capability customer.read_all (remains L1 member)
+  const qianPermPut = await fetch(`${env.access}/v1/admin/users/qianqi/permissions`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ permissions: ['customer.read_all'] })
+  })
+  assert.equal(qianPermPut.status, 200)
+  const qianCustSpec = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: qianCookie } }).then(r => r.json() as any)
+  const qianProfSpec = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: qianCookie } }).then(r => r.json() as any)
+
+  // Promote zhangsan to L3 org_admin: sees all profiles & customers including unbound wangwu, and writes audit
+  const zhangAdminPut = await fetch(`${env.access}/v1/admin/users/zhangsan/role`, {
+    method: 'PUT',
+    headers: adminHeaders,
+    body: JSON.stringify({ org_role: 'org_admin' })
+  })
+  assert.equal(zhangAdminPut.status, 200)
+  const adminProfRes = await fetch(`${board}/v1/project/web/profiles`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
+  const adminCustRes = await fetch(`${board}/v1/project/web/customers`, { headers: { cookie: zhangCookie } }).then(r => r.json() as any)
+  const wProf = adminProfRes.profiles?.find((p: any) => p.wecom_userid === 'wangwu')
+  const auditRows = (await db.query("SELECT actor, action, record->>'reason' AS reason FROM audit WHERE action IN ('profiles.read', 'customers.read') ORDER BY ts DESC LIMIT 10")).rows
+  step('专项能力 customer.read_all 跨部门只读客户但不越权看建档；L3 org_admin 兜底可见全组织与未绑定记录并写审计',
+    qianCustSpec.records?.some((r: any) => r.customer_name === '未绑定客户A') &&
+    qianCustSpec.records?.some((r: any) => r.customer_name === '宏远科技客户群') &&
+    !qianProfSpec.profiles?.some((p: any) => p.wecom_userid === 'zhangsan' || p.wecom_userid === 'wangwu') &&
+    wProf?.group_count === 1 &&
+    wProf?.recent_summary?.includes('数据库备份') &&
+    adminProfRes.profiles?.some((p: any) => p.wecom_userid === 'zhaoliu') &&
+    adminCustRes.records?.some((r: any) => r.customer_name === '未绑定客户A') &&
+    auditRows.some((a: any) => a.actor === 'zhangsan' && a.action === 'profiles.read'),
+    { qianCustCount: qianCustSpec.records?.length, qianProfCount: qianProfSpec.profiles?.length, wProf, auditRows })
 
   mkdirSync(reportDir, { recursive: true })
   writeReport('wecom-profiles', 'WeCom Silent Profiling & Cross-Member Delivery E2E Report')

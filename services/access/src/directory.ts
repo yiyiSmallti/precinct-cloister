@@ -7,6 +7,7 @@ import { type Db, type Queryable, tx } from './db.ts'
 import { authorizedWebSession, decideMemberRequest, listMemberRequests } from './member-admission.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, inviteView, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
+import { canManageDirectory, normalizeOrgRole, normalizePermissions } from './roles.ts'
 
 const INTERNAL = '/v1/internal/directory'
 const PICKUP = '/v1/access/directory/pickup'
@@ -49,19 +50,23 @@ function page(reply: FastifyReply, status: number, content: string) {
 export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, actions: DirectoryActions) {
   const board = cfg.webBoardUrl
   const admins = new Set(cfg.directoryAdmins ?? [])
-  if (!board || !admins.size) return
+  if (!board) return
   const reserved = new Set([...admins].map(id => id.toLowerCase()))
   const csrfKey = createHmac('sha256', cfg.kek).update('cloister:directory-pickup:csrf:v1').digest()
 
   async function directoryActor(token: string | undefined, q: Queryable = db, lock = false) {
     if (!token || !SESSION.test(token)) throw new HttpError(401, 'unauthorized', 'a live board session is required')
     // Project and Access use the same session binding and generation checks.
-    const member = (await q.query(`SELECT s.org_user_id FROM web_sessions s JOIN users u USING(org_user_id)
+    const member = (await q.query(`SELECT s.org_user_id, u.org_role, u.permissions FROM web_sessions s JOIN users u USING(org_user_id)
       WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
         AND ${authorizedWebSession}
         ${lock ? 'FOR SHARE OF s' : ''}`, [sha256(token)])).rows[0]
     if (!member) throw new HttpError(401, 'unauthorized', 'board session expired or revoked')
-    if (!admins.has(member.org_user_id)) throw new HttpError(403, 'forbidden', 'directory administrator required')
+    const allowed = admins.has(member.org_user_id) || canManageDirectory({
+      org_role: normalizeOrgRole(member.org_role),
+      permissions: normalizePermissions(member.permissions)
+    })
+    if (!allowed) throw new HttpError(403, 'forbidden', 'directory administrator required')
     return member.org_user_id as string
   }
 
