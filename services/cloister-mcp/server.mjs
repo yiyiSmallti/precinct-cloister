@@ -7,11 +7,12 @@ import {projectClient,ProjectError,registerProjectTools} from './project.mjs';
 import {registerDispatchTools} from './dispatch.mjs';
 import {registerDirectoryTools} from './directory.mjs';
 import {registerForgeTools} from './forge.mjs';
+import {registerGatewayTools} from './gateway-tools.mjs';
 import {registerCloisterApp} from './ui-app.mjs';
 
 const endpoint = '/cloister-mcp';
 
-export function createApp({projectUrl=instance().projectUrl,...authOptions}={}) {
+export function createApp({projectUrl=instance().projectUrl,gatewayToolsUrl=process.env.CLOISTER_GATEWAY_TOOLS_URL,...authOptions}={}) {
   const {publicOrigin,accessUrl,gitea}=instance();
   const app = createMcpExpressApp({allowedHosts:[new URL(publicOrigin).hostname,'127.0.0.1']});
   app.disable('x-powered-by');
@@ -57,6 +58,7 @@ export function createApp({projectUrl=instance().projectUrl,...authOptions}={}) 
     registerDispatchTools(ctx);
     registerDirectoryTools(server,ctx,accessUrl);
     registerForgeTools(server,ctx,gitea);
+    registerGatewayTools(server,ctx,gatewayToolsUrl);
     registerCloisterApp(server,ctx,publicOrigin);
     const transport = new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
     res.on('close',() => { void transport.close(); void server.close(); });
