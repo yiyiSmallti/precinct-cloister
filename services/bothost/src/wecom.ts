@@ -15,6 +15,7 @@
 // confirm / reject / later actions go out as a button card; when cards are not available they degrade to numbered text.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import pg from 'pg'
+import { audit } from '@precinct/cloister-access/audit'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { snapshot } from '@precinct/cloister-access/policy'
@@ -529,8 +530,77 @@ export class WecomChannel {
       [user, prefix.length, prefix, everyS])).rowCount) return false
     return this.queue(this.d.db, user, touser, { id: `${prefix}${sha256(`${user}|${key}`).slice(0, 32)}`, channel: { source: 'wecom', thread: touser, address: { touser } }, kind: 'notice', text, at: new Date().toISOString() })
   }
+  /**
+   * Intercepts a 6-digit WeCom smart-bot bind/login code before member lookup,
+   * so unbound or brand-new corp members can bind or sign in without a public callback domain.
+   */
+  private async handleBotCode(from: string, msgId: string, text: string): Promise<boolean> {
+    const m = /^\s*(?:(?:绑定|登录|验证|bind|login)\s*)?(\d{6})\s*$/i.exec(text)
+    if (!m) return false
+    const code = m[1]!
+    const outcome = await tx(this.d.db, async c => {
+      const row = (await c.query<{ code: string; kind: 'bind' | 'login'; org_user_id: string | null }>(
+        `SELECT code, kind, org_user_id FROM web_bot_codes
+         WHERE code = $1 AND status = 'pending' AND expires_at > clock_timestamp() FOR UPDATE`,
+        [code]
+      )).rows[0]
+      if (!row) return null
+
+      if (row.kind === 'bind' && row.org_user_id) {
+        const u = (await c.query<{ display_name: string; left_at: Date | null }>(
+          'SELECT display_name, left_at FROM users WHERE org_user_id = $1 FOR UPDATE',
+          [row.org_user_id]
+        )).rows[0]
+        if (!u || u.left_at) {
+          await c.query("UPDATE web_bot_codes SET status = 'consumed' WHERE code = $1", [code])
+          return { reply: '该连廊账号不可用，请刷新页面后重试。', user: from }
+        }
+        const taken = (await c.query(
+          `SELECT 1 FROM users u
+           WHERE u.org_user_id <> $1 AND u.left_at IS NULL
+             AND (lower(u.wecom_userid) = lower($2)
+               OR (u.wecom_userid IS NULL AND lower(u.org_user_id) = lower($2)
+                   AND (NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)
+                        OR EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved'))))
+           LIMIT 1`,
+          [row.org_user_id, from]
+        )).rowCount
+        if (taken) {
+          await c.query("UPDATE web_bot_codes SET status = 'conflict', wecom_userid = $2, verified_at = now() WHERE code = $1", [code, from])
+          await audit(c, { origin: 'bothost', actor: row.org_user_id, action: 'wecom.bind', resource: `user:${row.org_user_id}`, result: 'denied', reason: 'wecom userid already bound' })
+          return { reply: '该企业微信账号已绑定到其他连廊成员，无法重复绑定。', user: from }
+        }
+        try {
+          await c.query(
+            `UPDATE users SET wecom_userid = $2, wecom_name = COALESCE(NULLIF(wecom_name, ''), $2), wecom_bound_at = now(), updated_at = now()
+             WHERE org_user_id = $1`,
+            [row.org_user_id, from]
+          )
+        } catch (err: any) {
+          if (err?.code === '23505') {
+            await c.query("UPDATE web_bot_codes SET status = 'conflict', wecom_userid = $2, verified_at = now() WHERE code = $1", [code, from])
+            return { reply: '该企业微信账号已绑定到其他连廊成员，无法重复绑定。', user: from }
+          }
+          throw err
+        }
+        await c.query("UPDATE web_bot_codes SET status = 'verified', wecom_userid = $2, verified_at = now() WHERE code = $1", [code, from])
+        await audit(c, { origin: 'bothost', actor: row.org_user_id, action: 'wecom.bind', resource: `user:${row.org_user_id}`, reason: `wecom:${from} (bot-code)` })
+        return { reply: `绑定成功！你的企业微信已关联连廊账号（${u.display_name || row.org_user_id}），请回到浏览器查看。`, user: row.org_user_id }
+      }
+
+      if (row.kind === 'login') {
+        await c.query("UPDATE web_bot_codes SET status = 'verified', wecom_userid = $2, verified_at = now() WHERE code = $1", [code, from])
+        return { reply: '验证通过！请回到浏览器，连廊看板将自动完成登录。', user: from }
+      }
+      return null
+    })
+    if (!outcome) return false
+    await this.notice(outcome.user, from, 'botcode', msgId, outcome.reply)
+    return true
+  }
   private async direct(from: string, type: string, msgId: string, text: string, agentId: string) {
     const { db } = this.d
+    if (type === 'text' && await this.handleBotCode(from, msgId, text)) return
     const u = await resolveWecomMember(db, from)
     if (!u || u.left_at) { await this.notice(from, from, 'nojoin', msgId, '你还没有加入组织或绑定企业微信。请先在连廊看板绑定企业微信，或在 Alcove 里用企业微信扫码加入。', 3600); return }
     const user = u.org_user_id

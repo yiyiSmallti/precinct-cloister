@@ -46,11 +46,13 @@ export function loadConfig(env = process.env) {
       ? { adminToken: forgeAdminToken!, emailDomain: forgeEmailDomain }
       : undefined
   } : undefined
+  const wecomBotEnabled = env.CLOISTER_WECOM_BOT_ENABLED === 'true'
   const wecomEnabled = env.CLOISTER_WECOM_ENABLED === 'true'
     ? true
     : env.CLOISTER_WECOM_ENABLED === 'false'
       ? false
-      : Boolean(env.WECOM_CORP_ID) || !forgeLogin
+      : Boolean(env.WECOM_CORP_ID) || wecomBotEnabled || !forgeLogin
+  const wecomBotName = (env.WECOM_BOT_NAME || '连廊').trim()
   function mcpUrl(raw: string) {
     const url = new URL(raw)
     if (url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw new Error('CLOISTER_MCP_PUBLIC_URL must be https')
@@ -89,6 +91,8 @@ export function loadConfig(env = process.env) {
     cloudDispatchEnabled: env.CLOISTER_DISPATCH_CLOUD_ENABLED !== 'false',
     forgeLogin,
     wecomEnabled,
+    wecomBotEnabled,
+    wecomBotName,
     accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, ''),
     preview
   }

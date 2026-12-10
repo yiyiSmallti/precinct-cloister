@@ -107,11 +107,13 @@ const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_nam
 const base = () => '/v1/projects/' + encodeURIComponent(S.project.id)
 
 class Unauthorized extends Error {
-  constructor(login, provider, wecomLogin, wecomAutoProvision) {
+  constructor(login, provider, wecomLogin, wecomAutoProvision, wecomBotLogin, wecomBotName) {
     super(login)
     this.provider = provider
     this.wecomLogin = wecomLogin
     this.wecomAutoProvision = Boolean(wecomAutoProvision)
+    this.wecomBotLogin = wecomBotLogin
+    this.wecomBotName = wecomBotName || '连廊'
   }
 }
 async function api(method, path, body) {
@@ -119,7 +121,7 @@ async function api(method, path, body) {
   if (body !== undefined) headers['content-type'] = 'application/json'
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
   const data = r.status === 204 ? null : await r.json().catch(() => null)
-  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login, data?.wecom_auto_provision)
+  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login, data?.wecom_auto_provision, data?.wecom_bot_login, data?.wecom_bot_name)
   if (!r.ok) throw new Error(data?.message || '请求失败（' + r.status + '）')
   return data
 }
@@ -225,7 +227,7 @@ async function start() {
   try {
     S.me = await api('GET', '/v1/project/web/me')
   } catch (e) {
-    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider, e.wecomLogin, e.wecomAutoProvision)
+    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName)
     throw e
   }
   if (error || wecomBound || wecomError) history.replaceState(null, '', '/board/' + location.hash)
@@ -237,50 +239,118 @@ async function start() {
     load().catch(fail)
   })
   setInterval(() => {
-    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision))
+    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName))
   }, 8000)
 }
 
 function fail(e) {
-  if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision)
+  if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName)
   $('main').replaceChildren(empty('看板没有打开', e.message, h('button', { class: 'btn', onclick: () => location.reload(), text: '重新加载' })))
 }
 
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch { return false }
+}
+
 // ---------- sign-in ----------
-function signIn(login, error, provider = S.me?.provider, wecomLogin, wecomAutoProvision = false) {
+let botPollTimer = null
+function stopBotPoll() { if (botPollTimer) { clearInterval(botPollTimer); botPollTimer = null } }
+
+function signIn(login, error, provider = S.me?.provider, wecomLogin, wecomAutoProvision = false, wecomBotLogin, wecomBotName = '连廊') {
+  stopBotPoll()
   const isGitea = provider === 'gitea'
   const identity = isGitea ? 'Gitea' : '企业微信'
   $('top').hidden = $('side').hidden = true
   closePeek()
   const back = '/board/' + location.hash
   const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
-  const hasWecom = isGitea && Boolean(wecomLogin)
+  const hasWecomOAuth = isGitea && Boolean(wecomLogin)
+  const hasWecomBot = Boolean(wecomBotLogin)
+  const hasWecom = hasWecomOAuth || hasWecomBot
   const lead = isGitea
     ? '使用组织账号登录看板，查看项目进展、评审交付并接入你的 Agent。'
     : '使用企业微信登录看板，查看你参与的项目与交付进度。'
+  const botBox = h('div', { class: 'bot-code-box', hidden: true })
+  const alertSlot = h('div', { class: 'login-alert-slot' },
+    error && h('div', { class: 'alert login-alert', role: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }))
+
+  const startBotLogin = async () => {
+    stopBotPoll()
+    alertSlot.replaceChildren()
+    botBox.hidden = false
+    botBox.replaceChildren(h('p', { class: 'help', text: '正在生成一次性登录口令…' }))
+    try {
+      const res = await api('POST', wecomBotLogin, { return: back })
+      const cmd = '登录 ' + res.code
+      const botLabel = res.bot_name || wecomBotName
+      const statusText = h('small', { text: '等待你在企业微信发送口令（5 分钟内有效）…' })
+      botBox.replaceChildren(
+        h('div', { class: 'bot-code-head' },
+          h('code', { class: 'bot-code-val', text: cmd }),
+          h('button', {
+            class: 'btn',
+            type: 'button',
+            onclick: async () => { toast((await copyText(cmd)) ? '已复制口令' : '请手动复制口令') },
+            text: '复制口令'
+          })),
+        h('p', { class: 'help', text: '打开企业微信，私聊机器人「' + botLabel + '」发送上面的口令，验证通过后页面将自动登录。' }),
+        statusText)
+      botPollTimer = setInterval(async () => {
+        if (!botBox.isConnected) return stopBotPoll()
+        try {
+          const st = await api('GET', '/v1/project/web/login/wecom-bot/status?code=' + encodeURIComponent(res.code))
+          if (st.status === 'verified') {
+            stopBotPoll()
+            statusText.textContent = '验证通过，正在登录…'
+            const done = await api('POST', '/v1/project/web/login/wecom-bot/complete', { code: res.code })
+            location.replace(done.redirect || '/board/')
+          } else if (st.status === 'expired') {
+            stopBotPoll()
+            botBox.replaceChildren(
+              h('p', { class: 'help', text: '登录口令已过期。' }),
+              h('button', { class: 'btn', type: 'button', onclick: startBotLogin, text: '重新获取口令' }))
+          }
+        } catch (e) {
+          stopBotPoll()
+          alertSlot.replaceChildren(h('div', { class: 'alert login-alert', role: 'alert', text: e.message }))
+          botBox.hidden = true
+        }
+      }, 2000)
+    } catch (e) {
+      botBox.hidden = true
+      alertSlot.replaceChildren(h('div', { class: 'alert login-alert', role: 'alert', text: e.message }))
+    }
+  }
+
   const card = h('div', { class: 'login-card' },
     h('div', { class: 'login-brand' },
       h('div', { class: 'login-mark', 'aria-hidden': 'true' }, logo()),
       h('h1', { text: '登录连廊' }),
       h('p', { class: 'login-sub', text: '人和 Agent 一起做项目' })),
     h('p', { class: 'login-lead', text: lead }),
-    error && h('div', { class: 'alert login-alert', role: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
+    alertSlot,
     h('div', { class: 'login-methods' },
       h('a', { class: 'btn primary login-btn', href: to },
         icon(isGitea ? 'code' : 'user'),
         h('span', { text: '使用 ' + identity + ' 登录' })),
       hasWecom && h('div', { class: 'login-divider', 'aria-hidden': 'true' }, h('span', { text: '或' })),
-      hasWecom && h('a', { class: 'btn wecom-btn login-btn', href: wecomLogin + '?return=' + encodeURIComponent(back) },
+      hasWecomOAuth && h('a', { class: 'btn wecom-btn login-btn', href: wecomLogin + '?return=' + encodeURIComponent(back) },
         icon('chat'),
-        h('span', { text: '使用企业微信扫码登录' }))),
+        h('span', { text: '使用企业微信扫码登录' })),
+      hasWecomBot && h('button', { class: 'btn wecom-btn login-btn', type: 'button', onclick: startBotLogin },
+        icon('chat'),
+        h('span', { text: '使用企业微信机器人登录' }))),
+    botBox,
     isGitea && h('div', { class: 'login-tip' },
       h('b', { text: wecomAutoProvision ? '企业微信自动建号说明' : '企业微信绑定说明' }),
       h('p', {
         text: wecomAutoProvision
-          ? '仅限本企业已激活的企业微信成员使用：首次扫码将自动为你创建并绑定专属 Gitea 账号；若你已有 Gitea 账号，请先用 Gitea 登录后在左下角绑定企业微信。'
+          ? (hasWecomBot
+              ? '仅限本企业微信成员使用：点击上方按钮获取口令并私聊发给企微机器人，首次验证将自动为你创建并绑定专属 Gitea 账号；已有 Gitea 账号请先用 Gitea 登录后在左下角绑定。'
+              : '仅限本企业已激活的企业微信成员使用：首次扫码将自动为你创建并绑定专属 Gitea 账号；若你已有 Gitea 账号，请先用 Gitea 登录后在左下角绑定企业微信。')
           : hasWecom
-            ? '首次使用企业微信登录？请先通过 Gitea 登录，在页面左下角点击个人账号旁的齿轮图标扫码绑定企业微信，绑定后即可直接扫码登录。'
-            : '支持将连廊账号与企业微信 1:1 绑定。管理员在服务端配置企业微信自建应用后，登录后可在左下角绑定企业微信并在此直接扫码登录。'
+            ? '首次使用企业微信登录？请先通过 Gitea 登录，在页面左下角点击个人账号旁的齿轮图标绑定企业微信，绑定后即可直接通过企业微信登录。'
+            : '支持将连廊账号与企业微信 1:1 绑定。管理员在服务端配置企业微信后，登录后可在左下角绑定企业微信并在此直接登录。'
       })))
   $('main').replaceChildren(h('div', { class: 'login-stage' }, card))
 }
@@ -469,10 +539,56 @@ function renderSide(page) {
 }
 
 function wecomDialog() {
+  stopBotPoll()
   const d = $('dialog')
   const back = '/board/' + location.hash
   const bindHref = '/v1/project/web/wecom/bind?return=' + encodeURIComponent(back)
   const w = S.me.wecom
+  const useBot = Boolean(S.me.wecom_bot_enabled)
+  const botBox = h('div', { class: 'bot-code-box', hidden: true })
+
+  const startBotBind = async () => {
+    stopBotPoll()
+    botBox.hidden = false
+    botBox.replaceChildren(h('p', { class: 'help', text: '正在生成一次性绑定口令…' }))
+    try {
+      const res = await api('POST', '/v1/project/web/wecom/bot-code')
+      const cmd = '绑定 ' + res.code
+      const botLabel = res.bot_name || S.me.wecom_bot_name || '连廊'
+      botBox.replaceChildren(
+        h('div', { class: 'bot-code-head' },
+          h('code', { class: 'bot-code-val', text: cmd }),
+          h('button', {
+            class: 'btn',
+            type: 'button',
+            onclick: async () => { toast((await copyText(cmd)) ? '已复制绑定口令' : '请手动复制口令') },
+            text: '复制口令'
+          })),
+        h('p', { class: 'help', text: '打开企业微信，私聊机器人「' + botLabel + '」发送上面的口令，绑定完成后此窗口会自动更新（5 分钟内有效）。' }))
+      botPollTimer = setInterval(async () => {
+        if (!d.open) return stopBotPoll()
+        try {
+          const st = await api('GET', '/v1/project/web/wecom/bot-code/' + encodeURIComponent(res.code))
+          if (st.status === 'verified') {
+            stopBotPoll()
+            S.me = await api('GET', '/v1/project/web/me')
+            renderSide(pageOf(location.hash) ?? 'board')
+            d.close()
+            toast('已绑定企业微信账号')
+          } else if (st.status === 'conflict') {
+            stopBotPoll()
+            botBox.replaceChildren(h('div', { class: 'alert', text: WECOM_BIND_ERRORS.taken }))
+          } else if (st.status === 'expired') {
+            stopBotPoll()
+            botBox.replaceChildren(h('p', { class: 'help', text: '绑定口令已过期，请重新获取。' }))
+          }
+        } catch { stopBotPoll() }
+      }, 2000)
+    } catch (e) {
+      botBox.replaceChildren(h('div', { class: 'alert', text: e.message }))
+    }
+  }
+
   const unbind = async () => {
     const ok = await act(async () => {
       await api('DELETE', '/v1/project/web/wecom')
@@ -480,28 +596,34 @@ function wecomDialog() {
     }, '已解除企业微信绑定')
     if (ok) d.close()
   }
+  const bindAction = (label) => useBot
+    ? h('button', { class: 'btn primary', type: 'button', onclick: startBotBind, text: label })
+    : h('a', { class: 'btn primary', href: bindHref, text: label })
   const body = w
     ? [
-        h('p', { class: 'help', text: '已绑定企业微信账号。可用企业微信扫码登录连廊，并通过企业微信与日常助手对话及接收提醒。' }),
+        h('p', { class: 'help', text: '已绑定企业微信账号。可通过企业微信登录连廊，并与日常助手对话及接收提醒。' }),
         h('div', { class: 'wecom-card' },
           h('div', { class: 'who' },
             h('b', { text: w.name }),
             h('span', { text: '企微 ID：' + w.userid + (w.bound_at ? ' · 绑定于 ' + when(w.bound_at) : '') }))),
+        botBox,
         h('div', { class: 'row end' },
           h('button', { class: 'btn', type: 'button', text: '解除绑定', onclick: unbind }),
-          h('a', { class: 'btn primary', href: bindHref, text: '更换企业微信' }))
+          bindAction('更换企业微信'))
       ]
     : [
-        h('p', { class: 'help', text: '绑定企业微信账号后，可直接用企业微信扫码登录连廊，并在企业微信里与日常助手对话、接收任务提醒。每个企业微信账号仅能绑定一位成员。' }),
+        h('p', { class: 'help', text: '绑定企业微信账号后，可直接通过企业微信登录连廊，并在企业微信里与日常助手对话、接收任务提醒。每个企业微信账号仅能绑定一位成员。' }),
+        botBox,
         h('div', { class: 'row end' },
-          h('button', { class: 'btn', type: 'button', text: '取消', onclick: () => d.close() }),
-          h('a', { class: 'btn primary', href: bindHref, text: '扫码绑定企业微信' }))
+          h('button', { class: 'btn', type: 'button', text: '取消', onclick: () => { stopBotPoll(); d.close() } }),
+          bindAction(useBot ? '获取绑定口令' : '扫码绑定企业微信'))
       ]
   d.replaceChildren(h('div', { class: 'wecom-modal' },
     h('div', { class: 'row split' },
       h('h2', { text: '企业微信账号绑定' }),
-      h('button', { class: 'btn quiet icon', type: 'button', title: '关闭', 'aria-label': '关闭', onclick: () => d.close() }, icon('x'))),
+      h('button', { class: 'btn quiet icon', type: 'button', title: '关闭', 'aria-label': '关闭', onclick: () => { stopBotPoll(); d.close() } }, icon('x'))),
     body))
+  d.addEventListener('close', stopBotPoll, { once: true })
   d.showModal()
 }
 

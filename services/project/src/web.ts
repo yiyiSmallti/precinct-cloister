@@ -1,10 +1,11 @@
 import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-return'
+import { randomInt } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
 import { lockInviteIdentity } from '@precinct/cloister-access/invites'
-import { wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
+import { resolveWecomMember, wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
 import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
@@ -310,6 +311,187 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   }
 
+  if (cfg.wecomBotEnabled) {
+    const BOT_CODE_TTL_S = 300
+    const nextCode = async () => {
+      for (let i = 0; i < 10; i++) {
+        const code = String(randomInt(100000, 1000000))
+        const hit = await db.query('SELECT 1 FROM web_bot_codes WHERE code=$1', [code])
+        if (!hit.rowCount) return code
+      }
+      throw new Error('failed to allocate bot verification code')
+    }
+
+    // Signed-in member generates a 6-digit code to bind WeCom by messaging the smart bot.
+    app.post('/v1/project/web/wecom/bot-code', async (req, reply) => {
+      if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+      const token = sessionToken(req)
+      const who = token && (await webMember(db, token))
+      if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+      await db.query('DELETE FROM web_bot_codes WHERE expires_at < now()')
+      await db.query("DELETE FROM web_bot_codes WHERE kind='bind' AND org_user_id=$1 AND status='pending'", [who.org_user_id])
+      const code = await nextCode()
+      await db.query(
+        `INSERT INTO web_bot_codes(code, kind, org_user_id, nonce_hash, expires_at)
+         VALUES ($1, 'bind', $2, $3, now() + make_interval(secs => $4))`,
+        [code, who.org_user_id, sha256(token!), BOT_CODE_TTL_S]
+      )
+      return reply.header('cache-control', 'no-store').send({ code, bot_name: cfg.wecomBotName, expires_in: BOT_CODE_TTL_S })
+    })
+
+    app.get('/v1/project/web/wecom/bot-code/:code', async (req, reply) => {
+      const token = sessionToken(req)
+      const who = token && (await webMember(db, token))
+      if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+      const code = String((req.params as any).code ?? '')
+      if (!/^\d{6}$/.test(code)) return reply.code(400).send({ error: 'invalid_request', message: 'invalid code' })
+      const row = (await db.query<{ status: string; wecom_userid: string | null; expired: boolean }>(
+        `SELECT status, wecom_userid, (expires_at <= now()) AS expired FROM web_bot_codes
+         WHERE code=$1 AND kind='bind' AND org_user_id=$2`,
+        [code, who.org_user_id]
+      )).rows[0]
+      if (!row || (row.status === 'pending' && row.expired)) {
+        return reply.header('cache-control', 'no-store').send({ status: 'expired' })
+      }
+      if (row.status === 'verified' || row.status === 'conflict') {
+        await db.query("UPDATE web_bot_codes SET status='consumed' WHERE code=$1 AND status IN ('verified','conflict')", [code])
+      }
+      return reply.header('cache-control', 'no-store').send({ status: row.status, wecom_userid: row.wecom_userid })
+    })
+
+    // Anonymous browser generates a 6-digit login code bound to its LOGIN_COOKIE nonce.
+    app.post('/v1/project/web/login/wecom-bot', async (req, reply) => {
+      if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+      const back = boardPath((req.body as Record<string, unknown> | undefined)?.return)
+      const nonce = secret('wbn')
+      await db.query('DELETE FROM web_bot_codes WHERE expires_at < now()')
+      const code = await nextCode()
+      await db.query(
+        `INSERT INTO web_bot_codes(code, kind, nonce_hash, return_to, expires_at)
+         VALUES ($1, 'login', $2, $3, now() + make_interval(secs => $4))`,
+        [code, sha256(nonce), back, BOT_CODE_TTL_S]
+      )
+      return nonceCookie(reply, nonce, BOT_CODE_TTL_S)
+        .header('cache-control', 'no-store')
+        .send({ code, bot_name: cfg.wecomBotName, expires_in: BOT_CODE_TTL_S })
+    })
+
+    app.get('/v1/project/web/login/wecom-bot/status', async (req, reply) => {
+      const code = String((req.query as Record<string, string>).code ?? '')
+      const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
+      if (!/^\d{6}$/.test(code) || !nonce) return reply.header('cache-control', 'no-store').send({ status: 'expired' })
+      const row = (await db.query<{ status: string; expired: boolean }>(
+        `SELECT status, (expires_at <= now()) AS expired FROM web_bot_codes
+         WHERE code=$1 AND kind='login' AND nonce_hash=$2`,
+        [code, sha256(nonce)]
+      )).rows[0]
+      if (!row || (row.status === 'pending' && row.expired)) return reply.header('cache-control', 'no-store').send({ status: 'expired' })
+      return reply.header('cache-control', 'no-store').send({ status: row.status })
+    })
+
+    app.post('/v1/project/web/login/wecom-bot/complete', async (req, reply) => {
+      if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+      const code = String((req.body as Record<string, unknown> | undefined)?.code ?? '')
+      const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
+      nonceCookie(reply, '', 0)
+      if (!/^\d{6}$/.test(code) || !nonce) return reply.code(400).send({ error: 'expired', message: '登录验证码已过期，请重新获取。' })
+      const row = (await db.query<{ wecom_userid: string; return_to: string }>(
+        `UPDATE web_bot_codes SET status='consumed'
+         WHERE code=$1 AND kind='login' AND status='verified' AND nonce_hash=$2 AND expires_at > clock_timestamp() AND wecom_userid IS NOT NULL
+         RETURNING wecom_userid, return_to`,
+        [code, sha256(nonce)]
+      )).rows[0]
+      if (!row) return reply.code(400).send({ error: 'expired', message: '登录验证码无效或已过期，请重新获取。' })
+
+      const resolved = await resolveWecomMember(db, row.wecom_userid)
+      if (resolved) {
+        if (resolved.left_at) return reply.code(403).send({ error: 'not_member', message: '该账号已离开组织，无法登录。' })
+        const session = await tx(db, async c => {
+          const locked = (await c.query('SELECT org_user_id FROM users WHERE org_user_id=$1 AND left_at IS NULL FOR UPDATE', [resolved.org_user_id])).rows[0]
+          if (!locked) return null
+          const tok = secret('wbs')
+          let issued = await c.query(
+            `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+             SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
+             WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
+               AND ${webAdmissionDecisionAllows('$2::text')}`,
+            [sha256(tok), resolved.org_user_id, SESSION_TTL_S]
+          )
+          if (!issued.rowCount) {
+            const approval = await approvedMember(c, resolved.org_user_id)
+            if (approval) {
+              issued = await c.query(
+                `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+                 SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),$4,'wecom'
+                 WHERE ${webAdmissionDecisionAllows('$2::text')}`,
+                [sha256(tok), resolved.org_user_id, SESSION_TTL_S, approval.approval_id]
+              )
+            }
+          }
+          if (!issued.rowCount) return null
+          await audit(c, { origin: 'project', actor: resolved.org_user_id, action: 'web.session_start', resource: 'user:' + resolved.org_user_id, reason: 'wecom-bot' })
+          return tok
+        })
+        if (!session) return reply.code(403).send({ error: 'not_member', message: '此账号尚未取得看板访问权限，请联系管理员。' })
+        return cookie(reply, session, SESSION_TTL_S).header('cache-control', 'no-store').send({ ok: true, redirect: boardPath(row.return_to) })
+      }
+
+      if (!cfg.forgeLogin?.autoProvision) {
+        return reply.code(403).send({ error: 'not_member', message: '该企业微信尚未绑定连廊账号，请先用 Gitea 登录后在左下角绑定。' })
+      }
+      await requireMemberAdmissionActive(db)
+      const provCfg = { apiUrl: cfg.forgeLogin.apiUrl, ...cfg.forgeLogin.autoProvision }
+      const baseId = normalizeGiteaUsername(row.wecom_userid)
+      const collision = (await db.query('SELECT 1 FROM users WHERE lower(org_user_id)=lower($1) LIMIT 1', [baseId])).rowCount
+      const candidateId = collision ? `${baseId.slice(0, 32)}_${sha256(row.wecom_userid).slice(0, 6)}` : baseId
+
+      let giteaUser: { uid: string; login: string }
+      try {
+        giteaUser = await provisionGiteaAccount(provCfg, { wecomUserId: row.wecom_userid, name: row.wecom_userid })
+      } catch (err) {
+        req.log.error(err, 'WeCom bot auto-provision Gitea account failed')
+        return reply.code(502).send({ error: 'provision_failed', message: '自动创建 Gitea 账号失败，请联系管理员检查 Gitea 配置。' })
+      }
+
+      const session = await tx(db, async c => {
+        await lockInviteIdentity(c, candidateId)
+        if ((await c.query('SELECT 1 FROM users WHERE lower(wecom_userid)=lower($1) LIMIT 1', [row.wecom_userid])).rowCount) return null
+        if ((await c.query('SELECT 1 FROM users WHERE lower(org_user_id)=lower($1) LIMIT 1', [candidateId])).rowCount) return null
+        await c.query(
+          `INSERT INTO users(org_user_id, display_name, department, wecom_userid, wecom_name, wecom_bound_at)
+           VALUES ($1, $2, '', $3, $3, now())`,
+          [candidateId, row.wecom_userid, row.wecom_userid]
+        )
+        await c.query(
+          `INSERT INTO forge_member_mappings(forge_uid, org_user_id, gitea_login) VALUES ($1, $2, $3)`,
+          [giteaUser.uid, candidateId, giteaUser.login]
+        )
+        const approval = (await c.query<{ approval_id: string }>(
+          `INSERT INTO member_admissions(org_user_id, state, departure_count, requested_by, decided_at, decided_by, gitea_policy_approved)
+           VALUES ($1, 'approved', 0, 'wecom-bot:auto-provision', clock_timestamp(), 'policy:wecom-corp', true)
+           RETURNING approval_id`,
+          [candidateId]
+        )).rows[0]!
+        const tok = secret('wbs')
+        await c.query(
+          `INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+           VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3), $4, 'wecom')`,
+          [sha256(tok), candidateId, SESSION_TTL_S, approval.approval_id]
+        )
+        await audit(c, {
+          origin: 'project',
+          actor: candidateId,
+          action: 'wecom.auto_provision',
+          resource: 'user:' + candidateId,
+          reason: `wecom:${row.wecom_userid} (bot-code); gitea:${giteaUser.uid}/${giteaUser.login}`
+        })
+        return tok
+      })
+      if (!session) return reply.code(409).send({ error: 'conflict', message: '账号正在创建中，请重试。' })
+      return cookie(reply, session, SESSION_TTL_S).header('cache-control', 'no-store').send({ ok: true, redirect: boardPath(row.return_to) })
+    })
+  }
+
   if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     await requireMemberAdmissionActive(db)
@@ -339,14 +521,16 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
-    const wecomLogin = cfg.forgeLogin && cfg.wecomEnabled ? '/v1/project/web/login/wecom' : undefined
-    const wecomAutoProvision = Boolean(cfg.forgeLogin?.autoProvision && cfg.wecomEnabled)
+    const wecomLogin = cfg.forgeLogin && cfg.wecomEnabled && !cfg.wecomBotEnabled ? '/v1/project/web/login/wecom' : undefined
+    const wecomBotLogin = cfg.wecomBotEnabled ? '/v1/project/web/login/wecom-bot' : undefined
+    const wecomAutoProvision = Boolean(cfg.forgeLogin?.autoProvision && (cfg.wecomEnabled || cfg.wecomBotEnabled))
     if (!who) return reply.code(401).send({
       error: 'unauthorized',
       message: 'sign in to see your projects',
       login,
       provider,
       ...(wecomLogin ? { wecom_login: wecomLogin } : {}),
+      ...(wecomBotLogin ? { wecom_bot_login: wecomBotLogin, wecom_bot_name: cfg.wecomBotName } : {}),
       ...(wecomAutoProvision ? { wecom_auto_provision: true } : {})
     })
     return reply.header('cache-control', 'private, no-store').send({
@@ -359,6 +543,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       receiver_agent_install: canInstallReceiver,
       mcp_url: cfg.mcpUrl ?? null,
       wecom_enabled: cfg.wecomEnabled,
+      wecom_bot_enabled: cfg.wecomBotEnabled,
+      ...(cfg.wecomBotEnabled ? { wecom_bot_name: cfg.wecomBotName } : {}),
       wecom: who.wecom_userid ? {
         userid: who.wecom_userid,
         name: who.wecom_name || who.wecom_userid,

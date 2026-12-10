@@ -2,7 +2,7 @@
 -- plus short-lived single-use provision tickets handed from access to project.
 CREATE TABLE IF NOT EXISTS forge_member_mappings (
   forge_uid   text PRIMARY KEY,
-  org_user_id text NOT NULL UNIQUE REFERENCES users(org_user_id),
+  org_user_id text NOT NULL UNIQUE,
   gitea_login text NOT NULL,
   created_at  timestamptz NOT NULL DEFAULT now()
 );
