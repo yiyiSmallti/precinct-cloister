@@ -2,7 +2,8 @@ import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-retur
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import { ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
+import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
+import { wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { audit } from '@precinct/cloister-access/audit'
 import { secret, sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db } from '@precinct/cloister-access/db'
@@ -93,7 +94,15 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.toString(), 302)
   })
 
-  if (!cfg.forgeLogin) app.get('/v1/project/web/session', async (req, reply) => {
+  if (cfg.forgeLogin && cfg.wecomEnabled) app.get('/v1/project/web/login/wecom', async (req, reply) => {
+    const nonce = secret('wbn')
+    const to = new URL(cfg.accessPublicUrl + '/v1/access/web/login')
+    to.searchParams.set('return', boardPath((req.query as Record<string, string>).return))
+    to.searchParams.set('nonce', sha256(nonce))
+    return nonceCookie(reply, nonce, LOGIN_TTL_S).header('cache-control', 'no-store').redirect(to.toString(), 302)
+  })
+
+  if (!cfg.forgeLogin || cfg.wecomEnabled) app.get('/v1/project/web/session', async (req, reply) => {
     const ticket = (req.query as Record<string, string>).ticket ?? ''
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     // The ticket counts only in the browser that started this sign-in: it holds the nonce whose hash access kept.
@@ -110,11 +119,22 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       if (!row) return { next: '/board/?login_error=expired' }
       if (locked.rows[0]?.org_user_id === row.org_user_id) {
         const session = secret('wbs')
-        const issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
-          SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
-          WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
-            AND ${webAdmissionDecisionAllows('$2::text')}`,
+        // Prefer independent native device authorization when the member has an approved device;
+        // fall back to Gitea member admission only for bound WeCom members without a native device.
+        let issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+            SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),NULL,'wecom'
+            WHERE EXISTS (SELECT 1 FROM devices WHERE org_user_id=$2 AND state='approved')
+              AND ${webAdmissionDecisionAllows('$2::text')}`,
           [sha256(session), row.org_user_id, SESSION_TTL_S])
+        if (!issued.rowCount) {
+          const approval = await approvedMember(c, row.org_user_id)
+          if (approval) {
+            issued = await c.query(`INSERT INTO web_sessions(session_hash, org_user_id, expires_at, member_approval_id, web_auth_method)
+                SELECT $1,$2,clock_timestamp() + make_interval(secs => $3),$4,'wecom'
+                WHERE ${webAdmissionDecisionAllows('$2::text')}`,
+              [sha256(session), row.org_user_id, SESSION_TTL_S, approval.approval_id])
+          }
+        }
         if (issued.rowCount) {
           await audit(c, { origin: 'project', actor: row.org_user_id, action: 'web.session_start', resource: 'user:' + row.org_user_id })
           return { next: boardPath(row.return_to), session }
@@ -126,6 +146,90 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     if (result.session) cookie(reply, result.session, SESSION_TTL_S)
     return reply.redirect(result.next, 302)
   })
+
+  if (cfg.wecomEnabled) {
+    app.get('/v1/project/web/wecom/bind', async (req, reply) => {
+      reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+      const token = sessionToken(req)
+      const who = token && (await webMember(db, token))
+      const back = boardPath((req.query as Record<string, string>).return)
+      if (!who) return reply.redirect('/board/', 302)
+      const nonce = secret('wbn')
+      const intent = secret('wbi')
+      await db.query('DELETE FROM web_bind_intents WHERE expires_at < now()')
+      await db.query(`INSERT INTO web_bind_intents(intent_hash, org_user_id, return_to, nonce_hash, expires_at)
+        VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))`,
+        [sha256(intent), who.org_user_id, back, sha256(nonce), LOGIN_TTL_S])
+      const to = new URL(cfg.accessPublicUrl + '/v1/access/web/wecom/bind')
+      to.searchParams.set('intent', intent)
+      return nonceCookie(reply, nonce, LOGIN_TTL_S).redirect(to.toString(), 302)
+    })
+
+    app.get('/v1/project/web/wecom/finish', async (req, reply) => {
+      reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
+      const ticket = (req.query as Record<string, string>).ticket ?? ''
+      const nonce = readCookie(req, LOGIN_COOKIE) ?? ''
+      const token = sessionToken(req)
+      const who = token && (await webMember(db, token))
+      nonceCookie(reply, '', 0)
+      if (!who) return reply.redirect('/board/?wecom_error=unauthorized', 302)
+      const outcome = await tx(db, async c => {
+        const row = (await c.query(
+          `DELETE FROM web_bind_tickets
+           WHERE ticket_hash=$1 AND nonce_hash=$2 AND org_user_id=$3 AND expires_at > clock_timestamp()
+           RETURNING org_user_id, wecom_userid, wecom_name, return_to`,
+          [sha256(ticket), sha256(nonce), who.org_user_id]
+        )).rows[0]
+        if (!row) return { next: '/board/?wecom_error=expired' }
+        const u = (await c.query('SELECT left_at FROM users WHERE org_user_id=$1 FOR UPDATE', [who.org_user_id])).rows[0]
+        if (!u || u.left_at) return { next: wecomBindReturnPath(row.return_to, 'wecom_error', 'unauthorized') }
+        const taken = (await c.query(
+          `SELECT 1 FROM users u
+           WHERE u.org_user_id <> $1 AND u.left_at IS NULL
+             AND (lower(u.wecom_userid) = lower($2)
+               OR (u.wecom_userid IS NULL AND lower(u.org_user_id) = lower($2)
+                   AND (NOT EXISTS (SELECT 1 FROM member_admission_baseline WHERE singleton)
+                        OR EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved'))))
+           LIMIT 1`,
+          [who.org_user_id, row.wecom_userid]
+        )).rowCount
+        if (taken) {
+          await audit(c, { origin: 'project', actor: who.org_user_id, action: 'wecom.bind', resource: 'user:' + who.org_user_id, result: 'denied', reason: 'wecom userid already bound' })
+          return { next: wecomBindReturnPath(row.return_to, 'wecom_error', 'taken') }
+        }
+        try {
+          await c.query(
+            'UPDATE users SET wecom_userid=$2, wecom_name=$3, wecom_bound_at=now(), updated_at=now() WHERE org_user_id=$1',
+            [who.org_user_id, row.wecom_userid, row.wecom_name]
+          )
+        } catch (err: any) {
+          if (err?.code === '23505') {
+            await audit(c, { origin: 'project', actor: who.org_user_id, action: 'wecom.bind', resource: 'user:' + who.org_user_id, result: 'denied', reason: 'wecom userid already bound' })
+            return { next: wecomBindReturnPath(row.return_to, 'wecom_error', 'taken') }
+          }
+          throw err
+        }
+        await audit(c, { origin: 'project', actor: who.org_user_id, action: 'wecom.bind', resource: 'user:' + who.org_user_id, reason: `wecom:${row.wecom_userid}` })
+        return { next: wecomBindReturnPath(row.return_to, 'wecom_bound', '1') }
+      })
+      return reply.redirect(outcome.next, 302)
+    })
+
+    app.delete('/v1/project/web/wecom', async (req, reply) => {
+      if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+      const token = sessionToken(req)
+      const who = token && (await webMember(db, token))
+      if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+      await tx(db, async c => {
+        const prev = (await c.query('SELECT wecom_userid FROM users WHERE org_user_id=$1 FOR UPDATE', [who.org_user_id])).rows[0]
+        await c.query('UPDATE users SET wecom_userid=NULL, wecom_name=NULL, wecom_bound_at=NULL, updated_at=now() WHERE org_user_id=$1', [who.org_user_id])
+        if (prev?.wecom_userid) {
+          await audit(c, { origin: 'project', actor: who.org_user_id, action: 'wecom.unbind', resource: 'user:' + who.org_user_id, reason: `wecom:${prev.wecom_userid}` })
+        }
+      })
+      return reply.code(204).send()
+    })
+  }
 
   if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
@@ -155,7 +259,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const token = sessionToken(req)
     const who = token && (await webMember(db, token))
     const provider = cfg.forgeLogin ? 'gitea' : 'wecom'
-    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider })
+    const wecomLogin = cfg.forgeLogin && cfg.wecomEnabled ? '/v1/project/web/login/wecom' : undefined
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'sign in to see your projects', login, provider, ...(wecomLogin ? { wecom_login: wecomLogin } : {}) })
     return reply.header('cache-control', 'private, no-store').send({
       user_id: who.org_user_id,
       display_name: who.display_name,
@@ -165,6 +270,12 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       receiver_download: Boolean(cfg.receiverArchive && existsSync(cfg.receiverArchive)),
       receiver_agent_install: canInstallReceiver,
       mcp_url: cfg.mcpUrl ?? null,
+      wecom_enabled: cfg.wecomEnabled,
+      wecom: who.wecom_userid ? {
+        userid: who.wecom_userid,
+        name: who.wecom_name || who.wecom_userid,
+        bound_at: who.wecom_bound_at ? who.wecom_bound_at.toISOString() : null
+      } : null,
       login,
       provider
     })
