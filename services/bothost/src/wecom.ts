@@ -18,6 +18,7 @@ import pg from 'pg'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { snapshot } from '@precinct/cloister-access/policy'
+import { resolveWecomMember, resolveWecomTouser } from '@precinct/cloister-access/wecom-binding'
 import type { Config } from './config.ts'
 import { AibotConnection } from './aibot.ts'
 
@@ -223,7 +224,7 @@ export interface WecomDeps {
   db: Db
   log?: (msg: string) => void
   /** A member's direct text message, already admitted. */
-  onText: (user: string, name: string, m: { msgId: string; text: string; agentId: string }) => Promise<void>
+  onText: (user: string, name: string, m: { msgId: string; text: string; agentId: string; wecomUserId?: string }) => Promise<void>
   /** A message in a group chat (the org bot's Source). */
   onGroupText?: (m: { chatId: string; from: string; msgId: string; text: string }) => Promise<void>
   /** Settles one of a message's actions for the user. Returns the label to show, or a refusal. */
@@ -333,12 +334,14 @@ export class WecomChannel {
       else if (p === 'result' && !(await devicesOnline())) proactive = true
       else return false
     }
-    // A member's bot speaks on WeCom to that member only (their WeCom userid is their org_user_id). The address in the
-    // message comes from the engine, on a device or in the cloud; one that names somebody else is not sent, or any
-    // member could have the organization's app write to a colleague. Reaching a colleague is what deliveries are for.
+    // A member's bot speaks on WeCom to that member's bound WeCom userid only. The address in the message comes from
+    // the engine, on a device or in the cloud; one that names somebody else is not sent, or any member could have the
+    // organization's app write to a colleague. Reaching a colleague is what deliveries are for.
+    const touser = await resolveWecomTouser(c, user)
+    if (!touser) { this.log(`wecom: ${m.id} of ${user} skipped (no bound WeCom account)`); return false }
     const named = m.channel?.source === 'wecom' ? m.channel.address?.touser : undefined
-    if (named !== undefined && named !== user) { this.log(`wecom: ${m.id} of ${user} names another recipient; not sent`); return false }
-    return this.queue(c, user, user, m, proactive)
+    if (named !== undefined && named !== touser && named !== user) { this.log(`wecom: ${m.id} of ${user} names another recipient; not sent`); return false }
+    return this.queue(c, user, touser, m, proactive)
   }
   /** Queues a message straight to a WeCom user (host notices to people who are not members yet). */
   async queue(c: Queryable, user: string, touser: string, m: any, proactive = false) {
@@ -520,27 +523,28 @@ export class WecomChannel {
    * A fixed text from the host itself. `key` makes it idempotent (one per key); with everyS, a notice of this kind
    * is sent at most once in that many seconds.
    */
-  private async notice(touser: string, kind: string, key: string, text: string, everyS = 0) {
+  private async notice(user: string, touser: string, kind: string, key: string, text: string, everyS = 0) {
     const prefix = `out_wecom_${kind}_`
     if (everyS && (await this.d.db.query(`SELECT 1 FROM bot_wecom_out WHERE org_user_id = $1 AND left(message_id, $2) = $3 AND created_at > now() - make_interval(secs => $4) LIMIT 1`,
-      [touser, prefix.length, prefix, everyS])).rowCount) return false
-    return this.queue(this.d.db, touser, touser, { id: `${prefix}${sha256(`${touser}|${key}`).slice(0, 32)}`, channel: { source: 'wecom', thread: touser, address: { touser } }, kind: 'notice', text, at: new Date().toISOString() })
+      [user, prefix.length, prefix, everyS])).rowCount) return false
+    return this.queue(this.d.db, user, touser, { id: `${prefix}${sha256(`${user}|${key}`).slice(0, 32)}`, channel: { source: 'wecom', thread: touser, address: { touser } }, kind: 'notice', text, at: new Date().toISOString() })
   }
   private async direct(from: string, type: string, msgId: string, text: string, agentId: string) {
     const { db } = this.d
-    const u = (await db.query('SELECT display_name, left_at FROM users WHERE org_user_id = $1', [from])).rows[0]
-    if (!u || u.left_at) { await this.notice(from, 'nojoin', msgId, '你还没有加入组织。请先在 Alcove 里用企业微信扫码加入，之后就可以在这里和日常助手对话。', 3600); return }
-    const rules = await this.rules(db, from)
-    if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
-    if (type !== 'text') { await this.notice(from, 'type', msgId, '目前只能处理文字消息。'); return }
+    const u = await resolveWecomMember(db, from)
+    if (!u || u.left_at) { await this.notice(from, from, 'nojoin', msgId, '你还没有加入组织或绑定企业微信。请先在连廊看板绑定企业微信，或在 Alcove 里用企业微信扫码加入。', 3600); return }
+    const user = u.org_user_id
+    const rules = await this.rules(db, user)
+    if (!this.enabled(rules) || rules.daily_bot?.wecom_conversation === false) { await this.notice(user, from, 'off', msgId, '组织没有开启在企业微信里和日常助手对话，请在 Alcove 里使用。', 3600); return }
+    if (type !== 'text') { await this.notice(user, from, 'type', msgId, '目前只能处理文字消息。'); return }
     // A number answering the latest numbered text settles it here. What this message answered is fixed by its MsgId
     // the first time it is seen, so a repeated callback settles the same prompt again (a no-op) and nothing else.
     const n = /^\s*(\d{1,3})\s*$/.exec(text)?.[1]
     if (n) {
       const bound = async () => {
-        const a = (await db.query('SELECT message_id, action_id FROM bot_wecom_answers WHERE org_user_id = $1 AND msg_id = $2', [from, msgId])).rows[0]
+        const a = (await db.query('SELECT message_id, action_id FROM bot_wecom_answers WHERE org_user_id = $1 AND msg_id = $2', [user, msgId])).rows[0]
         if (!a) return undefined
-        const p = (await db.query('SELECT * FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2', [from, a.message_id])).rows[0]
+        const p = (await db.query('SELECT * FROM bot_wecom_prompts WHERE org_user_id = $1 AND message_id = $2', [user, a.message_id])).rows[0]
         return { p, opt: p?.options.find((o: Option) => o.action_id === a.action_id) as Option | undefined }
       }
       let ans = await bound()
@@ -548,38 +552,41 @@ export class WecomChannel {
         // The latest numbered question still open: not answered here, and not settled on another surface (Alcove) either.
         const p = (await db.query(`SELECT p.* FROM bot_wecom_prompts p WHERE p.org_user_id = $1 AND p.mode = 'text' AND p.settled_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM bot_actions a WHERE a.org_user_id = p.org_user_id AND a.message_id = p.message_id)
-          AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [from])).rows[0]
+          AND p.created_at > now() - interval '24 hours' ORDER BY p.created_at DESC, p.message_id DESC LIMIT 1`, [user])).rows[0]
         const opt = Number(n) >= 1 ? p?.options.find((o: Option) => o.n === Number(n)) : undefined
         if (opt) {
           await db.query("DELETE FROM bot_wecom_answers WHERE created_at < now() - interval '7 days'")
-          await db.query('INSERT INTO bot_wecom_answers(org_user_id, msg_id, message_id, action_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [from, msgId, p.message_id, opt.action_id])
+          await db.query('INSERT INTO bot_wecom_answers(org_user_id, msg_id, message_id, action_id) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING', [user, msgId, p.message_id, opt.action_id])
           // Two deliveries of the same message at once: both follow the one that was recorded.
           ans = await bound()
         }
       }
-      if (ans) { if (ans.p && ans.opt) await this.settle(from, ans.p, ans.opt); return }
+      if (ans) { if (ans.p && ans.opt) await this.settle(user, from, ans.p, ans.opt); return }
     }
     // Flood guard (also the loop guard for a bot talking to the bot): above the limit, messages are dropped with one notice a minute.
     const recent = Number((await db.query(`SELECT count(*) AS n FROM bot_triggers WHERE org_user_id = $1 AND trigger->>'source' = 'wecom'
-      AND created_at > now() - interval '60 seconds'`, [from])).rows[0].n)
-    if (recent >= this.w.inboundPerMin) { await this.notice(from, 'flood', msgId, '消息太频繁了，请稍等一分钟再发。', 60); return }
-    await this.d.onText(from, u.display_name ?? from, { msgId, text, agentId })
+      AND created_at > now() - interval '60 seconds'`, [user])).rows[0].n)
+    if (recent >= this.w.inboundPerMin) { await this.notice(user, from, 'flood', msgId, '消息太频繁了，请稍等一分钟再发。', 60); return }
+    await this.d.onText(user, u.display_name ?? user, { msgId, text, agentId, wecomUserId: from })
   }
   private async cardEvent(from: string, taskId: string, key: string, responseCode?: string) {
-    const p = (await this.d.db.query('SELECT * FROM bot_wecom_prompts WHERE org_user_id = $1 AND task_id = $2', [from, taskId])).rows[0]
+    const u = await resolveWecomMember(this.d.db, from)
+    if (!u || u.left_at) return
+    const user = u.org_user_id
+    const p = (await this.d.db.query('SELECT * FROM bot_wecom_prompts WHERE org_user_id = $1 AND task_id = $2', [user, taskId])).rows[0]
     const opt = p?.options.find((o: Option) => `a:${o.action_id}` === key)
     if (!opt) return
-    await this.settle(from, { ...p, response_code: responseCode ?? p.response_code }, opt)
+    await this.settle(user, from, { ...p, response_code: responseCode ?? p.response_code }, opt)
   }
-  private async settle(user: string, prompt: any, opt: Option) {
+  private async settle(user: string, touser: string, prompt: any, opt: Option) {
     const r = await this.d.onAction(user, prompt.message_id, opt.action_id, opt.kind)
     await this.d.db.query('UPDATE bot_wecom_prompts SET settled_at = COALESCE(settled_at, now()) WHERE org_user_id = $1 AND message_id = $2', [user, prompt.message_id])
     if (prompt.mode === 'card' && prompt.response_code) {
       const sent = (await this.d.db.query('SELECT message FROM bot_wecom_out WHERE org_user_id = $1 AND message_id = $2', [user, prompt.message_id])).rows[0]?.message
       const card = renderCard(user, sent ?? { id: prompt.message_id, text: r.label }, [])
-      await this.transport.settleCard(user, prompt.response_code, card, r.label).catch(e => this.log(`wecom: update card ${prompt.task_id}: ${(e as Error).message}`))
+      await this.transport.settleCard(touser, prompt.response_code, card, r.label).catch(e => this.log(`wecom: update card ${prompt.task_id}: ${(e as Error).message}`))
     } else {
-      await this.notice(user, 'settled', `${prompt.message_id}|${opt.action_id}`, r.ok ? `已选择：${r.label}` : r.label)
+      await this.notice(user, touser, 'settled', `${prompt.message_id}|${opt.action_id}`, r.ok ? `已选择：${r.label}` : r.label)
     }
   }
 }

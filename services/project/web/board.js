@@ -49,6 +49,12 @@ const LOGIN_ERRORS = {
   expired: '登录链接已经过期，请重新登录。',
   wecom: '企业微信登录没有完成，请重试。'
 }
+const WECOM_BIND_ERRORS = {
+  taken: '该企业微信账号已绑定到其他成员，无法重复绑定。',
+  wecom: '企业微信授权没有完成，请重试。',
+  expired: '绑定链接已过期，请重新发起绑定。',
+  unauthorized: '登录状态已失效，请重新登录后再绑定。'
+}
 // What waits on a person, most urgent first, and what to do about it.
 const NEEDS = {
   blocked: { rank: 0, why: '受阻，需要有人解决', go: '查看' },
@@ -101,14 +107,14 @@ const name = (id) => S.board?.members.find((m) => m.user_id === id)?.display_nam
 const base = () => '/v1/projects/' + encodeURIComponent(S.project.id)
 
 class Unauthorized extends Error {
-  constructor(login, provider) { super(login); this.provider = provider }
+  constructor(login, provider, wecomLogin) { super(login); this.provider = provider; this.wecomLogin = wecomLogin }
 }
 async function api(method, path, body) {
   const headers = { 'x-cloister-web': '1' }
   if (body !== undefined) headers['content-type'] = 'application/json'
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
   const data = r.status === 204 ? null : await r.json().catch(() => null)
-  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider)
+  if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login)
   if (!r.ok) throw new Error(data?.message || '请求失败（' + r.status + '）')
   return data
 }
@@ -207,39 +213,48 @@ function loadIssueSessions() {
 }
 
 async function start() {
-  const error = new URLSearchParams(location.search).get('login_error')
+  const qs = new URLSearchParams(location.search)
+  const error = qs.get('login_error')
+  const wecomBound = qs.get('wecom_bound')
+  const wecomError = qs.get('wecom_error')
   try {
     S.me = await api('GET', '/v1/project/web/me')
   } catch (e) {
-    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider)
+    if (e instanceof Unauthorized) return signIn(e.message, error, e.provider, e.wecomLogin)
     throw e
   }
-  if (error) history.replaceState(null, '', '/board/' + location.hash)
+  if (error || wecomBound || wecomError) history.replaceState(null, '', '/board/' + location.hash)
   await load()
+  if (wecomBound) toast('已绑定企业微信账号')
+  else if (wecomError) toast(WECOM_BIND_ERRORS[wecomError] ?? '企业微信绑定失败，请重试。', 'danger')
   addEventListener('hashchange', () => {
     S.diff = null
     load().catch(fail)
   })
   setInterval(() => {
-    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message))
+    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin))
   }, 8000)
 }
 
 function fail(e) {
-  if (e instanceof Unauthorized) return signIn(e.message)
+  if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin)
   $('main').replaceChildren(empty('看板没有打开', e.message, h('button', { class: 'btn', onclick: () => location.reload(), text: '重新加载' })))
 }
 
 // ---------- sign-in ----------
-function signIn(login, error, provider = S.me?.provider) {
+function signIn(login, error, provider = S.me?.provider, wecomLogin) {
   const identity = provider === 'gitea' ? 'Gitea' : '企业微信'
   $('top').hidden = $('side').hidden = true
   closePeek()
   const back = '/board/' + location.hash
   const to = (login || S.me?.login || '/v1/project/web/login') + '?return=' + encodeURIComponent(back)
+  const actions = [
+    h('a', { class: 'btn primary', href: to, text: '用' + identity + '登录' }),
+    provider === 'gitea' && wecomLogin && h('a', { class: 'btn', href: wecomLogin + '?return=' + encodeURIComponent(back), text: '用企业微信登录' })
+  ]
   $('main').replaceChildren(empty('登录连廊', '用' + identity + '登录，查看你参与的项目。组织成员需要有已获批的设备。',
     [error && h('div', { class: 'alert', text: LOGIN_ERRORS[error] ?? '登录没有完成，请重试。' }),
-      h('a', { class: 'btn primary', href: to, text: '用' + identity + '登录' })]))
+      h('div', { class: 'row signin-actions' }, actions)]))
 }
 
 function empty(title, text, action) {
@@ -412,9 +427,54 @@ function renderSide(page) {
       : h('p', { class: 'help', text: '还没有项目' })),
     h('div', { class: 'grow' }),
     h('div', { class: 'me' }, face(S.me.user_id),
-      h('div', { class: 'who' }, h('b', { text: S.me.display_name || S.me.user_id }), h('small', { text: S.me.user_id })),
+      h('div', { class: 'who' },
+        h('b', { text: S.me.display_name || S.me.user_id }),
+        h('small', { text: S.me.wecom ? '企微：' + S.me.wecom.name : S.me.user_id })),
+      S.me.wecom_enabled && h('button', {
+        class: 'btn quiet icon' + (S.me.wecom ? ' bound' : ''),
+        title: S.me.wecom ? '企业微信已绑定（点击管理）' : '绑定企业微信账号',
+        'aria-label': '企业微信账号绑定',
+        onclick: wecomDialog
+      }, icon('gear')),
       h('button', { class: 'btn quiet icon', title: '退出登录', 'aria-label': '退出登录', onclick: logout }, icon('out'))))
   side.hidden = false
+}
+
+function wecomDialog() {
+  const d = $('dialog')
+  const back = '/board/' + location.hash
+  const bindHref = '/v1/project/web/wecom/bind?return=' + encodeURIComponent(back)
+  const w = S.me.wecom
+  const unbind = async () => {
+    const ok = await act(async () => {
+      await api('DELETE', '/v1/project/web/wecom')
+      S.me = await api('GET', '/v1/project/web/me')
+    }, '已解除企业微信绑定')
+    if (ok) d.close()
+  }
+  const body = w
+    ? [
+        h('p', { class: 'help', text: '已绑定企业微信账号。可用企业微信扫码登录连廊，并通过企业微信与日常助手对话及接收提醒。' }),
+        h('div', { class: 'wecom-card' },
+          h('div', { class: 'who' },
+            h('b', { text: w.name }),
+            h('span', { text: '企微 ID：' + w.userid + (w.bound_at ? ' · 绑定于 ' + when(w.bound_at) : '') }))),
+        h('div', { class: 'row end' },
+          h('button', { class: 'btn', type: 'button', text: '解除绑定', onclick: unbind }),
+          h('a', { class: 'btn primary', href: bindHref, text: '更换企业微信' }))
+      ]
+    : [
+        h('p', { class: 'help', text: '绑定企业微信账号后，可直接用企业微信扫码登录连廊，并在企业微信里与日常助手对话、接收任务提醒。每个企业微信账号仅能绑定一位成员。' }),
+        h('div', { class: 'row end' },
+          h('button', { class: 'btn', type: 'button', text: '取消', onclick: () => d.close() }),
+          h('a', { class: 'btn primary', href: bindHref, text: '扫码绑定企业微信' }))
+      ]
+  d.replaceChildren(h('div', { class: 'wecom-modal' },
+    h('div', { class: 'row split' },
+      h('h2', { text: '企业微信账号绑定' }),
+      h('button', { class: 'btn quiet icon', type: 'button', title: '关闭', 'aria-label': '关闭', onclick: () => d.close() }, icon('x'))),
+    body))
+  d.showModal()
 }
 
 const VIEW = { board: '看板', list: '列表' }

@@ -18,6 +18,7 @@ import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import type { EventHub } from '@precinct/cloister-access/events'
 import { ends, lockPush, relayCloud } from './cloudtask.ts'
 import { snapshot } from '@precinct/cloister-access/policy'
+import { resolveWecomMember } from '@precinct/cloister-access/wecom-binding'
 import type { Config } from './config.ts'
 import type { ProjectControl } from './project.ts'
 import { SWITCH_ACTION, type WecomChannel } from './wecom.ts'
@@ -449,11 +450,12 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
 
   // ---------- WeCom (wecom.ts calls these) ----------
   /** A member's direct message on WeCom: a Trigger in the same Thread as their client messages, answered on WeCom. */
-  async function wecomText(user: string, name: string, m: { msgId: string; text: string; agentId: string }) {
+  async function wecomText(user: string, name: string, m: { msgId: string; text: string; agentId: string; wecomUserId?: string }) {
+    const touser = m.wecomUserId ?? user
     const trigger = {
-      id: `trg_wecom_${sha256(`${user}|${m.msgId}`).slice(0, 32)}`, source: 'wecom', threads: [{ source: 'client', id: 'main' }, { source: 'wecom', id: user }],
+      id: `trg_wecom_${sha256(`${user}|${m.msgId}`).slice(0, 32)}`, source: 'wecom', threads: [{ source: 'client', id: 'main' }, { source: 'wecom', id: touser }],
       actor: { source: 'wecom', id: user, name }, human: true, addressed: 'direct', at: new Date().toISOString(), text: m.text,
-      channel: { source: 'wecom', thread: user, address: { touser: user } }, meta: { msg_id: m.msgId, agent_id: m.agentId }
+      channel: { source: 'wecom', thread: touser, address: { touser } }, meta: { msg_id: m.msgId, agent_id: m.agentId }
     }
     await tx(db, c => route(c, user, trigger))
   }
@@ -462,14 +464,14 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
    * group). Group content is untrusted: only messages of members who joined count, and a chat that floods is cut off.
    */
   async function wecomGroupText(m: { chatId: string; from: string; msgId: string; text: string }, limits: { perMin: number; botName?: string }) {
-    const u = (await db.query('SELECT display_name, left_at FROM users WHERE org_user_id = $1', [m.from])).rows[0]
+    const u = await resolveWecomMember(db, m.from)
     if (!u || u.left_at) return false
     const recent = Number((await db.query(`SELECT count(*) AS n FROM bot_triggers WHERE org_user_id = $1 AND trigger->'meta'->>'chat_id' = $2
       AND created_at > now() - interval '60 seconds'`, [ORG_BOT, m.chatId])).rows[0].n)
     if (recent >= limits.perMin) return false
     const trigger = {
       id: `trg_wgroup_${sha256(`${m.chatId}|${m.msgId}`).slice(0, 32)}`, source: 'wecom-group', threads: [{ source: 'wecom-group', id: m.chatId }],
-      actor: { source: 'wecom', id: m.from, name: u.display_name ?? m.from }, human: true, ...(limits.botName && m.text.includes(`@${limits.botName}`) ? { addressed: 'mention' } : {}),
+      actor: { source: 'wecom', id: u.org_user_id, name: u.display_name ?? u.org_user_id }, human: true, ...(limits.botName && m.text.includes(`@${limits.botName}`) ? { addressed: 'mention' } : {}),
       at: new Date().toISOString(), text: m.text, meta: { chat_id: m.chatId, msg_id: m.msgId }
     }
     return tx(db, c => route(c, ORG_BOT, trigger))

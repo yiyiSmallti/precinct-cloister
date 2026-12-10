@@ -142,7 +142,7 @@ export function webAdmissionDecisionAllows(memberSql: 's.org_user_id' | 'u.org_u
 // the device and a member decision already in force when that cookie was issued.
 export const authorizedWebSession = `(${webAdmissionDecisionAllows('s.org_user_id')} AND CASE
   WHEN s.member_approval_id IS NOT NULL THEN
-    (s.web_auth_method IS NULL OR s.web_auth_method='gitea' OR (s.web_auth_method='legacy' AND ${approvedSessionDevice}))
+    (s.web_auth_method IS NULL OR s.web_auth_method IN ('gitea', 'wecom') OR (s.web_auth_method='legacy' AND ${approvedSessionDevice}))
     AND EXISTS (SELECT FROM member_admissions a WHERE a.org_user_id=s.org_user_id AND a.state='approved'
       AND a.approval_id=s.member_approval_id AND ${currentGeneration})
   WHEN s.web_auth_method='wecom' THEN ${approvedSessionDevice}

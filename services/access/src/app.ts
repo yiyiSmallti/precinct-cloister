@@ -7,7 +7,8 @@ import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, rawPublicKey, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
-import { decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
+import { approvedMember, decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
+import { resolveWecomMember, wecomBindReturnPath } from './wecom-binding.ts'
 import { registerDirectory } from './directory.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
@@ -197,22 +198,65 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       if (e instanceof WecomError) return refuse('wecom')
       throw e
     }
-    // The member this WeCom id belongs to, spelled as joining spelled it: an account that could join a device can sign in.
-    const spelled = await memberSpelling(db, member.userid)
-    if (spelled) member = { ...member, userid: spelled }
-    const known = await db.query(`SELECT 1 FROM users u WHERE u.org_user_id = $1 AND u.left_at IS NULL
+    // Resolve WeCom userid to the bound Cloister member (or legacy WeCom-native org_user_id).
+    const resolved = await resolveWecomMember(db, member.userid)
+    if (!resolved || resolved.left_at) {
+      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'unbound or unknown WeCom account' })
+      return refuse('not_member')
+    }
+    const orgUserId = resolved.org_user_id
+    const hasDevice = (await db.query(`SELECT 1 FROM users u WHERE u.org_user_id = $1 AND u.left_at IS NULL
       AND EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
-      AND ${webAdmissionDecisionAllows('u.org_user_id')}`, [member.userid])
-    if (!known.rowCount) {
-      await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}`, result: 'denied', reason: 'device or web authorization denied' })
+      AND ${webAdmissionDecisionAllows('u.org_user_id')}`, [orgUserId])).rowCount ?? 0
+    const hasAdmission = hasDevice ? null : await approvedMember(db, orgUserId)
+    if (!hasDevice && !hasAdmission) {
+      await audit(db, { origin: 'access', actor: orgUserId, action: 'web.signin', resource: `user:${orgUserId}`, result: 'denied', reason: 'device or web authorization denied' })
       return refuse('not_member')
     }
     const ticket = secret('wbt')
     await db.query('DELETE FROM web_tickets WHERE expires_at < now()')
     await db.query('INSERT INTO web_tickets(ticket_hash, org_user_id, return_to, nonce_hash, expires_at) VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))',
-      [sha256(ticket), member.userid, row.return_to, row.nonce_hash, WEB_TICKET_TTL_S])
-    await audit(db, { origin: 'access', actor: member.userid, action: 'web.signin', resource: `user:${member.userid}` })
+      [sha256(ticket), orgUserId, row.return_to, row.nonce_hash, WEB_TICKET_TTL_S])
+    await audit(db, { origin: 'access', actor: orgUserId, action: 'web.signin', resource: `user:${orgUserId}` })
     const to = new URL('/v1/project/web/session', cfg.webBoardUrl)
+    to.searchParams.set('ticket', ticket)
+    return reply.header('referrer-policy', 'no-referrer').redirect(to.toString(), 302)
+  })
+
+  // ---------- bind a WeCom account to an already signed-in board member ----------
+  app.get('/v1/access/web/wecom/bind', async (req, reply) => {
+    if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
+    const q = req.query as Record<string, string>
+    const intent = q.intent ?? ''
+    await db.query('DELETE FROM web_bind_intents WHERE expires_at < now()')
+    const row = intent
+      ? (await db.query('DELETE FROM web_bind_intents WHERE intent_hash = $1 AND expires_at > now() RETURNING org_user_id, return_to, nonce_hash', [sha256(intent)])).rows[0]
+      : undefined
+    if (!row) return reply.redirect(new URL('/board/?wecom_error=expired', cfg.webBoardUrl).toString(), 302)
+    const state = randomBytes(16).toString('hex')
+    await db.query('DELETE FROM web_bind_states WHERE created_at < now() - make_interval(secs => $1)', [OAUTH_STATE_TTL_S])
+    await db.query('INSERT INTO web_bind_states(state, org_user_id, return_to, nonce_hash) VALUES ($1, $2, $3, $4)', [state, row.org_user_id, row.return_to, row.nonce_hash])
+    const mode = /wxwork/i.test(req.headers['user-agent'] ?? '') ? 'web' : 'qr'
+    return reply.redirect(wecom.authorizeUrl(mode, new URL('/v1/access/web/wecom/bind/callback', cfg.publicUrl).toString(), state), 302)
+  })
+
+  app.get('/v1/access/web/wecom/bind/callback', async (req, reply) => {
+    if (!wecom || !cfg.webBoardUrl) throw new HttpError(404, 'not_found', NO_WEB)
+    const q = req.query as Record<string, string>
+    const row = (await db.query('DELETE FROM web_bind_states WHERE state = $1 AND created_at > now() - make_interval(secs => $2) RETURNING org_user_id, return_to, nonce_hash',
+      [q.state ?? '', OAUTH_STATE_TTL_S])).rows[0]
+    if (!row || !q.code) return reply.redirect(new URL('/board/?wecom_error=expired', cfg.webBoardUrl).toString(), 302)
+    let member: Awaited<ReturnType<Wecom['memberFromCode']>>
+    try { member = await wecom.memberFromCode(q.code) } catch (e) {
+      if (e instanceof WecomError) return reply.redirect(new URL(wecomBindReturnPath(row.return_to, 'wecom_error', 'wecom'), cfg.webBoardUrl).toString(), 302)
+      throw e
+    }
+    const ticket = secret('wbt')
+    await db.query('DELETE FROM web_bind_tickets WHERE expires_at < now()')
+    await db.query(`INSERT INTO web_bind_tickets(ticket_hash, org_user_id, wecom_userid, wecom_name, return_to, nonce_hash, expires_at)
+      VALUES ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7))`,
+      [sha256(ticket), row.org_user_id, member.userid, member.name, row.return_to, row.nonce_hash, WEB_TICKET_TTL_S])
+    const to = new URL('/v1/project/web/wecom/finish', cfg.webBoardUrl)
     to.searchParams.set('ticket', ticket)
     return reply.header('referrer-policy', 'no-referrer').redirect(to.toString(), 302)
   })
@@ -255,9 +299,13 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
         if (directoryInvite && cfg.directoryAdmins?.some(id => id.toLowerCase() === member.userid.toLowerCase()))
           throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
       }
+      const wecomJoin = !inviteHash
+      const wecomUserId = wecomJoin ? member.userid : null
+      const wecomName = wecomJoin ? member.name : null
       if (!directoryInvite) {
-        // A join that spells an existing member differently joins that member (memberSpelling).
-        const same = await memberSpelling(c, member.userid)
+        // A WeCom join bound to an existing member (e.g. Gitea account) joins that member; otherwise reuse spelling.
+        const bound = wecomJoin ? (await resolveWecomMember(c, member.userid))?.org_user_id : undefined
+        const same = bound ?? await memberSpelling(c, member.userid)
         if (same) member = { ...member, userid: same }
       }
       const identity = [member.userid, member.name, member.department]
@@ -267,6 +315,16 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
           SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(org_user_id) = lower($1))
           ON CONFLICT (org_user_id) DO NOTHING RETURNING org_user_id`, identity)
         if (!created.rowCount) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+      } else if (wecomJoin) {
+        await c.query(`INSERT INTO users(org_user_id, display_name, department, wecom_userid, wecom_name, wecom_bound_at)
+          VALUES ($1, $2, $3, $4, $5, now())
+          ON CONFLICT (org_user_id) DO UPDATE SET
+            display_name = EXCLUDED.display_name,
+            department = EXCLUDED.department,
+            wecom_userid = COALESCE(users.wecom_userid, EXCLUDED.wecom_userid),
+            wecom_name = CASE WHEN users.wecom_userid IS NULL THEN EXCLUDED.wecom_name ELSE users.wecom_name END,
+            wecom_bound_at = COALESCE(users.wecom_bound_at, now()),
+            updated_at = now()`, [...identity, wecomUserId, wecomName])
       } else {
         await c.query(`INSERT INTO users(org_user_id, display_name, department) VALUES ($1, $2, $3)
           ON CONFLICT (org_user_id) DO UPDATE SET display_name = EXCLUDED.display_name, department = EXCLUDED.department, updated_at = now()`, identity)
@@ -325,7 +383,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     if (u.left_at) throw new HttpError(409, 'invalid_state', 'the member has already left')
     const snap = await snapshot(c, cfg.orgId, { org_user_id: user, department: u.department })
     const mode = snap.rules?.memory?.on_leave === 'destroy' ? 'destroy' : 'export_then_destroy'
-    await c.query('UPDATE users SET left_at = now(), updated_at = now() WHERE org_user_id = $1', [user])
+    await c.query('UPDATE users SET left_at = now(), wecom_userid = NULL, wecom_name = NULL, wecom_bound_at = NULL, updated_at = now() WHERE org_user_id = $1', [user])
     const jobId = id('leave')
     const devs = (await c.query("UPDATE devices SET state = 'revoked', decided_by = $2, leave_job = $3 WHERE org_user_id = $1 AND state IN ('pending', 'approved') RETURNING device_id", [user, by, jobId])).rows
     for (const d of devs.map(r => r.device_id as string).sort()) {
@@ -338,6 +396,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     await c.query(`UPDATE member_admissions SET state='revoked', decided_at=clock_timestamp(), decided_by=$2, gitea_policy_approved=NULL
       WHERE org_user_id=$1 AND state IN ('pending','approved')`, [user, by])
     await c.query('DELETE FROM web_tickets WHERE org_user_id = $1', [user])
+    await c.query('DELETE FROM web_bind_intents WHERE org_user_id = $1', [user])
+    await c.query('DELETE FROM web_bind_states WHERE org_user_id = $1', [user])
+    await c.query('DELETE FROM web_bind_tickets WHERE org_user_id = $1', [user])
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
     await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
     await c.query("SELECT pg_notify('cloister_leave', $1)", [user])

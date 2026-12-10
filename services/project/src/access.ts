@@ -30,13 +30,22 @@ export async function webMember(q: Queryable, token: string) {
 export async function webMemberBySessionHash(q: Queryable, sessionHash: string) {
   const row = (
     await q.query(
-      `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt FROM web_sessions s JOIN users u USING(org_user_id)
+      `SELECT s.org_user_id, u.display_name, s.expires_at, s.enrollment_attempt, u.wecom_userid, u.wecom_name, u.wecom_bound_at
+    FROM web_sessions s JOIN users u USING(org_user_id)
     WHERE s.session_hash=$1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
     AND ${authorizedWebSession}`,
       [sessionHash]
     )
   ).rows[0]
-  return row as { org_user_id: string; display_name: string; expires_at: Date; enrollment_attempt: string | null } | undefined
+  return row as {
+    org_user_id: string
+    display_name: string
+    expires_at: Date
+    enrollment_attempt: string | null
+    wecom_userid: string | null
+    wecom_name: string | null
+    wecom_bound_at: Date | null
+  } | undefined
 }
 
 /** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything
