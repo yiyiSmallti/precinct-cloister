@@ -273,7 +273,7 @@ export function installAuth(app, {
     res.set({'Cache-Control':'no-store','Pragma':'no-cache','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY',
       'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});
     if (req.method==='HEAD') return res.set('Allow','GET, POST').status(405).end();
-    if (!['/authorize','/finish','/denied','/consent','/register','/token'].includes(req.path)) return jsonError(res,404,'invalid_request');
+    if (!['/authorize','/finish','/denied','/consent','/register','/token','/grants','/revoke-grant'].includes(req.path)) return jsonError(res,404,'invalid_request');
     if (req.originalUrl.includes('?') && req.path!=='/authorize') {
       if (req.method!=='GET' || !['/finish','/denied'].includes(req.path)) return jsonError(res,400,'invalid_request');
       if (!/^\?enrollment=[A-Za-z0-9_-]{43}$/.test(req.originalUrl.slice(req.originalUrl.indexOf('?'))) ||
