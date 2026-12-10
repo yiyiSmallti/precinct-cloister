@@ -187,9 +187,10 @@ export function registerAssignments(
     const kind = meta('x-cloister-receiver-kind', 'kind')
     if (discover)
       await db.query(
-        `INSERT INTO project_dispatch_receivers(id,owner_id,binding,label,kind) VALUES($1,$2,$3,$4,$5)
+        `INSERT INTO project_dispatch_receivers(id,owner_id,binding,label,kind,created_at,last_seen_at) VALUES($1,$2,$3,$4,$5,now(),now())
       ON CONFLICT (id) DO UPDATE SET
         last_seen_at=now(),
+        created_at=COALESCE(project_dispatch_receivers.created_at, now()),
         label=COALESCE(EXCLUDED.label, project_dispatch_receivers.label),
         kind=COALESCE(EXCLUDED.kind, project_dispatch_receivers.kind)
       WHERE project_dispatch_receivers.owner_id=$2 AND project_dispatch_receivers.binding=$3 AND project_dispatch_receivers.revoked_at IS NULL`,
