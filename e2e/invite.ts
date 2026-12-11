@@ -51,10 +51,15 @@ try {
   const row = (await db.query('SELECT * FROM org_invites WHERE invite_id = $1', [z.json.invite_id])).rows[0]
   const auditRows = (await db.query("SELECT record FROM audit WHERE action = 'invite.create'")).rows
   const inList = await listed(z.json.invite_id)
+  const link = new URL(z.json?.join_link ?? 'x:')
+  step('应答带一点就加入的 Alcove 链接（1.14.0）：组织插件的 join 链接，带本连廊的公开地址和这个码',
+    link.protocol === 'alcove:' && z.json.join_link.startsWith('alcove://plugin/@precinct/cloister/join?') &&
+    link.searchParams.get('invite') === code && /^https?:\/\/[^/]+/.test(link.searchParams.get('server') ?? '') &&
+    !link.searchParams.get('server')!.endsWith('/'), z.json?.join_link)
   step('码只出现在这一次应答里：表里只有哈希，审计只记邀请 id，列表里没有码',
     !JSON.stringify(row).includes(code.replace(/-/g, '')) && !JSON.stringify(row).includes(code) && auditRows.length === 1 &&
     auditRows[0].record.resource === `invite:${z.json.invite_id}` && !JSON.stringify(auditRows).includes(code) &&
-    inList?.state === 'open' && !('code' in inList), { row, auditRows, inList })
+    inList?.state === 'open' && !('code' in inList) && !('join_link' in inList), { row, auditRows, inList })
 
   // ---------- join with it ----------
   const typed = code.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'o')

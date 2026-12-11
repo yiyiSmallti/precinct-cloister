@@ -213,8 +213,8 @@ try {
   t0 = Date.now()
   const health = await call('GET', `${sync}/v1/health`)
   const accHealth = await call('GET', `${access}/v1/health`)
-  step('sync and access report API version 1.13.0 on /v1/health; sync logs the session repository as on, keyed from the service token, with NER',
-    health.json?.version === '1.13.0' && accHealth.json?.version === '1.13.0' && /session repository on \(redaction key srk_[0-9a-f]{16} from CLOISTER_SERVICE_TOKEN; NER via 127\.0\.0\.1:/.test(syn.log), [health.json, accHealth.json, syn.log])
+  step('sync and access report API version 1.14.0 on /v1/health; sync logs the session repository as on, keyed from the service token, with NER',
+    health.json?.version === '1.14.0' && accHealth.json?.version === '1.14.0' && /session repository on \(redaction key srk_[0-9a-f]{16} from CLOISTER_SERVICE_TOKEN; NER via 127\.0\.0\.1:/.test(syn.log), [health.json, accHealth.json, syn.log])
 
   const A = await enroll('zhangsan', '张三的笔记本')
   const A2 = await enroll('zhangsan', '张三的台式机')

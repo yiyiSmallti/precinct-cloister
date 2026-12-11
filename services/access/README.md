@@ -31,7 +31,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 ## 设计要点
 
 - 企微流程：客户端打开 `/v1/access/wecom/authorize`，跳转企微扫码（或企微内网页授权），企微回跳本服务的 callback，本服务再把 code 转给客户端的本机回环地址，客户端用 code 调 `/v1/access/join`。code 单次有效；非组织成员（只有 openid）不能加入。
-- 邀请码（没有企微扫码登录的组织，例如只接了智能机器人、拿不到可信域名）：管理员 `POST /v1/admin/invites` 给一位成员发码，写明他在企微通讯录里的 userid、名字和部门；成员在客户端填码，`/v1/access/join` 带 `invite_code`。持码的人就以这个身份加入，所以码要私下给本人，设备审批照常。码是 20 位 Crockford base32（100 位随机），只存 SHA-256，只在创建的应答里出现；加入时在登记设备的同一个事务里用掉，所以只能用一次、两台设备同时用也只成一台，加入被拒时不算用过。默认 7 天过期，可撤销。userid 写错时这个人在企微里发的消息对不上他，服务端没有企微接口可以核对。
+- 邀请码（没有企微扫码登录的组织，例如只接了智能机器人、拿不到可信域名）：管理员 `POST /v1/admin/invites` 给一位成员发码，写明他在企微通讯录里的 userid、名字和部门；成员在客户端填码，`/v1/access/join` 带 `invite_code`。持码的人就以这个身份加入，所以码要私下给本人，设备审批照常。码是 20 位 Crockford base32（100 位随机），只存 SHA-256，只在创建的应答里出现；加入时在登记设备的同一个事务里用掉，所以只能用一次、两台设备同时用也只成一台，加入被拒时不算用过。默认 7 天过期，可撤销。创建的应答（以及目录管理员在看板领取邀请码的页面）还给一个加入链接 `alcove://plugin/@precinct/cloister/join?server=<CLOISTER_PUBLIC_URL>&invite=<码>`（1.14.0）：成员在装了 Alcove 的电脑上点开，组织插件填好地址和码，成员确认后加入，不用自己填；所以 `CLOISTER_PUBLIC_URL` 要写成员电脑能访问到的地址。链接含码，和码一样只出现这一次、要私下给本人。userid 写错时这个人在企微里发的消息对不上他，服务端没有企微接口可以核对。
 - 设备审批由策略 `devices.require_admin_approval` 决定；`devices.max_devices_per_user` 限制每人设备数。待审批期间 refresh 返回 403 `device_pending`。
 - org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
 - refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。

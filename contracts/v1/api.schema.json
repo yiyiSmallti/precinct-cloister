@@ -2179,7 +2179,7 @@
       }
     },
     "invite": {
-      "description": "An invite (1.8.0). code is only in the answer to POST /v1/admin/invites: it is not stored.",
+      "description": "An invite (1.8.0). code, and join_link (1.14.0), the alcove:// link that joins with it in one click, are only in the answer to POST /v1/admin/invites: the code is not stored.",
       "type": "object",
       "required": [
         "invite_id",
@@ -2214,6 +2214,10 @@
         "code": {
           "type": "string",
           "pattern": "^[0-9A-Z]{4}(-[0-9A-Z]{4}){4}$"
+        },
+        "join_link": {
+          "type": "string",
+          "pattern": "^alcove://plugin/@precinct/cloister/join\\?server=[^&]+&invite=[0-9A-Z-]+$"
         },
         "created_at": {
           "$ref": "common.schema.json#/$defs/timestamp"

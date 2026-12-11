@@ -6,7 +6,7 @@ import { sha256 } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
 import { authorizedWebSession, decideMemberRequest, listMemberRequests } from './member-admission.ts'
 import { HttpError } from './http-error.ts'
-import { createInvite, inviteView, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
+import { createInvite, inviteView, joinLink, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import { canManageDirectory, normalizeOrgRole, normalizePermissions } from './roles.ts'
 
 const INTERNAL = '/v1/internal/directory'
@@ -236,7 +236,11 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
         if (!claimed.rowCount) throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
         await audit(c, { origin: 'access', actor, action: 'invite.pickup', resource: `invite:${id}`, on_behalf_of: claimed.rows[0].org_user_id })
       })
-      return page(reply, 200, `<p><code>${code}</code></p><p>请通过可信渠道交给受邀人。关闭此页后无法再次领取。</p>`)
+      const link = joinLink(cfg.publicUrl, code)
+      return page(reply, 200, `<p><code>${code}</code></p>
+        <p>也可以把下面的加入链接发给受邀人：在装了 Alcove 的电脑上点开，会自动填好连廊地址和邀请码，确认后就加入。</p>
+        <p><a href="${html(link)}">在 Alcove 中加入</a></p><p><code>${html(link)}</code></p>
+        <p>邀请码和链接都只能用一次，请通过可信渠道交给受邀人。关闭此页后无法再次领取。</p>`)
     })
   })
 }

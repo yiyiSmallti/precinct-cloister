@@ -11,7 +11,7 @@ import { approvedMember, decideMemberRequest, getGiteaMemberReview, listMemberRe
 import { resolveWecomMember, wecomBindReturnPath } from './wecom-binding.ts'
 import { registerDirectory } from './directory.ts'
 import { HttpError } from './http-error.ts'
-import { createInvite, INVITE_REFUSED, inviteView, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
+import { createInvite, INVITE_REFUSED, inviteView, joinLink, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
 import { layers, putLayer, snapshot } from './policy.ts'
 import { isOrgRole, normalizeDepartmentList } from './roles.ts'
@@ -916,7 +916,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.post('/v1/admin/invites', async (req, reply) => {
     const actor = adminAuth(req)
     const { row, code } = await createInvite(db, actor, body<InviteRequest>(req, 'api#/$defs/invite_request'))
-    return reply.code(201).send({ ...inviteView(row), code })
+    return reply.code(201).send({ ...inviteView(row), code, join_link: joinLink(cfg.publicUrl, code!) })
   })
   app.get('/v1/admin/invites', async req => {
     adminAuth(req)

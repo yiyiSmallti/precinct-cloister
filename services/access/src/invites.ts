@@ -10,6 +10,10 @@ const INVITE_TTL_S = 7 * 86400
 // Twenty Crockford base32 characters carry 100 bits of entropy. Joins store and compare only a hash.
 export const newInviteCode = () => Array.from({ length: 20 }, () => INVITE_ALPHABET[randomInt(32)]).join('').match(/.{4}/g)!.join('-')
 export const normalizeInvite = (code: string) => code.toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/[IL]/g, '1').replace(/O/g, '0')
+// The link that joins in one click on a computer with Alcove (API 1.14.0): Alcove's cloister plugin
+// fills in the address and code, and the member confirms. It carries the code, so it is shown only once, like the code.
+export const joinLink = (publicUrl: string, code: string) =>
+  'alcove://plugin/@precinct/cloister/join?' + new URLSearchParams({ server: publicUrl.replace(/\/+$/, ''), invite: code })
 export const INVITE_REFUSED = 'the invite code is not valid: it may be mistyped, used, revoked or expired; ask your administrator for a new one'
 
 export const inviteView = (r: any) => ({
