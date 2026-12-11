@@ -2,9 +2,9 @@ import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-retur
 import { randomInt } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
-import { canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
+import { canManageDirectory, canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
 import { lockInviteIdentity } from '@precinct/cloister-access/invites'
 import { resolveWecomMember, wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
@@ -24,7 +24,7 @@ const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
 const LOGIN_COOKIE = 'cloister_login'
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
+const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'members.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -541,6 +541,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       department: who.department,
       managed_departments: who.managed_departments,
       permissions: who.permissions,
+      can_manage_directory: canManageDirectory(who) || cfg.directoryAdmins.includes(who.org_user_id),
       ...(who.enrollment_attempt ? { enrollment_attempt: who.enrollment_attempt } : {}),
       session_expires_at: who.expires_at.toISOString(),
       cloud_dispatch_enabled: cfg.cloudDispatchEnabled,
@@ -756,6 +757,51 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
     if (!revoked) return reply.code(404).send({ error: 'not_found', message: 'receiver not found' })
     return reply.code(204).send()
+  })
+
+  // ---------- 邀请成员: the board's view of access's directory invites (/v1/internal/directory/invites) ----------
+  // Access decides who may manage invites; project only carries the board session to it, as the MCP does.
+  const INVITE_ID = /^inv_[a-f0-9]{20}$/
+  async function directory(req: FastifyRequest, reply: FastifyReply, method: string, path: string, body?: unknown) {
+    if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked', login })
+    if (!cfg.accessUrl) return reply.code(503).send({ error: 'unavailable', message: 'CLOISTER_ACCESS_URL is not set' })
+    let res: Response
+    try {
+      res = await fetch(cfg.accessUrl + '/v1/internal/directory' + path, {
+        method, redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { authorization: 'Bearer ' + token, 'x-cloister-member': encodeURIComponent(who.org_user_id), accept: 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      })
+    } catch (err) {
+      req.log.error(err, 'access directory call failed')
+      return reply.code(502).send({ error: 'unavailable', message: '连廊接入服务暂时无法访问' })
+    }
+    reply.header('cache-control', 'private, no-store')
+    if (res.status === 204) return reply.code(204).send()
+    const text = await res.text()
+    return reply.code(res.status).type('application/json; charset=utf-8').send(text || '{}')
+  }
+  app.get('/v1/project/web/directory/invites', async (req, reply) => {
+    const q = req.query as Record<string, string>
+    const params = new URLSearchParams()
+    if (q.before !== undefined) params.set('before', q.before)
+    if (q.limit !== undefined) params.set('limit', q.limit)
+    return directory(req, reply, 'GET', '/invites' + (params.size ? '?' + params : ''))
+  })
+  app.post('/v1/project/web/directory/invites', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>
+    const out: Record<string, unknown> = { org_user_id: b.org_user_id, display_name: b.display_name }
+    if (typeof b.department === 'string' && b.department.trim()) out.department = b.department.trim()
+    return directory(req, reply, 'POST', '/invites', out)
+  })
+  app.delete('/v1/project/web/directory/invites/:id', async (req, reply) => {
+    const id = String((req.params as any).id ?? '')
+    if (!INVITE_ID.test(id)) return reply.code(400).send({ error: 'invalid_request', message: 'invalid invite ID' })
+    return directory(req, reply, 'DELETE', '/invites/' + id)
   })
 
   app.post('/v1/project/web/logout', async (req, reply) => {

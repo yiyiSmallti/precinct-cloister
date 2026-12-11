@@ -27,6 +27,7 @@
     "./member-admission": "./src/member-admission.ts",
     "./roles": "./src/roles.ts",
     "./wecom-binding": "./src/wecom-binding.ts",
-    "./http-error": "./src/http-error.ts"
+    "./http-error": "./src/http-error.ts",
+    "./gitea-admin": "./src/gitea-admin.ts"
   }
 }
