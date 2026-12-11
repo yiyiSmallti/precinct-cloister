@@ -541,7 +541,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       department: who.department,
       managed_departments: who.managed_departments,
       permissions: who.permissions,
-      can_manage_directory: canManageDirectory(who) || cfg.directoryAdmins.includes(who.org_user_id),
+      can_manage_directory: canManageDirectory(who) || (cfg.directoryAdmins ?? []).includes(who.org_user_id),
       ...(who.enrollment_attempt ? { enrollment_attempt: who.enrollment_attempt } : {}),
       session_expires_at: who.expires_at.toISOString(),
       cloud_dispatch_enabled: cfg.cloudDispatchEnabled,

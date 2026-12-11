@@ -51,6 +51,11 @@ services:
       CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
       CLOISTER_SIGNING_KEY_FILE: /run/cloister/org-private.pem
       CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/cloister/business-public.pem
+      # API 1.15.0 Gitea for invited members (accounts, per-device tokens). Inert until a Gitea admin token is
+      # mounted: put it at /srv/cloister/forge/admin-token, then add GITEA_ADMIN_TOKEN_FILE: /run/cloister/forge/admin-token
+      # with the matching bind below, and CLOISTER_WECOM_AUTO_PROVISION: "true" to create accounts on invite joins.
+      CLOISTER_GITEA_ADMIN_URL: https://xjrckj.com:18081/gitea
+      CLOISTER_GITEA_PUBLIC_URL: https://xjrckj.com:18081/gitea
     ports: ["127.0.0.1:18086:8080"]
     volumes:
       - /srv/cloister/launch.sh:/run/cloister/launch:ro
@@ -73,6 +78,8 @@ services:
       CLOISTER_MCP_PUBLIC_URL: https://xjrckj.com:18081/cloister-mcp
       CLOISTER_WEB_BOARD_URL: https://xjrckj.com:18081
       CLOISTER_ACCESS_PUBLIC_URL: https://xjrckj.com:18081
+      # The board's 邀请成员 page reaches access over the backend network.
+      CLOISTER_ACCESS_URL: http://access:8080
       CLOISTER_PROJECT_PUBLIC_URL: https://xjrckj.com:18081
       CLOISTER_BOTHOST_URL: http://bothost:8083
       CLOISTER_SYNC_URL: http://sync:8081
