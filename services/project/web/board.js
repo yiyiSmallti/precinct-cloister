@@ -2,6 +2,7 @@ import { showReleases } from './releases.js'
 import { showAgents } from './agents.js'
 import { showKnowledge } from './knowledge.js'
 import { showSessions, showSession, issueSessions } from './sessions.js'
+import { showInvites } from './invites.js'
 
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
 // (src/web.ts). Every change sends X-Cloister-Web; text from the server only ever goes in as text.
@@ -94,7 +95,7 @@ const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: 
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
 // Pages beside the board, by their hash.
-const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine' }
+const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/invites': 'invites' }
 /** The page beside the board a hash names, if any: one of PAGES, or one session (#/s/<id>). */
 const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session' : undefined)
 const route = () => {
@@ -180,6 +181,7 @@ async function load() {
       return true
     }
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
+    if (aside === 'invites') return showInvites($('main'), { h, api, toast, unauthorized, me: S.me })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
     const ctx = { h, api, icon, mk, toast, unauthorized, projects: S.projects, me: S.me }
     if (aside === 'sessions' || aside === 'mine') return showSessions($('main'), ctx, { mine: aside === 'mine' })
@@ -524,7 +526,8 @@ function renderSide(page) {
       link('#/sessions/mine', '我的会话', icon('user'), page === 'mine'),
       link('#/knowledge', '知识', icon('list'), page === 'knowledge'),
       link('#/releases', '发布版本', icon('tag'), page === 'releases'),
-      link('#/agents', '接入 Agent', icon('plug'), page === 'agents')),
+      link('#/agents', '接入 Agent', icon('plug'), page === 'agents'),
+      S.me.can_manage_invites && link('#/invites', '邀请加入', icon('plus'), page === 'invites')),
     h('div', { class: 'nav-title' }, h('span', { text: '项目' }),
       h('button', { class: 'btn quiet icon', title: '新建项目', 'aria-label': '新建项目', onclick: newProject }, icon('plus'))),
     h('nav', { class: 'nav-group projects', 'aria-label': '项目' }, S.projects.length
@@ -1057,13 +1060,20 @@ function settings() {
   h('div', { class: 'row', style: { marginTop: '10px' } }, h('input', { type: 'text', name: 'reviewer', placeholder: '评审人 Gitea 用户名（可选）', 'aria-label': '评审人', style: { flex: '1', width: 'auto' } }), h('button', { class: 'btn', text: '绑定仓库' })))
   const merge = owner && h('input', { type: 'checkbox', checked: S.project.auto_merge, onchange: () =>
     done(() => api('PATCH', base(), { auto_merge: merge.checked }), '自动合并设置已保存') })
+  const owners = S.board.members.filter((m) => m.role === 'owner').length
   d.replaceChildren(h('div', { class: 'sheet-body' },
     h('h2', { text: owner ? '项目设置' : '成员' }),
     h('h3', { text: '成员' }),
     h('ul', { class: 'people', style: { display: 'grid', gap: '10px' } }, S.board.members.map((m) => h('li', {}, face(m.user_id, 'lg'),
-      h('div', { class: 'who' }, h('b', { text: m.display_name || m.user_id }), h('span', { text: (m.role === 'owner' ? '负责人，' : '成员，') + m.user_id })),
-      owner && m.role === 'member' && h('button', { class: 'btn quiet danger', type: 'button', text: '移除',
-        onclick: () => done(() => api('DELETE', base() + '/members/' + encodeURIComponent(m.user_id)), '成员已移除') })))),
+      h('div', { class: 'who' }, h('b', { text: m.display_name || m.user_id }), h('span', { text: (m.role === 'owner' ? '管理员，' : '成员，') + m.user_id })),
+      owner && m.role === 'member' && h('div', { class: 'row', style: { gap: '4px' } },
+        h('button', { class: 'btn quiet', type: 'button', text: '设为管理员',
+          onclick: () => done(() => api('PATCH', base() + '/members/' + encodeURIComponent(m.user_id), { role: 'owner' }), '已设为管理员') }),
+        h('button', { class: 'btn quiet danger', type: 'button', text: '移除',
+          onclick: () => done(() => api('DELETE', base() + '/members/' + encodeURIComponent(m.user_id)), '成员已移除') })),
+      owner && m.role === 'owner' && owners > 1 && m.user_id !== S.me.user_id &&
+        h('button', { class: 'btn quiet', type: 'button', text: '取消管理员',
+          onclick: () => done(() => api('PATCH', base() + '/members/' + encodeURIComponent(m.user_id), { role: 'member' }), '已取消管理员') })))),
     add,
     owner && [h('hr'), h('h3', { text: '代码仓库' }),
       h('p', { class: 'help', text: S.board.repos.length ? '已绑定：' + S.board.repos.map((r) => r.repo).join('、') + '。' : '绑定后可以新建代码类 Issue，交付以 PR 提交、在 Gitea 评审。' }),

@@ -4,8 +4,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
-import { canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
-import { lockInviteIdentity } from '@precinct/cloister-access/invites'
+import { canManageDirectory, canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
+import { createInvite, inviteView, joinLink, lockInviteIdentity, revokeInvite } from '@precinct/cloister-access/invites'
 import { resolveWecomMember, wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
 import { audit } from '@precinct/cloister-access/audit'
@@ -24,7 +24,7 @@ const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
 const LOGIN_COOKIE = 'cloister_login'
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
+const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'invites.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -33,6 +33,9 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow, receiverAgentInstall = false) {
   const board = cfg.webBoardUrl
   if (!board) return
+  const directoryAdmins = new Set(cfg.directoryAdmins ?? [])
+  const isDirectoryAdmin = (who: { org_user_id: string; org_role: 'member' | 'dept_lead' | 'org_admin' | 'org_owner'; permissions: string[] }) =>
+    canManageDirectory(who) || directoryAdmins.has(who.org_user_id)
   // The installation prompt requires the Agent's MCP and package download to share an origin.
   const canInstallReceiver = Boolean(receiverAgentInstall && cfg.mcpUrl && new URL(cfg.mcpUrl).origin === board)
   const forgeLogin = cfg.forgeLogin
@@ -549,6 +552,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       mcp_url: cfg.mcpUrl ?? null,
       wecom_enabled: cfg.wecomEnabled,
       wecom_bot_enabled: cfg.wecomBotEnabled,
+      can_manage_invites: isDirectoryAdmin(who),
       ...(cfg.wecomBotEnabled ? { wecom_bot_name: cfg.wecomBotName } : {}),
       wecom: who.wecom_userid ? {
         userid: who.wecom_userid,
@@ -755,6 +759,71 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       return true
     })
     if (!revoked) return reply.code(404).send({ error: 'not_found', message: 'receiver not found' })
+    return reply.code(204).send()
+  })
+
+  app.get('/v1/project/web/invites', async (req, reply) => {
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    if (!isDirectoryAdmin(who)) return reply.code(403).send({ error: 'forbidden', message: 'directory administrator required' })
+    const rows = (
+      await db.query('SELECT * FROM org_invites ORDER BY created_at DESC, invite_id DESC LIMIT 50')
+    ).rows
+    return reply.header('cache-control', 'private, no-store').send({ invites: rows.map(inviteView) })
+  })
+
+  app.post('/v1/project/web/invites', async (req, reply) => {
+    if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    if (!isDirectoryAdmin(who)) return reply.code(403).send({ error: 'forbidden', message: 'directory administrator required' })
+    const b = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : {}
+    const orgUserId = typeof b.org_user_id === 'string' ? b.org_user_id.trim() : ''
+    const displayName = typeof b.display_name === 'string' ? b.display_name.trim() : ''
+    const department = typeof b.department === 'string' ? b.department.trim() : ''
+    let expiresInS: number | undefined
+    if (b.expires_in_s !== undefined) {
+      if (typeof b.expires_in_s !== 'number' || !Number.isInteger(b.expires_in_s) || b.expires_in_s < 60 || b.expires_in_s > 30 * 86400)
+        return reply.code(400).send({ error: 'invalid_request', message: 'expires_in_s must be between 60 and 2592000' })
+      expiresInS = b.expires_in_s
+    }
+    if (!orgUserId || orgUserId.length > 128 || /[\u0000-\u001f]/.test(orgUserId))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid org_user_id' })
+    if (!displayName || displayName.length > 128 || /[\u0000-\u001f]/.test(displayName))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid display_name' })
+    if (department.length > 128 || /[\u0000-\u001f]/.test(department))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid department' })
+    const { row, code } = await createInvite(db, who.org_user_id, {
+      org_user_id: orgUserId,
+      display_name: displayName,
+      ...(department ? { department } : {}),
+      ...(expiresInS !== undefined ? { expires_in_s: expiresInS } : {})
+    })
+    const publicUrl = cfg.accessPublicUrl || board
+    return reply.code(201).header('cache-control', 'private, no-store').send({
+      ...inviteView(row),
+      code,
+      ...(publicUrl ? { join_link: joinLink(publicUrl, code!) } : {})
+    })
+  })
+
+  app.delete('/v1/project/web/invites/:id', async (req, reply) => {
+    if (req.headers['x-cloister-web'] !== '1') return reply.code(403).send({ error: 'forbidden', message: 'web requests must send X-Cloister-Web' })
+    const token = sessionToken(req)
+    const who = token && (await webMember(db, token))
+    if (!who) return reply.code(401).send({ error: 'unauthorized', message: 'web session expired or revoked' })
+    if (!isDirectoryAdmin(who)) return reply.code(403).send({ error: 'forbidden', message: 'directory administrator required' })
+    const inviteId = String((req.params as any).id ?? '')
+    if (!/^inv_[a-f0-9]{20}$/.test(inviteId))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid invite id' })
+    try {
+      await revokeInvite(db, who.org_user_id, inviteId, false)
+    } catch (e: any) {
+      if (e?.status) return reply.code(e.status).send({ error: e.code ?? 'error', message: e.message })
+      throw e
+    }
     return reply.code(204).send()
   })
 

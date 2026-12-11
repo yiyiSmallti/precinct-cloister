@@ -94,6 +94,7 @@ export function loadConfig(env = process.env) {
     wecomBotEnabled,
     wecomBotName,
     accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, ''),
+    directoryAdmins: (env.CLOISTER_MCP_DIRECTORY_ADMINS ?? '').split(',').map(id => id.trim()).filter(Boolean),
     preview
   }
 }
