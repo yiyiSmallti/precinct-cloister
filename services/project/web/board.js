@@ -1060,13 +1060,20 @@ function settings() {
   h('div', { class: 'row', style: { marginTop: '10px' } }, h('input', { type: 'text', name: 'reviewer', placeholder: '评审人 Gitea 用户名（可选）', 'aria-label': '评审人', style: { flex: '1', width: 'auto' } }), h('button', { class: 'btn', text: '绑定仓库' })))
   const merge = owner && h('input', { type: 'checkbox', checked: S.project.auto_merge, onchange: () =>
     done(() => api('PATCH', base(), { auto_merge: merge.checked }), '自动合并设置已保存') })
+  const owners = S.board.members.filter((m) => m.role === 'owner').length
   d.replaceChildren(h('div', { class: 'sheet-body' },
     h('h2', { text: owner ? '项目设置' : '成员' }),
     h('h3', { text: '成员' }),
     h('ul', { class: 'people', style: { display: 'grid', gap: '10px' } }, S.board.members.map((m) => h('li', {}, face(m.user_id, 'lg'),
-      h('div', { class: 'who' }, h('b', { text: m.display_name || m.user_id }), h('span', { text: (m.role === 'owner' ? '负责人，' : '成员，') + m.user_id })),
-      owner && m.role === 'member' && h('button', { class: 'btn quiet danger', type: 'button', text: '移除',
-        onclick: () => done(() => api('DELETE', base() + '/members/' + encodeURIComponent(m.user_id)), '成员已移除') })))),
+      h('div', { class: 'who' }, h('b', { text: m.display_name || m.user_id }), h('span', { text: (m.role === 'owner' ? '管理员，' : '成员，') + m.user_id })),
+      owner && m.role === 'member' && h('div', { class: 'row', style: { gap: '4px' } },
+        h('button', { class: 'btn quiet', type: 'button', text: '设为管理员',
+          onclick: () => done(() => api('PATCH', base() + '/members/' + encodeURIComponent(m.user_id), { role: 'owner' }), '已设为管理员') }),
+        h('button', { class: 'btn quiet danger', type: 'button', text: '移除',
+          onclick: () => done(() => api('DELETE', base() + '/members/' + encodeURIComponent(m.user_id)), '成员已移除') })),
+      owner && m.role === 'owner' && owners > 1 && m.user_id !== S.me.user_id &&
+        h('button', { class: 'btn quiet', type: 'button', text: '取消管理员',
+          onclick: () => done(() => api('PATCH', base() + '/members/' + encodeURIComponent(m.user_id), { role: 'member' }), '已取消管理员') })))),
     add,
     owner && [h('hr'), h('h3', { text: '代码仓库' }),
       h('p', { class: 'help', text: S.board.repos.length ? '已绑定：' + S.board.repos.map((r) => r.repo).join('、') + '。' : '绑定后可以新建代码类 Issue，交付以 PR 提交、在 Gitea 评审。' }),

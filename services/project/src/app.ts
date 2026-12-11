@@ -464,26 +464,76 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   app.post('/v1/projects/:project/members', async (req) => {
     const actor = await user(req),
       { project } = params(req),
-      account = field(obj(req.body).user_id, 'user_id', 128)
+      b = obj(req.body),
+      account = field(b.user_id, 'user_id', 128),
+      role = b.role === undefined ? 'member' : b.role
+    if (role !== 'owner' && role !== 'member') throw new Problem(400, 'role must be owner or member')
     return tx(db, async (c) => {
       await member(c, project, actor, true)
       if (
         !(await c.query('SELECT 1 FROM users WHERE org_user_id=$1 AND left_at IS NULL', [account])).rowCount
       )
         throw new Problem(404, 'organization member not found')
-      await c.query("INSERT INTO project_members VALUES ($1,$2,'member') ON CONFLICT DO NOTHING", [
+      await c.query('INSERT INTO project_members VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [
         project,
-        account
+        account,
+        role
       ])
       await audit(c, {
         origin: 'project',
         actor,
         action: 'project.member',
         resource: 'project:' + project,
-        reason: account
+        reason: role === 'owner' ? account + '=owner' : account
       })
       await flow.changed(c, project)
-      return { user_id: account }
+      return { user_id: account, role }
+    })
+  })
+  app.patch('/v1/projects/:project/members/:account', async (req) => {
+    const actor = await user(req),
+      { project, account } = params(req),
+      role = obj(req.body).role
+    if (role !== 'owner' && role !== 'member') throw new Problem(400, 'role must be owner or member')
+    return tx(db, async (c) => {
+      await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE', [project])
+      await member(c, project, actor, true)
+      const cur = (
+        await c.query(
+          `SELECT m.role FROM project_members m JOIN users u ON u.org_user_id=m.user_id
+           WHERE m.project_id=$1 AND m.user_id=$2 AND u.left_at IS NULL`,
+          [project, account]
+        )
+      ).rows[0]
+      if (!cur) throw new Problem(404, 'member not found')
+      if (cur.role === 'owner' && role === 'member') {
+        const owners = Number(
+          (
+            await c.query(
+              `SELECT count(*) FROM project_members m JOIN users u ON u.org_user_id=m.user_id
+               WHERE m.project_id=$1 AND m.role='owner' AND u.left_at IS NULL`,
+              [project]
+            )
+          ).rows[0].count
+        )
+        if (owners <= 1) throw new Problem(409, 'the project must keep at least one owner')
+      }
+      if (cur.role !== role) {
+        await c.query('UPDATE project_members SET role=$3 WHERE project_id=$1 AND user_id=$2', [
+          project,
+          account,
+          role
+        ])
+        await audit(c, {
+          origin: 'project',
+          actor,
+          action: 'project.member_role',
+          resource: 'project:' + project,
+          reason: `${account}=${role}`
+        })
+        await flow.changed(c, project)
+      }
+      return { user_id: account, role }
     })
   })
   app.delete('/v1/projects/:project/members/:account', async (req) => {
