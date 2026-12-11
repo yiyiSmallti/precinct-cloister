@@ -1572,7 +1572,7 @@ export interface InviteRequest {
   expires_in_s?: number
 }
 /**
- * An invite (1.8.0). code is only in the answer to POST /v1/admin/invites: it is not stored.
+ * An invite (1.8.0). code, and join_link (1.14.0), the alcove:// link that joins with it in one click, are only in the answer to POST /v1/admin/invites: the code is not stored.
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "invite".
@@ -1587,6 +1587,7 @@ export interface Invite {
   department?: string
   state: 'open' | 'used' | 'revoked' | 'expired'
   code?: string
+  join_link?: string
   /**
    * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
    */

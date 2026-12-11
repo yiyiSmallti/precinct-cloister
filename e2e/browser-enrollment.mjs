@@ -1649,8 +1649,11 @@ if (ready) {
     check(hidden(html, 'invite') === invite.id, 'pickup form did not show the requested invitation');
     const fields = form({ invite: invite.id, csrf: hidden(html, 'csrf') });
     const issued = expect(await directoryBrowser.post(invite.pickup.pathname, fields), 200, 'directory invite code pickup');
-    const code = (await issued.text()).match(/<code>([0-9A-Z]{4}(?:-[0-9A-Z]{4}){4})<\/code>/)?.[1];
+    const issuedHtml = await issued.text();
+    const code = issuedHtml.match(/<code>([0-9A-Z]{4}(?:-[0-9A-Z]{4}){4})<\/code>/)?.[1];
     check(code, 'directory pickup did not issue a native invitation code');
+    const joinHref = issuedHtml.match(/<a href="(alcove:\/\/plugin\/@precinct\/cloister\/join\?[^"]+)">/)?.[1]?.replaceAll('&amp;', '&');
+    check(joinHref && new URL(joinHref).searchParams.get('invite') === code, 'directory pickup did not offer the Alcove join link for its code');
     expect(await directoryBrowser.post(invite.pickup.pathname, fields), 409, 'directory code pickup is one-time');
     const native = await json(await nativeJoin(code, 'Directory native device'), 200, 'native join with directory-issued code');
     await assertNativePending(native, account);
