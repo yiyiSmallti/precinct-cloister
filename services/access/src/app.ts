@@ -10,6 +10,7 @@ import { type Db, type Queryable, tx } from './db.ts'
 import { approvedMember, decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
 import { resolveWecomMember, wecomBindReturnPath } from './wecom-binding.ts'
 import { registerDirectory } from './directory.ts'
+import { forgeCredential, queueProvision, revokeForgeTokens, runProvisionJobs } from './forge.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, joinLink, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
@@ -25,6 +26,11 @@ const GATEWAY_TOKEN_TTL_S = 60 * 60
 const BOT_DATA_CLASS = 'internal'
 /** A web sign-in ticket only carries the browser from access to the board, right away. */
 const WEB_TICKET_TTL_S = 60
+/** An enrollment code (API 1.15.0) carries one Alcove device of the member in, within ten minutes. */
+const ENROLLMENT_TTL_S = 10 * 60
+/** How often access works off Gitea provision jobs and deletes revoked devices' Gitea tokens. */
+const FORGE_SWEEP_MS = 60_000
+const ENROLLMENT_REFUSED = 'the enrollment code is not valid: it may be mistyped, used, expired, or for another Alcove device; ask your other device for a new one'
 
 /** The states of inviteView as SQL, so a listing filters before its limit (the newest rows may all be used). */
 const INVITE_STATE_SQL: Record<string, string> = {
@@ -284,7 +290,22 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     // Who joins: WeCom sign-in says so (code), or the invite the admin made for them (invite_code, 1.8.0).
     let member: { userid: string; name: string; department: string }
     const inviteHash = b.invite_code !== undefined ? sha256(normalizeInvite(b.invite_code)) : undefined
-    if (inviteHash) {
+    // Or one of the member's approved devices vouched for this Alcove (enrollment_code, 1.15.0).
+    const enrollHash = b.enrollment_code !== undefined ? sha256(b.enrollment_code.trim()) : undefined
+    let enrollment: { enrollment_id: string; issuer_device_id: string; mesh_device_id: string; mesh_public_key: string } | undefined
+    if (enrollHash) {
+      const e = (await db.query(`SELECT e.enrollment_id, e.org_user_id, e.issuer_device_id, e.mesh_device_id, e.mesh_public_key, u.display_name, u.department
+        FROM device_enrollments e JOIN users u USING (org_user_id)
+        WHERE e.code_hash = $1 AND e.used_at IS NULL AND e.expires_at > now()`, [enrollHash])).rows[0]
+      if (!e) throw new HttpError(401, 'unauthorized', ENROLLMENT_REFUSED)
+      if (e.mesh_device_id !== b.mesh?.device_id || e.mesh_public_key !== b.mesh?.public_key) {
+        await audit(db, { origin: 'access', actor: e.org_user_id, action: 'device.enroll', resource: `enrollment:${e.enrollment_id}`, result: 'denied',
+          reason: `bound to mesh device ${e.mesh_device_id}, presented ${b.mesh?.device_id}` })
+        throw new HttpError(401, 'unauthorized', ENROLLMENT_REFUSED)
+      }
+      enrollment = e
+      member = { userid: e.org_user_id, name: e.display_name, department: e.department }
+    } else if (inviteHash) {
       const inv = (await db.query(`SELECT org_user_id, display_name, department FROM org_invites
         WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
         AND (NOT directory_managed OR directory_claimed_at IS NOT NULL)`, [inviteHash])).rows[0]
@@ -295,7 +316,9 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       member = await wecom.memberFromCode(b.code)
     }
     const snap = await snapshot(db, cfg.orgId, { org_user_id: member.userid, department: member.department })
-    const needApproval = snap.rules?.devices?.require_admin_approval !== false
+    // A device the member's approved device vouched for is approved by that device, not by an administrator.
+    const needApproval = !enrollment && snap.rules?.devices?.require_admin_approval !== false
+    let provision = false
     const maxDevices = snap.rules?.devices?.max_devices_per_user
     const deviceId = id('dev')
     // Registration and its first grant commit together, so a failed grant leaves no stranded device behind.
@@ -316,17 +339,24 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
         if (directoryInvite && cfg.directoryAdmins?.some(id => id.toLowerCase() === member.userid.toLowerCase()))
           throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
       }
-      const wecomJoin = !inviteHash
+      if (enrollment) {
+        const used = await c.query(`UPDATE device_enrollments SET used_at = now(), used_by_device = $2
+          WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING enrollment_id`, [enrollHash, deviceId])
+        if (!used.rowCount) throw new HttpError(401, 'unauthorized', ENROLLMENT_REFUSED)
+      }
+      const wecomJoin = !inviteHash && !enrollment
       const wecomUserId = wecomJoin ? member.userid : null
       const wecomName = wecomJoin ? member.name : null
-      if (!directoryInvite) {
+      if (!directoryInvite && !enrollment) {
         // A WeCom join bound to an existing member (e.g. Gitea account) joins that member; otherwise reuse spelling.
         const bound = wecomJoin ? (await resolveWecomMember(c, member.userid))?.org_user_id : undefined
         const same = bound ?? await memberSpelling(c, member.userid)
         if (same) member = { ...member, userid: same }
       }
       const identity = [member.userid, member.name, member.department]
-      if (directoryInvite) {
+      if (enrollment) {
+        // The member exists already; an enrollment never creates or renames one.
+      } else if (directoryInvite) {
         // A delegated invite can only register a new account, even if a native join races with redemption.
         const created = await c.query(`INSERT INTO users(org_user_id, display_name, department)
           SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(org_user_id) = lower($1))
@@ -349,6 +379,12 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       // The member's row lock is the one a departure holds: from here on a departure has either committed (its job is
       // visible below) or has not begun (it will find this device and revoke it).
       await c.query('SELECT 1 FROM users WHERE org_user_id = $1 FOR UPDATE', [member.userid])
+      if (enrollment) {
+        // Under the member's lock (the one device decisions and departures take): the voucher still holds.
+        const ok = (await c.query(`SELECT 1 FROM devices d JOIN users u USING (org_user_id)
+          WHERE d.device_id = $1 AND d.org_user_id = $2 AND d.state = 'approved' AND u.left_at IS NULL`, [enrollment.issuer_device_id, member.userid])).rowCount
+        if (!ok) throw new HttpError(401, 'unauthorized', ENROLLMENT_REFUSED)
+      }
       // Someone who just left: their cloud data must be gone before they start over, or the cleanup would take the new data.
       if ((await c.query("SELECT 1 FROM leave_jobs WHERE org_user_id = $1 AND state = 'pending'", [member.userid])).rowCount)
         throw new HttpError(409, 'conflict', 'your earlier membership is still being cleared; try again in a minute')
@@ -357,18 +393,26 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
         const n = Number((await c.query("SELECT count(*) AS n FROM devices WHERE org_user_id = $1 AND state IN ('pending', 'approved')", [member.userid])).rows[0].n)
         if (n >= maxDevices) throw new DeviceLimit(maxDevices)
       }
-      await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
-        needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : 'policy'])
+      const decidedBy = enrollment ? `device:${enrollment.issuer_device_id}` : 'policy'
+      await c.query(`INSERT INTO devices(device_id, org_user_id, name, platform, client_version, state, approved_at, decided_by, mesh_device_id, mesh_public_key)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, [deviceId, member.userid, b.device.name, b.device.platform, b.device.client_version ?? null,
+        needApproval ? 'pending' : 'approved', needApproval ? null : new Date(), needApproval ? null : decidedBy,
+        enrollment?.mesh_device_id ?? null, enrollment?.mesh_public_key ?? null])
       await audit(c, { origin: 'access', actor: member.userid, action: 'device.register', resource: `device:${deviceId}`,
-        reason: [needApproval ? 'pending admin approval' : 'auto-approved by policy', ...(inviteId ? [`joined with invite ${inviteId}`] : [])].join('; ') })
+        reason: [enrollment ? `auto-approved: vouched for by device ${enrollment.issuer_device_id}` : needApproval ? 'pending admin approval' : 'auto-approved by policy',
+          ...(inviteId ? [`joined with invite ${inviteId}`] : []), ...(enrollment ? [`enrollment ${enrollment.enrollment_id}; mesh device ${enrollment.mesh_device_id}`] : [])].join('; ') })
+      // An invited member gets a Gitea account once the join has committed; until then forge-credential says forge_not_ready.
+      if (inviteId && cfg.forge?.autoProvision) { await queueProvision(c, member.userid); provision = true }
       return grant(deviceId, c)
     }) } catch (e) {
+      // This Alcove is already another device of the organization's in use (the partial unique index, migration 013).
+      if ((e as any)?.code === '23505' && enrollment) throw new HttpError(409, 'mesh_binding_conflict', 'this Alcove device is bound to another device of the organization')
       if (!(e instanceof DeviceLimit)) throw e
       // Written outside the transaction so the denial stays on record.
       await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${e.max}` })
       throw new HttpError(403, 'forbidden', `device limit reached (${e.max})`)
     }
+    if (provision && cfg.forge) void runProvisionJobs(db, cfg.forge, cfg.kek, member.userid, err => app.log.warn(err, 'Gitea provision failed; will retry')).catch(err => app.log.error(err))
     return out
   })
 
@@ -476,6 +520,54 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const claim = signer.signMemberClaim({ v: 1, iss: 'cloister', org_id: cfg.orgId, org_user_id: row.org_user_id, device_id: a.device, mesh_device_id: b.mesh_device_id, mesh_public_key: b.mesh_public_key, iat: now, exp })
     return { claim, expires_at: new Date(exp * 1000).toISOString() }
   })
+
+  /** The caller's device, which must be approved and its member still in the organization. */
+  async function approvedDevice(req: FastifyRequest) {
+    const a = await orgAuth(req)
+    const d = (await db.query('SELECT d.state, u.left_at FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [a.device])).rows[0]
+    if (d?.state !== 'approved' || d.left_at) throw new HttpError(403, 'device_pending', 'device awaits approval')
+    return a
+  }
+
+  // ---------- device enrollment (1.15.0): an approved device vouches for another Alcove device of its member ----------
+  app.post('/v1/access/device-enrollments', async (req, reply) => {
+    const a = await approvedDevice(req)
+    const b = body<{ mesh_device_id: string; mesh_public_key: string; name?: string }>(req, 'api#/$defs/device_enrollment_request')
+    const taken = (await db.query("SELECT 1 FROM devices WHERE mesh_device_id = $1 AND state NOT IN ('revoked', 'rejected')", [b.mesh_device_id])).rowCount
+    if (taken) throw new HttpError(409, 'mesh_binding_conflict', 'this Alcove device is already a device of the organization')
+    const code = secret('enr')
+    const enrollmentId = id('enr')
+    const exp = new Date(Date.now() + ENROLLMENT_TTL_S * 1000)
+    await tx(db, async c => {
+      await c.query("DELETE FROM device_enrollments WHERE expires_at < now() - interval '1 day'")
+      await c.query(`INSERT INTO device_enrollments(code_hash, enrollment_id, org_user_id, issuer_device_id, mesh_device_id, mesh_public_key, name, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [sha256(code), enrollmentId, a.user, a.device, b.mesh_device_id, b.mesh_public_key, b.name ?? null, exp])
+      await audit(c, { origin: 'access', actor: a.user, action: 'device.enrollment_create', resource: `enrollment:${enrollmentId}`,
+        reason: `by device ${a.device} for mesh device ${b.mesh_device_id}${b.name ? ` (${b.name})` : ''}` })
+    })
+    return reply.code(201).send({ enrollment_code: code, expires_at: exp.toISOString() })
+  })
+
+  // ---------- Gitea credential (1.15.0) ----------
+  app.post('/v1/access/forge-credential', async req => {
+    if (!cfg.forge) throw new HttpError(404, 'not_found', 'Gitea is not set up for this organization')
+    const a = await approvedDevice(req)
+    return forgeCredential(db, cfg.forge, cfg.kek, a.user, a.device, err => app.log.warn(err, 'Gitea provision failed; will retry'))
+  })
+
+  if (cfg.forge) {
+    const forge = cfg.forge
+    let running = false
+    const sweep = async () => {
+      if (running) return
+      running = true
+      const log = (err: unknown) => app.log.warn(err, 'Gitea sweep step failed; will retry')
+      try { await runProvisionJobs(db, forge, cfg.kek, undefined, log); await revokeForgeTokens(db, forge, cfg.kek, log) } catch (err) { log(err) } finally { running = false }
+    }
+    const timer = setInterval(() => void sweep(), FORGE_SWEEP_MS)
+    timer.unref()
+    app.addHook('onClose', async () => clearInterval(timer))
+  }
 
   app.get('/v1/access/stream', async (req, reply) => {
     const a = await orgAuth(req)

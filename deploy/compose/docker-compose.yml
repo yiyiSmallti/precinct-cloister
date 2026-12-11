@@ -33,6 +33,11 @@ services:
       WECOM_API_BASE: ${WECOM_API_BASE:-https://qyapi.weixin.qq.com}
       WECOM_OPEN_BASE: ${WECOM_OPEN_BASE:-https://open.weixin.qq.com}
       WECOM_LOGIN_BASE: ${WECOM_LOGIN_BASE:-https://login.work.weixin.qq.com}
+      # Optional (API 1.15.0): Gitea accounts for invited members and per-device Gitea tokens; off while the token is empty.
+      GITEA_ADMIN_TOKEN: ${GITEA_ADMIN_TOKEN:-}
+      CLOISTER_GITEA_ADMIN_URL: ${CLOISTER_GITEA_ADMIN_URL:-}
+      CLOISTER_GITEA_PUBLIC_URL: ${CLOISTER_GITEA_PUBLIC_URL:-}
+      CLOISTER_WECOM_AUTO_PROVISION: ${CLOISTER_WECOM_AUTO_PROVISION:-false}
     secrets: [signing_key]
     ports: ["8080:8080"]
 

@@ -1,7 +1,7 @@
 /* Generated from contracts/v1 by scripts/gen-types.ts. Do not edit. */
 
 /**
- * POST /v1/access/join. Either code, the single-use WeCom code from the OAuth or QR callback (5 min), or invite_code (1.8.0), a single-use code the admin made for this member (POST /v1/admin/invites); not both.
+ * POST /v1/access/join. Either code, the single-use WeCom code from the OAuth or QR callback (5 min), or invite_code (1.8.0), a single-use code the admin made for this member (POST /v1/admin/invites), or enrollment_code (1.15.0) with mesh; exactly one.
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "join_request".
@@ -1403,6 +1403,59 @@ export interface MemberClaimRequest {
    * Alcove's mesh Ed25519 public key, standard base64 of the 32 raw bytes.
    */
   mesh_public_key: string
+}
+/**
+ * POST /v1/access/device-enrollments (1.15.0): an approved device vouches for another Alcove device of the same member. The code it gets is bound to this member and this mesh identity.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "device_enrollment_request".
+ */
+export interface DeviceEnrollmentRequest {
+  /**
+   * The new Alcove device's mesh device id.
+   */
+  mesh_device_id: string
+  /**
+   * The new Alcove device's mesh Ed25519 public key, standard base64 of the 32 raw bytes.
+   */
+  mesh_public_key: string
+  /**
+   * What the issuer calls the new device (audit only).
+   */
+  name?: string
+}
+/**
+ * Response of POST /v1/access/device-enrollments: a single-use enrollment_code for /v1/access/join, valid 10 minutes. Shown only here; stored as a hash.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "device_enrollment".
+ */
+export interface DeviceEnrollment {
+  enrollment_code: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
+}
+/**
+ * Response of POST /v1/access/forge-credential (1.15.0, no body): a Gitea access token for the member, minted for this device (scopes write:repository, read:user). A new call replaces this device's earlier token; it is revoked when the device is revoked or the member leaves.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "forge_credential".
+ */
+export interface ForgeCredential {
+  /**
+   * Gitea's web origin (git over HTTPS: <base_url>/<owner>/<repo>.git).
+   */
+  base_url: string
+  /**
+   * The member's Gitea login.
+   */
+  login: string
+  /**
+   * Gitea access token; HTTP basic auth as login:token.
+   */
+  token: string
 }
 /**
  * A member claim: mc1.<payload>.<sig>. payload is base64url (no padding) of the JSON member_claim_payload; sig is base64url of the Ed25519 signature over the bytes 'precinct-member-claim/1.' + payload, by a key of the policy snapshot's member_claim_keys.

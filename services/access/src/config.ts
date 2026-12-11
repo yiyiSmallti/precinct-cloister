@@ -1,5 +1,6 @@
 // Access service configuration, from environment variables.
 import { readFileSync } from 'node:fs'
+import type { ForgeConfig } from './forge.ts'
 
 export interface Config {
   port: number
@@ -41,6 +42,8 @@ export interface Config {
   bizPublicKeyPem?: string
   /** How long a member claim (POST /v1/access/member-claim) holds, in seconds; default 12 h. */
   memberClaimTtlS?: number
+  /** Gitea administration (API 1.15.0): accounts for invited members and per-device tokens; unset turns both off. */
+  forge?: ForgeConfig
 }
 
 function need(name: string): string {
@@ -57,15 +60,37 @@ function claimTtl(v: string | undefined): number {
   return n
 }
 
+function origin(raw: string, name: string): string {
+  const u = new URL(raw)
+  if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error(`invalid ${name}`)
+  return u.href.replace(/\/$/, '')
+}
+
+/** GITEA_ADMIN_TOKEN(_FILE) plus a Gitea API origin turn on Gitea administration in access. */
+function forgeConfig(env: NodeJS.ProcessEnv, publicUrl: string, boardUrl?: string): ForgeConfig | undefined {
+  const token = (env.GITEA_ADMIN_TOKEN_FILE ? readFileSync(env.GITEA_ADMIN_TOKEN_FILE, 'utf8') : env.GITEA_ADMIN_TOKEN)?.trim()
+  const api = env.CLOISTER_GITEA_ADMIN_URL || env.CLOISTER_WEB_GITEA_API_URL || env.GITEA_URL
+  if (!token || !api) return undefined
+  const apiUrl = origin(api, 'CLOISTER_GITEA_ADMIN_URL')
+  return {
+    apiUrl,
+    publicUrl: origin(env.CLOISTER_GITEA_PUBLIC_URL || env.CLOISTER_WEB_GITEA_URL || env.GITEA_PUBLIC_URL || apiUrl, 'CLOISTER_GITEA_PUBLIC_URL'),
+    adminToken: token,
+    emailDomain: (env.GITEA_PROVISION_EMAIL_DOMAIN || new URL(boardUrl ?? publicUrl).hostname).trim(),
+    autoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true'
+  }
+}
+
 export function loadConfig(env = process.env): Config {
   const kek = Buffer.from(need('CLOISTER_KEK'), 'base64')
   if (kek.length !== 32) throw new Error('CLOISTER_KEK must be 32 bytes, base64')
   const keyPem = env.CLOISTER_SIGNING_KEY_FILE ? readFileSync(env.CLOISTER_SIGNING_KEY_FILE, 'utf8') : need('CLOISTER_SIGNING_KEY')
   const port = Number(env.PORT ?? 8080)
+  const publicUrl = env.CLOISTER_PUBLIC_URL ?? `http://127.0.0.1:${port}`
   return {
     port,
     host: env.HOST ?? '0.0.0.0',
-    publicUrl: env.CLOISTER_PUBLIC_URL ?? `http://127.0.0.1:${port}`,
+    publicUrl,
     databaseUrl: need('DATABASE_URL'),
     orgId: env.CLOISTER_ORG_ID ?? 'org_default',
     signingKeyPem: keyPem,
@@ -89,6 +114,7 @@ export function loadConfig(env = process.env): Config {
     gatewaySecret: env.CLOISTER_GATEWAY_SECRET || undefined,
     gatewayUrl: env.CLOISTER_GATEWAY_URL || undefined,
     bizPublicKeyPem: env.CLOISTER_BIZ_PUBLIC_KEY_FILE ? readFileSync(env.CLOISTER_BIZ_PUBLIC_KEY_FILE, 'utf8') : env.CLOISTER_BIZ_PUBLIC_KEY || undefined,
-    memberClaimTtlS: claimTtl(env.CLOISTER_MEMBER_CLAIM_TTL_S)
+    memberClaimTtlS: claimTtl(env.CLOISTER_MEMBER_CLAIM_TTL_S),
+    forge: forgeConfig(env, publicUrl, env.CLOISTER_WEB_BOARD_URL)
   }
 }

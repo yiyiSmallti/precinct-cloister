@@ -13,11 +13,20 @@
 //   - an invite that skips device approval → the device is pending until the admin approves it;
 //   - telling a guesser which codes exist → a made-up code gets the same answer as a used one.
 //
+// 1.15.0 adds, against a stand-in Gitea: the invited member gets a Gitea account after the join, each approved device
+// gets its own Gitea token (forge-credential), and the member's next Alcove joins with a code their approved device
+// issued for that Alcove's mesh identity — auto-approved, single-use, bound to that identity.
+//
 // Needs DATABASE_URL only. Report: e2e/report/invite.md.
+import { randomBytes } from 'node:crypto'
 import pg from 'pg'
 import { call, conforms, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
+import { fakeGitea } from '../services/access/test/fake-gitea.ts'
 
-const env = await startCloud('invite', { sandbox: false, wecomSignIn: false })
+const gitea = await fakeGitea()
+const env = await startCloud('invite', { sandbox: false, wecomSignIn: false, accessEnv: {
+  GITEA_ADMIN_TOKEN: gitea.adminToken, CLOISTER_GITEA_ADMIN_URL: gitea.url, CLOISTER_GITEA_PUBLIC_URL: 'https://git.e2e.test', CLOISTER_WECOM_AUTO_PROVISION: 'true'
+} })
 const db = new pg.Client({ connectionString: env.databaseUrl })
 await db.connect()
 const admin = (method: string, path: string, body?: unknown) => call(method, env.access + path, { token: env.adminToken, body })
@@ -133,11 +142,44 @@ try {
     openPage.length === 1 && openPage[0].invite_id === old.json.invite_id &&
     p1.length === 2 && p2.length === 2 && [...p1, ...p2].map(i => i.invite_id).join() === everything.slice(0, 4).map(i => i.invite_id).join() &&
     bogus.status === 400, { open: openPage.map(i => i.org_user_id), p1: p1.map(i => i.org_user_id), p2: p2.map(i => i.org_user_id), bogus: bogus.status })
+
+  // ---------- 1.15.0: Gitea account, forge credential, device enrollment ----------
+  await setRules(r => { r.devices = { ...(r.devices ?? {}), require_admin_approval: true } })
+  const q = await invite('qianba', '钱八')
+  const qj = await join({ invite_code: q.json.code, device: device('钱八的笔记本') })
+  await admin('POST', `/v1/admin/devices/${qj.json.device_id}/approve`)
+  const qg = await call('POST', `${env.access}/v1/access/refresh`, { body: { refresh_token: qj.json.refresh_token } })
+  const qt = qg.json?.org_token
+  let mapped: any
+  for (let i = 0; i < 100 && !mapped; i++) { mapped = (await db.query("SELECT gitea_login FROM forge_member_mappings WHERE org_user_id = 'qianba'")).rows[0]; if (!mapped) await sleep(50) }
+  step('邀请加入后，连廊在 Gitea 给钱八开了账号（加入成功之后做，失败会重试，不影响加入）',
+    qj.status === 200 && mapped?.gitea_login === 'qianba' && gitea.users.has('qianba'), [qj.status, mapped])
+  const fc1 = await call('POST', `${env.access}/v1/access/forge-credential`, { token: qt })
+  const fc2 = await call('POST', `${env.access}/v1/access/forge-credential`, { token: qt })
+  const toks = gitea.users.get('qianba')?.tokens
+  step('已批准的设备取 Gitea 凭据（1.15.0）：{ base_url, login, token }，令牌以设备命名，再取一次换新的、旧的作废，符合契约',
+    fc1.status === 200 && conforms('api#/$defs/forge_credential', fc1.json) && fc1.json.base_url === 'https://git.e2e.test' && fc1.json.login === 'qianba' &&
+    toks?.size === 1 && toks.get(`alcove-${qj.json.device_id}`)?.sha1 === fc2.json?.token && fc1.json.token !== fc2.json?.token, [fc1.status, fc1.json?.login, toks?.size])
+
+  const meshId = 'mesh-' + randomBytes(6).toString('hex'), meshKey = randomBytes(32).toString('base64')
+  const en = await call('POST', `${env.access}/v1/access/device-enrollments`, { token: qt, body: { mesh_device_id: meshId, mesh_public_key: meshKey, name: '钱八的台式机' } })
+  const enRow = JSON.stringify((await db.query("SELECT * FROM device_enrollments WHERE org_user_id = 'qianba'")).rows)
+  step('已批准的设备为钱八的另一台 Alcove 开登记码：201，10 分钟有效，库里只有哈希，符合契约',
+    en.status === 201 && conforms('api#/$defs/device_enrollment', en.json) && !enRow.includes(en.json.enrollment_code) &&
+    Math.abs(new Date(en.json.expires_at).getTime() - Date.now() - 600e3) < 60e3, [en.status, en.json?.expires_at])
+  const wrongMesh = await join({ enrollment_code: en.json.enrollment_code, mesh: { device_id: 'mesh-other', public_key: meshKey }, device: device('别人的电脑') })
+  const enJoin = await join({ enrollment_code: en.json.enrollment_code, mesh: { device_id: meshId, public_key: meshKey }, device: device('钱八的台式机') })
+  const enAgain = await join({ enrollment_code: en.json.enrollment_code, mesh: { device_id: meshId, public_key: meshKey }, device: device('再来') })
+  const enDev = (await db.query('SELECT state, decided_by, mesh_device_id FROM devices WHERE device_id = $1', [enJoin.json?.device_id])).rows[0]
+  step('另一台 Alcove 带登记码加入：mesh 身份不符 401；相符则直接批准、算在钱八名下、decided_by 是担保的设备；码只能用一次',
+    wrongMesh.status === 401 && enJoin.status === 200 && enJoin.json.device_state === 'approved' && !!enJoin.json.org_token && enJoin.json.org_user_id === 'qianba' &&
+    enDev?.decided_by === `device:${qj.json.device_id}` && enDev?.mesh_device_id === meshId && enAgain.status === 401, [wrongMesh.status, enJoin.status, enDev, enAgain.status])
 } catch (err) {
   step('scenario ran to completion', false, String((err as Error).stack ?? err))
 } finally {
   await db.end().catch(() => {})
   await env.stop()
+  await gitea.close()
 }
 
 const failed = writeReport('invite.md', '邀请码加入（没有企微扫码登录的组织）',

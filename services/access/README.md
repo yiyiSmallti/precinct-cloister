@@ -27,11 +27,17 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_GATEWAY_URL` | 下发给设备的 Gatehouse 地址（`gateway_token` 响应的 `gateway_url`） |
 | `CLOISTER_CLIENT_REDIRECT_ALLOW` | 允许接收企微 code 的客户端回跳地址（正则），默认只允许本机回环与 `alcove://` |
 | `CLOISTER_WEB_BOARD_URL` | 网页看板（project 服务的 `/board`）的对外地址；设了才开放网页登录 `/v1/access/web/*`，还需要企微自建应用。网页登录的回调 `<CLOISTER_PUBLIC_URL>/v1/access/web/callback` 同样要在可信域名下 |
+| `GITEA_ADMIN_TOKEN` / `GITEA_ADMIN_TOKEN_FILE` | Gitea 管理员令牌（1.15.0）；和 Gitea 地址一起设了才开放 `POST /v1/access/forge-credential`，否则它返回 404 |
+| `CLOISTER_GITEA_ADMIN_URL` | access 调 Gitea API 的地址（可以是内网），缺省依次取 `CLOISTER_WEB_GITEA_API_URL`、`GITEA_URL` |
+| `CLOISTER_GITEA_PUBLIC_URL` | 下发给设备的 Gitea 网页地址（`forge_credential.base_url`，git over HTTPS 用），缺省依次取 `CLOISTER_WEB_GITEA_URL`、`GITEA_PUBLIC_URL`、上面的 API 地址 |
+| `CLOISTER_WECOM_AUTO_PROVISION` | 为 `true` 且配了 Gitea 管理员令牌时，邀请加入的成员自动开 Gitea 账号（1.15.0）；邮箱域名取 `GITEA_PROVISION_EMAIL_DOMAIN`，缺省为看板或本服务的主机名 |
 
 ## 设计要点
 
 - 企微流程：客户端打开 `/v1/access/wecom/authorize`，跳转企微扫码（或企微内网页授权），企微回跳本服务的 callback，本服务再把 code 转给客户端的本机回环地址，客户端用 code 调 `/v1/access/join`。code 单次有效；非组织成员（只有 openid）不能加入。
 - 邀请码（没有企微扫码登录的组织，例如只接了智能机器人、拿不到可信域名）：管理员 `POST /v1/admin/invites` 给一位成员发码，写明他在企微通讯录里的 userid、名字和部门；成员在客户端填码，`/v1/access/join` 带 `invite_code`。持码的人就以这个身份加入，所以码要私下给本人，设备审批照常。码是 20 位 Crockford base32（100 位随机），只存 SHA-256，只在创建的应答里出现；加入时在登记设备的同一个事务里用掉，所以只能用一次、两台设备同时用也只成一台，加入被拒时不算用过。默认 7 天过期，可撤销。创建的应答（以及目录管理员在看板领取邀请码的页面）还给一个加入链接 `alcove://plugin/@precinct/cloister/join?server=<CLOISTER_PUBLIC_URL>&invite=<码>`（1.14.0）：成员在装了 Alcove 的电脑上点开，组织插件填好地址和码，成员确认后加入，不用自己填；所以 `CLOISTER_PUBLIC_URL` 要写成员电脑能访问到的地址。链接含码，和码一样只出现这一次、要私下给本人。userid 写错时这个人在企微里发的消息对不上他，服务端没有企微接口可以核对。
+- 成员的其它设备（1.15.0）：成员第一台设备用邀请码加入、获批后，再加 Alcove 设备不需要新的邀请。新设备的 Alcove 把自己的 mesh 身份（mesh 设备 id 和公钥）交给已获批的那台，那台调 `POST /v1/access/device-enrollments` 换一个登记码（10 分钟、单次有效、绑定这位成员和这个 mesh 身份，只存哈希，审计 `device.enrollment_create`）；新设备用 `/v1/access/join` 带 `enrollment_code` 和自己的 `mesh` 加入，mesh 身份对得上才行。新设备直接获批，`decided_by` 记 `device:<担保设备>`，并绑定这个 mesh 身份（等同做过一次 member-claim）。兑换时在成员的行锁下再确认担保设备仍是 approved、成员没有退出；`max_devices_per_user` 照算，被拒时码不算用过。
+- Gitea（1.15.0）：配了 `GITEA_ADMIN_TOKEN` 和 `CLOISTER_WECOM_AUTO_PROVISION=true` 时，邀请加入在同一个事务里给成员排一个开户任务（`forge_provision_jobs`，已有 `forge_member_mappings` 的不排），提交后马上做一次，失败按指数退避（最长 1 小时）、每分钟扫一次重试，所以 Gitea 出错不会让加入失败。开户复用 project 原来的企微自动开户逻辑（`src/gitea-admin.ts`，两边共用）；账号的随机密码用 `CLOISTER_KEK` 加密存在 `forge_member_mappings.password_enc`，因为 Gitea 只允许以用户本人 basic auth 创建访问令牌。之前企微自动开户的账号没有存密码，第一次取凭据时用管理员接口重设一个。`POST /v1/access/forge-credential` 给已获批的设备签一个名为 `alcove-<device_id>` 的令牌（`write:repository`、`read:user`），先删同名旧令牌再建，库里只记令牌名；设备被撤销、拒绝或成员退出后，后台扫描删掉对应令牌。账号还没开好返回 409 `forge_not_ready`。
 - 设备审批由策略 `devices.require_admin_approval` 决定；`devices.max_devices_per_user` 限制每人设备数。待审批期间 refresh 返回 403 `device_pending`。
 - org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
 - refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。

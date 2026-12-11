@@ -583,3 +583,13 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
 .knowledge-source[data-can-open=false] { border-left-color: color-mix(in srgb, var(--ink3) 50%, var(--line)); }
 .knowledge-source .release-note { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .knowledge-source pre.excerpt { white-space: pre-wrap; word-break: break-word; max-height: 18em; overflow: auto; margin: 4px 0 0; }
+
+/* 邀请成员 */
+.invite-form { display: grid; gap: 12px; max-width: 420px; }
+.invite-form input { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line2); background: var(--paper); color: var(--ink); font: inherit; }
+.invite-form .form-actions { display: flex; gap: 8px; }
+.invite-list-title { margin-top: 20px; }
+.invite-list { display: grid; gap: 8px; }
+.invite-row { display: grid; gap: 6px; }
+.invite-meta, .invite-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.invite-meta .chip[data-state=open] { --tone: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
