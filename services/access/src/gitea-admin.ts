@@ -1,0 +1,129 @@
+// Gitea administration through the admin API: creating a member's account, and the per-device access tokens Alcove
+// uses for git (API 1.15.0). Shared by access (invite joins, forge credentials) and project (WeCom web sign-in).
+import { randomBytes } from 'node:crypto'
+import { sha256 } from './crypto.ts'
+
+export interface GiteaProvisionConfig {
+  apiUrl: string
+  adminToken: string
+  emailDomain: string
+}
+
+export interface ProvisionedGiteaUser {
+  uid: string
+  login: string
+  /** The random password the account was created with; keep it sealed or drop it. */
+  password: string
+}
+
+/** What a device's token may do: push and pull the member's repositories, and read who they are. */
+export const FORGE_TOKEN_SCOPES = ['write:repository', 'read:user']
+
+const VALID_GITEA_USERNAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,37}[a-zA-Z0-9])?$/
+const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export function normalizeGiteaUsername(wecomUserId: string): string {
+  const trimmed = wecomUserId.trim()
+  if (VALID_GITEA_USERNAME.test(trimmed) && !trimmed.includes('..')) return trimmed
+  const safe = trimmed.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 24)
+  const suffix = sha256(trimmed).slice(0, 6)
+  return safe ? `wx_${safe}_${suffix}` : `wx_${suffix}`
+}
+
+function suffixedUsername(base: string, wecomUserId: string): string {
+  const suffix = sha256(wecomUserId).slice(0, 6)
+  const stem = base.slice(0, 32).replace(/[._-]+$/g, '') || 'wx'
+  return `${stem}_${suffix}`
+}
+
+export const newGiteaPassword = () => randomBytes(24).toString('base64url') + 'Aa1!'
+
+function admin(cfg: Pick<GiteaProvisionConfig, 'adminToken'>) {
+  return { authorization: `token ${cfg.adminToken}`, 'content-type': 'application/json', accept: 'application/json' }
+}
+const basic = (login: string, password: string) => ({
+  authorization: 'Basic ' + Buffer.from(`${login}:${password}`).toString('base64'), 'content-type': 'application/json', accept: 'application/json'
+})
+
+async function createOne(cfg: GiteaProvisionConfig, username: string, fullName: string, email: string): Promise<{ status: number; user?: ProvisionedGiteaUser; text?: string }> {
+  const password = newGiteaPassword()
+  const res = await fetch(`${cfg.apiUrl}/api/v1/admin/users`, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(12000),
+    headers: admin(cfg),
+    body: JSON.stringify({
+      username,
+      full_name: fullName || username,
+      email,
+      password,
+      must_change_password: false,
+      send_notify: false,
+      visibility: 'private'
+    })
+  })
+  if (res.status === 201) {
+    const body = await res.json() as { id?: number; login?: string }
+    if (!Number.isSafeInteger(body.id) || (body.id ?? 0) <= 0) throw new Error('Gitea admin user creation returned invalid id')
+    return { status: 201, user: { uid: String(body.id), login: body.login || username, password } }
+  }
+  return { status: res.status, text: await res.text().catch(() => '') }
+}
+
+/**
+ * Creates a brand-new Gitea account for a member.
+ * Never adopts a pre-existing Gitea account on username/email collision; retries once with a deterministic suffix.
+ */
+export async function provisionGiteaAccount(
+  cfg: GiteaProvisionConfig,
+  input: { wecomUserId: string; name: string; email?: string }
+): Promise<ProvisionedGiteaUser> {
+  const baseUsername = normalizeGiteaUsername(input.wecomUserId)
+  const primaryEmail = input.email && VALID_EMAIL.test(input.email) ? input.email : `${baseUsername}@${cfg.emailDomain}`
+  const first = await createOne(cfg, baseUsername, input.name, primaryEmail)
+  if (first.user) return first.user
+  if (first.status === 422) {
+    const altUsername = suffixedUsername(baseUsername, input.wecomUserId)
+    const altEmail = `${altUsername}@${cfg.emailDomain}`
+    const second = await createOne(cfg, altUsername, input.name, altEmail)
+    if (second.user) return second.user
+    throw new Error(`Gitea admin user creation failed (${second.status}): ${second.text ?? ''}`)
+  }
+  throw new Error(`Gitea admin user creation failed (${first.status}): ${first.text ?? ''}`)
+}
+
+/** Sets a new random password on an account Cloister created (one whose password was not kept). */
+export async function resetGiteaPassword(cfg: Pick<GiteaProvisionConfig, 'apiUrl' | 'adminToken'>, login: string): Promise<string> {
+  const password = newGiteaPassword()
+  const res = await fetch(`${cfg.apiUrl}/api/v1/admin/users/${encodeURIComponent(login)}`, {
+    method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(12000), headers: admin(cfg),
+    body: JSON.stringify({ login_name: login, source_id: 0, password, must_change_password: false })
+  })
+  if (!res.ok) throw new Error(`Gitea password reset failed (${res.status}): ${await res.text().catch(() => '')}`)
+  return password
+}
+
+export class GiteaAuthError extends Error {}
+
+/** Deletes the member's token of this name; a token already gone is fine. */
+export async function deleteGiteaToken(apiUrl: string, login: string, password: string, name: string) {
+  const res = await fetch(`${apiUrl}/api/v1/users/${encodeURIComponent(login)}/tokens/${encodeURIComponent(name)}`, {
+    method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(12000), headers: basic(login, password)
+  })
+  if (res.status === 401) throw new GiteaAuthError('Gitea refused the member password')
+  if (!res.ok && res.status !== 404) throw new Error(`Gitea token deletion failed (${res.status})`)
+}
+
+/** A fresh access token for the member (Gitea mints tokens only for basic auth as the user), replacing one of the same name. */
+export async function mintGiteaToken(apiUrl: string, login: string, password: string, name: string): Promise<string> {
+  await deleteGiteaToken(apiUrl, login, password, name)
+  const res = await fetch(`${apiUrl}/api/v1/users/${encodeURIComponent(login)}/tokens`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000), headers: basic(login, password),
+    body: JSON.stringify({ name, scopes: FORGE_TOKEN_SCOPES })
+  })
+  if (res.status === 401) throw new GiteaAuthError('Gitea refused the member password')
+  if (res.status !== 201) throw new Error(`Gitea token creation failed (${res.status}): ${await res.text().catch(() => '')}`)
+  const body = await res.json() as { sha1?: string }
+  if (typeof body.sha1 !== 'string' || !body.sha1) throw new Error('Gitea token creation returned no token')
+  return body.sha1
+}

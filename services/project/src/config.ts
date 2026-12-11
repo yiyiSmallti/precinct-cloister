@@ -94,6 +94,9 @@ export function loadConfig(env = process.env) {
     wecomBotEnabled,
     wecomBotName,
     accessPublicUrl: (env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, ''),
+    // Where project reaches access server-side (the board's 邀请成员 page goes through it); defaults to the public URL.
+    accessUrl: (env.CLOISTER_ACCESS_URL ?? site?.accessUrl ?? env.CLOISTER_ACCESS_PUBLIC_URL ?? boardUrl ?? '').replace(/\/$/, ''),
+    // Members access lets manage directory invites besides org admins and directory.manage holders (as in access).
     directoryAdmins: (env.CLOISTER_MCP_DIRECTORY_ADMINS ?? '').split(',').map(id => id.trim()).filter(Boolean),
     preview
   }
