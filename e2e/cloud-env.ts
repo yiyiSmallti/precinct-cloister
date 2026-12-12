@@ -282,6 +282,8 @@ export async function startCloud(name: string, opts: {
         ...(opts.project ? { CLOISTER_PROJECT_URL: project } : {}),
         CLOISTER_BIZ_SIGNING_KEY: bizKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
         CONTAINERD_ADDRESS: process.env.CONTAINERD_ADDRESS ?? '/run/containerd/containerd.sock', CONTAINERD_NAMESPACE: namespace,
+        // Only the e2e image uses the scripted runner.
+        SANDBOX_CMD: process.env.SANDBOX_CMD ?? '/usr/local/bin/node /opt/cloister/runner.js',
         SANDBOX_ROOTFS: rootfs, CLOISTER_TASK_DIR: join(work, 'tasks'), CLOISTER_SECRETS_ROOT: secretsRoot,
         ORCHESTRATOR_MIGRATIONS: join(orchDir, 'migrations'),
         SANDBOX_DAILY_CMD: '/usr/local/bin/node /opt/cloister/daily-engine.js', CLOISTER_BOT_DIR: botDir, CLOISTER_DAILY_RUN_DIR: join(work, 'run'), BOTHOST_DAILY_ADDR: dailyHost

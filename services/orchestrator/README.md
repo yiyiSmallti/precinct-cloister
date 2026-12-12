@@ -21,7 +21,7 @@ GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orches
 | `CLOISTER_BIZ_SIGNING_KEY` / `_FILE` | 签 business_token 的 Ed25519 私钥（PKCS#8 PEM）；Gatehouse 与 Cloister API 用对应公钥校验 |
 | `CONTAINERD_ADDRESS` / `CONTAINERD_NAMESPACE` | 默认 `/run/containerd/containerd.sock` / `cloister` |
 | `SANDBOX_ROOTFS` | 沙盒根文件系统目录（Node + dsh + bundle + runner），只读挂载 |
-| `SANDBOX_CMD` | 沙盒入口，默认 `/usr/local/bin/node /opt/cloister/runner.js` |
+| `SANDBOX_CMD` | 沙盒入口，默认 `/usr/local/bin/node /opt/cloister/project-worker/session-runner.mjs` |
 | `SANDBOX_UID` / `SANDBOX_GID` | 沙盒用户，默认 1000 |
 | `CLOISTER_TASK_DIR` | 任务工作区与 home 的宿主目录，默认 `/var/lib/cloister/tasks` |
 | `CLOISTER_SECRETS_ROOT` | 令牌文件目录，须在 tmpfs 上，默认 `/dev/shm/cloister` |
