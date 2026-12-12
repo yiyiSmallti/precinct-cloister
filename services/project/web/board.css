@@ -587,6 +587,7 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
 /* 邀请成员 */
 .invite-form { display: grid; gap: 14px; }
 .invite-form .field small.help { font-size: 12px; font-weight: 400; color: var(--ink3); }
+.invite-account-pick { display: grid; gap: 8px; }
 .invite-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .invite-form .form-actions { display: flex; gap: 8px; padding-top: 2px; }
 .invite-result:empty { display: none; }

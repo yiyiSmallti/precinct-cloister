@@ -72,4 +72,53 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
   assert.equal((await call('GET', '/v1/project/web/directory/invites', {})).statusCode, 401)
   const noHeader = await board.inject({ method: 'GET', url: '/v1/project/web/directory/invites', headers: boss })
   assert.equal(noHeader.statusCode, 403)
+
+  // Existing active member without any approved device is listed as invitable and can be invited, picked up, and joined.
+  await t.db.query("INSERT INTO users(org_user_id, display_name, department) VALUES ('webonly', '网页成员', '产品')")
+  const cand1 = await call('GET', '/v1/project/web/directory/members?invitable=1', boss)
+  assert.equal(cand1.statusCode, 200, cand1.body)
+  const members1 = JSON.parse(cand1.body).members
+  assert.deepEqual(members1, [{ org_user_id: 'webonly', display_name: '网页成员', department: '产品', has_open_invite: false }])
+  assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'WEBONLY', display_name: '大小写冲突' })).statusCode, 409)
+  assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'plain', display_name: '已有设备' })).statusCode, 409)
+  const existingInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'webonly', display_name: '网页成员', department: '产品' })
+  assert.equal(existingInv.statusCode, 201, existingInv.body)
+  const existingId = JSON.parse(existingInv.body).invite_id
+  const cand2 = await call('GET', '/v1/project/web/directory/members?invitable=1', boss)
+  assert.equal(JSON.parse(cand2.body).members[0].has_open_invite, true)
+  assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'webonly', display_name: '网页成员' })).statusCode, 409)
+
+  // Pickup and redeem the invite for the existing deviceless member.
+  const pickupPage = await access.inject({ method: 'GET', url: `/v1/access/directory/pickup?invite=${existingId}`, headers: boss })
+  assert.equal(pickupPage.statusCode, 200, pickupPage.body)
+  const csrf = /name="csrf" value="([^"]+)"/.exec(pickupPage.body)?.[1]
+  assert.ok(csrf)
+  const picked = await access.inject({
+    method: 'POST', url: '/v1/access/directory/pickup',
+    headers: { ...boss, origin: BOARD, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ invite: existingId, csrf }).toString()
+  })
+  assert.equal(picked.statusCode, 200, picked.body)
+  const code = /<code>([A-Z0-9]{4}(?:-[A-Z0-9]{4}){4})<\/code>/.exec(picked.body)?.[1]
+  assert.ok(code)
+  const joined = await access.inject({
+    method: 'POST', url: '/v1/access/join',
+    payload: { invite_code: code, device: { name: 'webonly-mac', platform: 'macos' } }
+  })
+  assert.equal(joined.statusCode, 200, joined.body)
+  assert.equal(JSON.parse(joined.body).org_user_id, 'webonly')
+
+  // Race takeover protection: a new-account invite still fails pickup if a user is created after the invite.
+  const raceInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'raceuser', display_name: 'Race' })
+  assert.equal(raceInv.statusCode, 201, raceInv.body)
+  const raceId = JSON.parse(raceInv.body).invite_id
+  const racePage = await access.inject({ method: 'GET', url: `/v1/access/directory/pickup?invite=${raceId}`, headers: boss })
+  const raceCsrf = /name="csrf" value="([^"]+)"/.exec(racePage.body)?.[1]
+  await t.db.query("INSERT INTO users(org_user_id, display_name) VALUES ('raceuser', 'Late')")
+  const racePick = await access.inject({
+    method: 'POST', url: '/v1/access/directory/pickup',
+    headers: { ...boss, origin: BOARD, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ invite: raceId, csrf: raceCsrf! }).toString()
+  })
+  assert.equal(racePick.statusCode, 409)
 })

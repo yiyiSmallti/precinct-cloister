@@ -159,11 +159,22 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
 
   app.get(INTERNAL + '/members', async req => {
     await internalActor(req)
-    const query = req.query as { limit?: unknown; after?: unknown }
+    const query = req.query as { limit?: unknown; after?: unknown; invitable?: unknown }
     const count = limit(query.limit)
     const after = query.after ?? null
     if (after !== null && (typeof after !== 'string' || !after || after.length > 128 || after.includes('\u0000')))
       throw new HttpError(400, 'invalid_request', 'invalid member cursor')
+    if (query.invitable === '1' || query.invitable === 'true') {
+      const rows = (await db.query(`SELECT u.org_user_id, u.display_name, u.department,
+          EXISTS (SELECT 1 FROM org_invites i WHERE lower(i.org_user_id) = lower(u.org_user_id)
+            AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS has_open_invite
+        FROM users u
+        WHERE u.left_at IS NULL AND ($1::text IS NULL OR u.org_user_id > $1)
+          AND NOT (lower(u.org_user_id) = ANY($3::text[]))
+          AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
+        ORDER BY u.org_user_id LIMIT $2`, [after, count + 1, [...reserved]])).rows
+      return { members: rows.slice(0, count), ...(rows.length > count ? { next_after: rows[count - 1].org_user_id } : {}) }
+    }
     const rows = (await db.query(`SELECT u.org_user_id, u.display_name FROM users u
       WHERE u.left_at IS NULL AND ($1::text IS NULL OR u.org_user_id > $1)
         AND (EXISTS (SELECT FROM devices d WHERE d.org_user_id=u.org_user_id AND d.state='approved')
@@ -231,7 +242,15 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
         const claimed = await c.query(`UPDATE org_invites i SET code_hash=$3, directory_claimed_at=now()
           WHERE i.invite_id=$1 AND i.created_by=$2 AND i.directory_managed AND i.directory_claimed_at IS NULL
             AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
-            AND NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.org_user_id) = lower(i.org_user_id)) RETURNING i.org_user_id`,
+            AND NOT EXISTS (
+              SELECT 1 FROM users u WHERE lower(u.org_user_id) = lower(i.org_user_id)
+                AND NOT (
+                  u.org_user_id = i.org_user_id
+                  AND u.left_at IS NULL
+                  AND u.created_at < i.created_at
+                  AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
+                )
+            ) RETURNING i.org_user_id`,
         [id, actor, sha256(normalizeInvite(code))])
         if (!claimed.rowCount) throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
         await audit(c, { origin: 'access', actor, action: 'invite.pickup', resource: `invite:${id}`, on_behalf_of: claimed.rows[0].org_user_id })

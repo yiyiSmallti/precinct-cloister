@@ -327,15 +327,17 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     try { out = await tx(db, async c => {
       await lockInviteIdentity(c, member.userid)
       let directoryInvite = false
+      let inviteCreatedAt: unknown
       if (inviteHash) {
         // Taken here, in the transaction: two joins with one code cannot both pass (the second waits on the row and
         // then finds it used), and anything below that refuses the join rolls this back.
         const used = await c.query(`UPDATE org_invites SET used_at = now(), used_by_device = $2
           WHERE code_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
-          AND (NOT directory_managed OR directory_claimed_at IS NOT NULL) RETURNING invite_id, directory_managed`, [inviteHash, deviceId])
+          AND (NOT directory_managed OR directory_claimed_at IS NOT NULL) RETURNING invite_id, directory_managed, created_at`, [inviteHash, deviceId])
         if (!used.rowCount) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
         inviteId = used.rows[0].invite_id
         directoryInvite = used.rows[0].directory_managed
+        inviteCreatedAt = used.rows[0].created_at
         if (directoryInvite && cfg.directoryAdmins?.some(id => id.toLowerCase() === member.userid.toLowerCase()))
           throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
       }
@@ -357,11 +359,21 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       if (enrollment) {
         // The member exists already; an enrollment never creates or renames one.
       } else if (directoryInvite) {
-        // A delegated invite can only register a new account, even if a native join races with redemption.
-        const created = await c.query(`INSERT INTO users(org_user_id, display_name, department)
-          SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(org_user_id) = lower($1))
-          ON CONFLICT (org_user_id) DO NOTHING RETURNING org_user_id`, identity)
-        if (!created.rowCount) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+        // A delegated invite registers a new account, or joins an existing active account that already existed before
+        // the invite was created and has no approved device yet (never allowing a case-collision or race takeover).
+        const existing = (await c.query(`SELECT u.org_user_id, u.left_at,
+            u.created_at < $2::timestamptz AS existed_before,
+            EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved') AS has_device
+          FROM users u WHERE lower(u.org_user_id) = lower($1) LIMIT 1`, [member.userid, inviteCreatedAt])).rows[0]
+        if (existing) {
+          const ok = existing.org_user_id === member.userid && existing.left_at === null && !existing.has_device && existing.existed_before
+          if (!ok) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+        } else {
+          const created = await c.query(`INSERT INTO users(org_user_id, display_name, department)
+            SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM users WHERE lower(org_user_id) = lower($1))
+            ON CONFLICT (org_user_id) DO NOTHING RETURNING org_user_id`, identity)
+          if (!created.rowCount) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
+        }
       } else if (wecomJoin) {
         await c.query(`INSERT INTO users(org_user_id, display_name, department, wecom_userid, wecom_name, wecom_bound_at)
           VALUES ($1, $2, $3, $4, $5, now())
