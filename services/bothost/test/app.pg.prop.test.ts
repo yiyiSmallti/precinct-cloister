@@ -490,3 +490,20 @@ test('a project task dispatched from the device resumes through the project endp
     assert.deepEqual(calls.filter(c => c.url.startsWith('/v1/leases/')).map(c => c.url), [], `${what}: no workspace lease is touched`)
   }), { numRuns: 33 })
 })
+
+test('a plan button reports once without sending a second human message; other ticket buttons still follow up', { skip: skipWithoutPg }, async () => {
+  const { u, devs } = await withDevices(1, 0)
+  for (const kind of ['confirm', 'reject', 'later', 'ordinary']) {
+    const message = { id: 'out_' + kind, ticketId: 't1', channel: { source: 'client', thread: 'main', address: {} },
+      settlement: 'report', meta: kind === 'ordinary' ? {} : { plan: 't1' },
+      actions: [{ id: 'choice', kind: kind === 'ordinary' ? 'confirm' : kind, label: 'choice' }] }
+    await t.db.query('INSERT INTO bot_outbox(org_user_id, message_id, message) VALUES ($1, $2, $3)', [u, message.id, message])
+    for (let i = 0; i < 2; i++) {
+      const res = await app.inject({ method: 'POST', url: '/v1/bot/actions/choice', headers: orgAuth(u, devs[0]),
+        payload: { message_id: message.id, kind: message.actions[0].kind } })
+      assert.equal(res.statusCode, 204, res.body)
+    }
+    assert.equal((await t.db.query('SELECT 1 FROM bot_actions WHERE org_user_id = $1 AND message_id = $2 AND report', [u, message.id])).rowCount, 1)
+    assert.equal((await t.db.query('SELECT 1 FROM bot_triggers WHERE org_user_id = $1', [u])).rowCount, kind === 'ordinary' ? 1 : 0)
+  }
+})
