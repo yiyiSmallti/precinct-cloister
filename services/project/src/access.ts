@@ -70,17 +70,7 @@ export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, 
     if (!member) throw new Problem(401, 'web session expired or revoked')
     sub = member.org_user_id
   } else {
-    const claims = match && verifyOrgToken(key, match[1], Date.now())
-    if (!claims || claims.iss !== 'cloister' || claims.org_id !== org)
-      throw new Problem(401, 'invalid org_token')
-    const { rows } = await q.query(
-      `SELECT d.state FROM devices d JOIN users u USING(org_user_id)
-    WHERE d.device_id=$1 AND u.org_user_id=$2 AND u.left_at IS NULL`,
-      [claims.device_id, claims.sub]
-    )
-    if (!rows[0] || ['revoked', 'rejected'].includes(rows[0].state))
-      throw new Problem(401, 'device or membership revoked')
-    if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
+    const claims = await approvedDevice(q, match?.[1], key, org)
     sub = claims.sub
   }
   await requireProjectsEnabled(q)
@@ -115,4 +105,19 @@ export function field(value: unknown, name: string, max = 16000) {
 export function obj(body: unknown): Record<string, any> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Problem(400, 'JSON object required')
   return body
+}
+
+export async function approvedDevice(q: Queryable, token: string | undefined, key: KeyObject, org: string) {
+  const claims = token && verifyOrgToken(key, token, Date.now())
+  if (!claims || claims.iss !== 'cloister' || claims.org_id !== org)
+    throw new Problem(401, 'invalid org_token')
+  const { rows } = await q.query(
+    `SELECT d.state FROM devices d JOIN users u USING(org_user_id)
+  WHERE d.device_id=$1 AND u.org_user_id=$2 AND u.left_at IS NULL`,
+    [claims.device_id, claims.sub]
+  )
+  if (!rows[0] || ['revoked', 'rejected'].includes(rows[0].state))
+    throw new Problem(401, 'device or membership revoked')
+  if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
+  return claims
 }

@@ -1,5 +1,5 @@
 import { boardPath, loginRefusalPath } from '@precinct/cloister-access/web-return'
-import { randomInt } from 'node:crypto'
+import { randomInt, type KeyObject } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -18,7 +18,7 @@ import { mappedIdentity, requireMemberAdmissionActive } from './browser-enrollme
 import { browserLogin, browserLoginRefusal, registerBrowserEnrollment } from './web-enrollment.ts'
 import { registerReceiverDownload } from './receiver-download.ts'
 import { startForgeLogin, finishForgeLogin, forgeCallback } from './web-gitea.ts'
-import { readCookie, SESSION_COOKIE, sessionToken, webMember } from './access.ts'
+import { approvedDevice, Problem, requireProjectsEnabled, readCookie, SESSION_COOKIE, sessionToken, webMember } from './access.ts'
 
 const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
@@ -30,7 +30,7 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 
-export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow, receiverAgentInstall = false) {
+export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flow, key: KeyObject, receiverAgentInstall = false) {
   const board = cfg.webBoardUrl
   if (!board) return
   // The installation prompt requires the Agent's MCP and package download to share an origin.
@@ -62,6 +62,29 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       .header('referrer-policy', 'no-referrer')
       .header('cache-control', 'no-cache')
       .send(files[name])
+
+  // Only a native device token can start this session. A browser cookie cannot renew itself.
+  app.post('/v1/project/web/device-session', async (req, reply) => {
+    const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]
+    const session = secret('wbs')
+    await tx(db, async c => {
+      const { sub, device_id } = await approvedDevice(c, token, key, cfg.orgId)
+      await requireProjectsEnabled(c)
+      // Serialize issuance with leave and device revocation, then recheck the binding.
+      await c.query('SELECT FROM users WHERE org_user_id=$1 FOR UPDATE', [sub])
+      const issued = await c.query(`INSERT INTO web_sessions
+        (session_hash, org_user_id, expires_at, enrollment_device_id, web_auth_method)
+        SELECT $1, u.org_user_id, now() + make_interval(secs => $3), d.device_id, 'device'
+        FROM users u JOIN devices d USING(org_user_id)
+        WHERE u.org_user_id=$2 AND u.left_at IS NULL AND d.device_id=$4 AND d.state='approved'
+          AND ${webAdmissionDecisionAllows('u.org_user_id')}`,
+        [sha256(session), sub, SESSION_TTL_S, device_id])
+      if (!issued.rowCount) throw new Problem(403, 'web access denied')
+      await audit(c, { origin: 'project', actor: sub, action: 'web.session_start', resource: 'device:' + device_id })
+    })
+    cookie(reply, session, SESSION_TTL_S)
+    return reply.header('cache-control', 'no-store').code(204).send()
+  })
 
   app.get('/board', (_req, reply) => reply.redirect('/board/', 302))
   // 接入 Agent used to be a page of its own; it is a view of the board now.

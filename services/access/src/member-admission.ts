@@ -145,6 +145,7 @@ export const authorizedWebSession = `(${webAdmissionDecisionAllows('s.org_user_i
     (s.web_auth_method IS NULL OR s.web_auth_method IN ('gitea', 'wecom') OR (s.web_auth_method='legacy' AND ${approvedSessionDevice}))
     AND EXISTS (SELECT FROM member_admissions a WHERE a.org_user_id=s.org_user_id AND a.state='approved'
       AND a.approval_id=s.member_approval_id AND ${currentGeneration})
+  WHEN s.web_auth_method='device' THEN s.enrollment_device_id IS NOT NULL AND ${approvedSessionDevice}
   WHEN s.web_auth_method='wecom' THEN ${approvedSessionDevice}
   WHEN s.web_auth_method IS NULL THEN ${approvedSessionDevice}
     AND (NOT EXISTS (SELECT FROM member_admission_baseline)
