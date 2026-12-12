@@ -2,7 +2,8 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Db } from '@precinct/cloister-access/db'
 import { tx } from '@precinct/cloister-access/db'
-import { member, Problem } from './access.ts'
+import { audit } from '@precinct/cloister-access/audit'
+import { member, obj, Problem } from './access.ts'
 import { digest, GiteaClient, humanGiteaAction, slug } from './gitea-client.ts'
 import type { GiteaConfig } from './gitea-client.ts'
 import { registerReleaseReads } from './releases.ts'
@@ -37,8 +38,40 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
   })
   app.get('/v1/project/gitea/oauth/callback', async () => { throw humanGiteaAction() })
   app.post('/v1/projects/:project/repos', async (req) => {
-    await member(db, slug((req.params as any).project), await authenticate(req), true)
-    throw humanGiteaAction()
+    const project = slug((req.params as any).project)
+    const actor = await authenticate(req)
+    await member(db, project, actor, true)
+    const b = obj(req.body)
+    const owner = slug(b.owner), repo = owner + '/' + slug(b.repo)
+    const reviewer = b.reviewer ? slug(b.reviewer) : null
+    // Link an existing private repository locally. Never create hooks, grant access
+    // or push with the service account. A login alone is not proof of ownership.
+    const identity = [...(config.reviewAuthors ?? [])].find(([, u]) => u.member === actor && u.login === owner)
+    if (!identity) throw new Problem(403, '只能绑定本人已关联的 Gitea 账号名下的仓库')
+    const res = await client.response('/repos/' + repo)
+    if (!res.ok) {
+      await res.body?.cancel()
+      if ([403, 404].includes(res.status))
+        throw new Problem(403, '请核对仓库名称，并在 Gitea 给 ' + config.bot + ' 添加只读权限')
+      throw new Problem(502, 'Gitea 仓库查询失败')
+    }
+    const upstream = await res.json()
+    if (upstream?.owner?.id !== identity[0] || upstream.owner.login !== owner ||
+        upstream.full_name !== repo || !Number.isSafeInteger(upstream.id) || upstream.id <= 0 ||
+        upstream.private !== true || upstream.archived !== false || upstream.mirror !== false ||
+        upstream.permissions?.pull !== true)
+      throw new Problem(403, '仅支持绑定本人名下可读、未归档的私有非镜像仓库')
+    return tx(db, async c => {
+      await c.query('SELECT id FROM projects WHERE id=$1 FOR UPDATE', [project])
+      await member(c, project, actor, true)
+      const linked = await c.query(
+        `INSERT INTO project_repos(project_id,repo,upstream_id,reviewer)
+         VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING repo,reviewer`,
+        [project, repo, upstream.id, reviewer])
+      if (!linked.rowCount) throw new Problem(409, '该仓库已绑定，请刷新项目')
+      await audit(c, { origin: 'project', actor, action: 'project.repo.bind', resource: 'project:' + project, reason: repo })
+      return linked.rows[0]
+    })
   })
   gitRoutes(app, client)
   app.get('/v1/projects/:project/repos/:owner/:name/branch', async (req) => {
