@@ -89,6 +89,10 @@ services:
       GITEA_URL: https://xjrckj.com:18081/gitea
       GITEA_PUBLIC_URL: https://xjrckj.com:18081/gitea
       GITEA_BOT: cloister-forge
+      GITEA_REPO_CI_LOGIN: workbench-ci
+      GITEA_REPO_CI_UID: "2"
+      GITEA_REPO_REVIEWER_LOGIN: codex
+      GITEA_REPO_REVIEWER_UID: "3"
       GITEA_READONLY_PAT_FILE: /run/cloister/forge/readonly-pat
       GITEA_TOKEN_KEY_FILE: /run/cloister/gitea-token-key
       CLOISTER_WEB_LOGIN_PROVIDER: gitea
