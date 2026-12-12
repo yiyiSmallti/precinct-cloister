@@ -13,10 +13,16 @@ export function installGatewayFetch(socketPath, tokenPath) {
     if (url.origin !== origin || !url.pathname.startsWith('/gatehouse/v1/')) {
       throw new TypeError('Project Worker HTTP requests must use its Gatehouse route')
     }
+    // The loopback bridge reads exactly Content-Length bytes. Node would send a
+    // piped Request as chunked, which the bridge interprets as an empty prompt.
+    const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined
     const token = (await readFile(tokenPath, 'utf8')).trim()
     if (!token) throw new Error('The sandbox gateway token is unavailable')
     const headers = new Headers(request.headers)
     headers.delete('x-api-key')
+    headers.delete('transfer-encoding')
+    headers.delete('content-length')
+    if (body) headers.set('content-length', String(body.length))
     headers.set('authorization', `Bearer ${token}`)
 
     return new Promise((resolve, reject) => {
@@ -37,11 +43,7 @@ export function installGatewayFetch(socketPath, tokenPath) {
         resolve(new Response(noBody ? null : Readable.toWeb(incoming), { status, statusText, headers }))
       })
       outgoing.on('error', reject)
-      if (!request.body) { outgoing.end(); return }
-      const body = Readable.fromWeb(request.body)
-      outgoing.on('close', () => body.destroy())
-      body.on('error', error => outgoing.destroy(error))
-      body.pipe(outgoing)
+      outgoing.end(body)
     })
   }
 }

@@ -86,7 +86,10 @@ const gateway = createServer(async (req, res) => {
     assert.equal(req.method, 'POST')
     assert.equal(req.url, '/gatehouse/v1/messages')
     let body = ''
+    req.setEncoding('utf8')
     for await (const chunk of req) body += chunk
+    assert.equal(req.headers['transfer-encoding'], undefined)
+    assert.equal(req.headers['content-length'], String(Buffer.byteLength(body)))
     const request = JSON.parse(body)
     assert(request.tools?.some(tool => tool.name === 'orchestrator_report'))
     const messages = request.messages.flatMap(message => message.content)
