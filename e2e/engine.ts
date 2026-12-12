@@ -11,6 +11,7 @@ export const hostToken = (serviceToken: string, user: string, runner: string, or
 }
 
 export class Engine {
+  handler?: (method: string, params: any) => Promise<unknown> | undefined
   sock: net.Socket
   /** Requests the host made, in order. */
   got: any[] = []
@@ -32,6 +33,12 @@ export class Engine {
         if (f.method) {
           this.got.push(f)
           if (this.mute.has(f.method)) continue
+          const job = this.handler?.(f.method, f.params)
+          if (job) {
+            job.then(result => this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, result }) + '\n'),
+              err => this.sock.write(JSON.stringify({ jsonrpc: '2.0', id: f.id, error: { code: -32020, message: err.message } }) + '\n'))
+            continue
+          }
           const result = f.method === 'source.deliver' ? { accepted: true, duplicate: false }
             : f.method === 'action.settled' ? { applied: f.params?.kind === 'confirm' }
             : f.method === 'plan.update' ? { applied: true } : { ok: true }

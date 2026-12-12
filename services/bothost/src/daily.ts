@@ -800,6 +800,14 @@ export class DailyHost {
         })
         return { status: 'sent' }
       }
+      case 'issue.suggest': {
+        const caps = await this.orgCaps()
+        if (!caps.project_read || !caps.issues_propose || !this.d.projectAs)
+          throw new RpcError(E.unsupported, 'the org bot may not suggest issue plans')
+        return this.d.projectAs('POST', '/internal/v1/project/advice', {
+          issue_id: p.issue_id, project_id: p.project_id, generation: p.generation, event_id: p.event_id, text: p.text
+        })
+      }
       case 'project.read': {
         // ADR 0008: read-only board views, forwarded to services/project. Content is untrusted external data.
         if (!(await this.orgCaps()).project_read || !this.d.projectAs) throw new RpcError(E.unsupported, 'the org bot may not read the project')

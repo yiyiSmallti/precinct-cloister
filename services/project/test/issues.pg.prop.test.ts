@@ -122,7 +122,7 @@ test('the CI board view pages through every PR record exactly once, by issue and
     }), { numRuns: 30 })
 })
 
-test('a sub-Issue an engine proposes keeps the dispatch\'s repository, and whoever confirms it becomes its creator (B133)', { skip: skipWithoutPg }, async () => {
+test('a sub-Issue an engine proposes keeps the dispatch\'s repository, and the authorized confirmer becomes its creator (B133)', { skip: skipWithoutPg }, async () => {
   await fc.assert(fc.asyncProperty(fc.constantFrom('code', 'file'), fc.constantFrom('owner', 'dev', 'qa'), async (kind, confirmer) => {
     const parent = await issue({ kind, ticket: true })
     const r = await app.inject({ method: 'POST', url: '/internal/v1/project/propose', headers: { authorization: `Bearer ${SVC}` },
@@ -130,10 +130,16 @@ test('a sub-Issue an engine proposes keeps the dispatch\'s repository, and whoev
     assert.equal(r.statusCode, 201, r.body)
     const child = r.json().proposalId
     assert.equal((await row(child)).repo, kind === 'code' ? REPO : null, 'the sub-Issue delivers into the same repository')
-    const c = await app.inject({ method: 'POST', url: `/v1/projects/p1/issues/${child}/confirm`, headers: { authorization: as(confirmer) }, payload: {} })
+    const confirm = (user: string) => app.inject({ method: 'POST', url: `/v1/projects/p1/issues/${child}/confirm`, headers: { authorization: as(user) }, payload: {} })
+    if (confirmer !== 'owner') {
+      assert.equal((await confirm(confirmer)).statusCode, 403)
+      assert.equal((await row(child)).state, 'proposed')
+      assert.deepEqual(await offers(child), [])
+    }
+    const c = await confirm('owner')
     assert.ok(c.statusCode < 300, c.body)
     const after = await row(child)
-    assert.equal(after.creator, confirmer, 'the confirming member owns it')
+    assert.equal(after.creator, 'owner', 'the confirming member owns it')
     assert.equal(after.proposed_by, 'engine:dev', 'who proposed it is kept')
   }), { numRuns: 12 })
 })

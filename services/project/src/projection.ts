@@ -77,6 +77,7 @@ async function reserveFileReport(c: Client, i: Issue, a: any) {
 // Revisit the last consumed aggregate after retiring a pre-upgrade checkpoint: the
 // previous projector could already have marked the next ready seen while its slot was busy.
 export async function reconcileFileCheckpoint(c: Client, i: Issue) {
+  if (!i.assignee) return
   const cursor = (await c.query('SELECT last_seq FROM project_bot_cursor WHERE org_user_id=$1', [i.assignee]))
     .rows[0]
   const t = cursor && i.ticket_id && (await latest(c, i.assignee, 'ticket', i.ticket_id, cursor.last_seq))

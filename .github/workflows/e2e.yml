@@ -151,6 +151,11 @@ jobs:
         run: npm run e2e:c8
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: Department assignment, org comment, Index plan revision and approval
+        if: always()
+        run: node e2e/issue-workflow.mjs
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: Asking the person a yes or no for the engine (a click on a device or on WeCom reaches the engine as action.settled)
         if: always()
         run: npm run e2e:confirm

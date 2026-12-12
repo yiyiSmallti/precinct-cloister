@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { tx, type Db, type Queryable } from '@precinct/cloister-access/db'
 import { latestBotRecord } from '@precinct/cloister-access/bot-record'
+import { snapshot } from '@precinct/cloister-access/policy'
 import { sha256 } from '@precinct/cloister-access/crypto'
 import type { ProjectCommand, ProjectCommandResult, ProjectTaskInput, ProjectTaskLaunch, ProjectTaskStop } from '../../../contracts/generated/ts/api.js'
 import { ORG_BOT, type BotApi } from './bot.ts'
@@ -101,6 +102,30 @@ async function ensureTicket(q: Queryable, dispatch: Dispatch, ticketId: string) 
 export function registerProject(app: FastifyInstance, { cfg, db, bot, orch, syncAs, body, deviceAuth, serviceAuth, validateTask }: Deps) {
   const dispatchByTrigger = async (q: Queryable, triggerId: string): Promise<Dispatch | undefined> =>
     (await q.query('SELECT * FROM bot_project_dispatches WHERE trigger_id = $1', [triggerId])).rows[0]
+
+  // Advisory only. Never create a member dispatch or reserve a worker here.
+  app.post('/internal/v1/bot/project/advice', async (req) => {
+    serviceAuth(req)
+    const b = (req.body ?? {}) as Record<string, unknown>
+    const caps = (await snapshot(db, cfg.orgId, {})).rules?.daily_bot?.org_caps ?? {}
+    if (caps.project_read === false || caps.issues_propose === false) return { skipped: true }
+    return tx(db, async q => {
+      const issue = (await q.query(
+        `SELECT id,project_id,generation,title,body,kind,created_at FROM issues
+         WHERE id=$1 AND project_id=$2 AND generation=$3 AND assignee IS NULL AND state IN ('pending','blocked')`,
+        [b.issue_id, b.project_id, b.generation])).rows[0]
+      if (!issue || typeof b.event_id !== 'string') return { skipped: true }
+      await bot.route(q, ORG_BOT, {
+        id: 'trg_orgproj_' + sha256(b.event_id).slice(0, 32), source: 'project',
+        threads: [{ source: 'project', id: issueKey(issue.id) }],
+        actor: { source: 'project', id: 'project' }, human: false, at: new Date(issue.created_at).toISOString(),
+        text: JSON.stringify({ title: issue.title, body: issue.body, deliverable: issue.kind }),
+        meta: { cloisterSource: 'project', kind: 'issue.created', event_id: b.event_id,
+          project_id: issue.project_id, issue_id: issue.id, generation: issue.generation }
+      })
+      return { queued: true }
+    })
+  })
 
   app.post('/internal/v1/bot/project', async (req, reply) => {
     serviceAuth(req)
