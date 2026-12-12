@@ -14,6 +14,8 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { after, before, test } from 'node:test'
 import fc from 'fast-check'
+import { TokenSigner } from '../../access/src/crypto.ts'
+let signer: TokenSigner
 import { freshDb, skipWithoutPg, type TestDb } from '../../access/test/pg-harness.ts'
 
 const ORG = 'org_prop', ADMIN = 'admin-token-for-tests', BOARD = 'http://board.test', ACCESS = 'http://access.test'
@@ -31,6 +33,7 @@ before(async () => {
   await ensureEdition(t.db)
   const keys = generateKeyPairSync('ed25519')
   const signingKeyPem = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  signer = new TokenSigner(signingKeyPem)
   const wecom = {
     authorizeUrl: (_mode: string, _redirect: string, state: string) => `https://wecom.test/authorize?state=${state}`,
     memberFromCode: async (code: string) => ({ userid: code, name: code, department: '' })
@@ -165,4 +168,18 @@ test('without the web board configured, no session cookie authenticates; with it
     if (!live) await t.db.query('UPDATE web_sessions SET revoked_at = now() WHERE org_user_id = $1', [u])
     assert.equal(await signedIn(b, configured ? board : noBoard), configured && live)
   }), { numRuns: 20 })
+})
+
+test('device session ends when its device is revoked even with a second approved device', { skip: skipWithoutPg }, async () => {
+  const { u, ids } = await member(2)
+  const now = Math.floor(Date.now() / 1000)
+  const token = signer.sign({ iss: 'cloister', org_id: ORG, sub: u, device_id: ids[0],
+    iat: now, exp: now + 60, jti: 'test', policy_version: 1 })
+  const b = new Browser()
+  const r = await board.inject({ method: 'POST', url: '/v1/project/web/device-session', headers: { authorization: 'Bearer ' + token } })
+  assert.equal(r.statusCode, 204, r.body)
+  b.take(r)
+  assert.ok(await signedIn(b))
+  await t.db.query("UPDATE devices SET state='revoked' WHERE device_id=$1", [ids[0]])
+  assert.equal(await signedIn(b), false)
 })

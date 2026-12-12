@@ -828,7 +828,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
   })
   registerFileReads(app, db, cfg, user)
   registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
-  registerWeb(app, db, cfg, flow, receiverAgentInstall)
+  registerWeb(app, db, cfg, flow, key, receiverAgentInstall)
   return app
 }
 
