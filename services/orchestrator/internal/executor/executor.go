@@ -11,6 +11,7 @@ import (
 
 // Tier resource limits (SPEC 3.4 resource tiers, via cgroups).
 type Resources struct {
+	CPU         int
 	MemoryBytes int64
 	CPUShares   uint64
 	Pids        int64
@@ -18,8 +19,8 @@ type Resources struct {
 
 var Tiers = map[string]Resources{
 	"daily":    {MemoryBytes: 512 << 20, CPUShares: 256, Pids: 256},
-	"standard": {MemoryBytes: 2 << 30, CPUShares: 1024, Pids: 1024},
-	"large":    {MemoryBytes: 8 << 30, CPUShares: 4096, Pids: 4096},
+	"standard": {CPU: 1, MemoryBytes: 2 << 30, CPUShares: 1024, Pids: 1024},
+	"large":    {CPU: 4, MemoryBytes: 8 << 30, CPUShares: 4096, Pids: 4096},
 }
 
 // RunSpec describes one sandbox run.

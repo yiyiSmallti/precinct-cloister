@@ -53,6 +53,18 @@ export interface CloisterContractsV1SharedDefinitions {
 }
 /**
  * This interface was referenced by `CloisterContractsV1SharedDefinitions`'s JSON-Schema
+ * via the `definition` "cloud_environment".
+ */
+export interface CloudEnvironment {
+  name: string
+  cpu: number
+  memory_gib: number
+  runtime: 'index' | 'dsh'
+  model: string
+  effort: '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+}
+/**
+ * This interface was referenced by `CloisterContractsV1SharedDefinitions`'s JSON-Schema
  * via the `definition` "package_ref".
  */
 export interface PackageRef {

@@ -150,6 +150,9 @@ func validate(sp *spec.TaskSpec) error {
 	if _, ok := executor.Tiers[sp.Executor.Tier]; !ok {
 		return bad("executor.tier must be standard, large or daily")
 	}
+	if _, err := resources(sp); err != nil {
+		return err
+	}
 	if sp.WorkspaceSource.Kind != "sync" || sp.WorkspaceSource.WorkspaceID != sp.WorkspaceID || sp.WorkspaceSource.Revision < 0 {
 		return bad("workspace_source must be {kind: sync} for the task's own workspace (snapshots are resumed with resume)")
 	}
@@ -234,6 +237,10 @@ func (m *Manager) Launch(ctx context.Context, sp spec.TaskSpec, returnTo *spec.H
 // start prepares a run (workspace, session, tokens, gateway) and starts the sandbox. Caller holds the task lock.
 func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot) (err error) {
 	sp := &t.Spec
+	res, err := resources(sp)
+	if err != nil {
+		return err
+	}
 	t.Run++
 	r := &run{id: fmt.Sprintf("%s-r%d", t.TaskID, t.Run)}
 	r.dir = filepath.Join(m.cfg.TaskDir, r.id)
@@ -244,7 +251,9 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		if err != nil {
 			// A sandbox that was created but not registered would otherwise keep running unreachable.
 			if r.h != nil {
-				_ = r.h.Stop(context.Background(), 0)
+				if stopErr := r.h.Stop(context.Background(), 0); stopErr != nil {
+					err = errors.Join(err, stopErr)
+				}
 			}
 			m.teardown(r, true)
 			if previousProjectTask != nil {
@@ -284,6 +293,9 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	taskInfo := map[string]any{
 		"task_id": t.TaskID, "ticket_id": sp.TicketID, "session_id": t.SessionID, "prompt": sp.Prompt, "attachments": sp.Attachments,
 		"profile": sp.Profile, "dsh_version": sp.DshVersion, "resumed": snap != nil, "data_class": sp.DataClass,
+	}
+	if sp.CloudEnvironment != nil {
+		taskInfo["cloud_environment"] = sp.CloudEnvironment
 	}
 	if sp.Project != nil {
 		taskInfo["project"], taskInfo["run"], taskInfo["base_revision"] = sp.Project, t.Run, t.BaseRev
@@ -365,7 +377,7 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	}
 	r.h, err = m.ex.Run(ctx, executor.RunSpec{
 		ID: r.id, Args: args, Env: env, WorkspaceDir: ws, HomeDir: home, SecretsDir: r.secrets, SocketDir: sock, PreviewDir: previewDir, CodeWrapper: wrapper,
-		BeforeStart: beforeStart, Resources: executor.Tiers[sp.Executor.Tier], UID: m.cfg.UID, GID: m.cfg.GID,
+		BeforeStart: beforeStart, Resources: res, UID: m.cfg.UID, GID: m.cfg.GID,
 	})
 	if err != nil {
 		return err
@@ -377,7 +389,14 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 	}
 	m.setRun(t.TaskID, r)
 	if snap == nil {
-		m.emit(t, spec.Event{Type: "started", Summary: fmt.Sprintf("sandbox started on revision %d (%s)", t.BaseRev, sp.Executor.Tier)})
+		label := sp.Executor.Tier
+		if env := sp.CloudEnvironment; env != nil {
+			label = fmt.Sprintf("%d 核 %d GiB · %s · %s", env.CPU, env.MemoryGiB, env.Runtime, env.Model)
+			if env.Effort != "" {
+				label += " · " + env.Effort
+			}
+		}
+		m.emit(t, spec.Event{Type: "started", Summary: fmt.Sprintf("sandbox started on revision %d (%s)", t.BaseRev, label)})
 	} else {
 		m.emit(t, spec.Event{Type: "resumed", Summary: fmt.Sprintf("resumed from snapshot %s", snap.SnapshotID), SnapshotID: snap.SnapshotID})
 	}
@@ -747,7 +766,10 @@ func (m *Manager) Cancel(ctx context.Context, taskID string) (*store.Task, error
 	}
 	if r := m.getRun(taskID); r != nil && !r.stopping {
 		r.stopping = true
-		_ = r.h.Stop(context.Background(), m.cfg.StopGrace)
+		if err := r.h.Stop(context.Background(), m.cfg.StopGrace); err != nil {
+			r.stopping = false
+			return nil, err
+		}
 		m.teardown(r, true)
 		m.setRun(taskID, nil)
 		m.handBack(ctx, t)

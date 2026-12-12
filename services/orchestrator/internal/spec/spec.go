@@ -4,28 +4,38 @@ package spec
 
 import "time"
 
+type CloudEnvironment struct {
+	Name      string `json:"name"`
+	CPU       int    `json:"cpu"`
+	MemoryGiB int    `json:"memory_gib"`
+	Runtime   string `json:"runtime"`
+	Model     string `json:"model"`
+	Effort    string `json:"effort"`
+}
+
 // TaskSpec is the bothost → orchestrator contract (task-spec.schema.json).
 type TaskSpec struct {
-	TaskID          string          `json:"task_id"`
-	TicketID        string          `json:"ticket_id,omitempty"`
-	OrgID           string          `json:"org_id"`
-	OrgUserID       string          `json:"org_user_id"`
-	WorkspaceID     string          `json:"workspace_id"`
-	LeaseToken      string          `json:"lease_token"`
-	Executor        ExecutorRef     `json:"executor"`
-	Profile         string          `json:"profile"`
-	DshVersion      string          `json:"dsh_version"`
-	WorkspaceSource WorkspaceSource `json:"workspace_source"`
-	SessionID       string          `json:"session_id,omitempty"`
-	Prompt          string          `json:"prompt"`
-	Attachments     []FileRef       `json:"attachments,omitempty"`
-	MandateRef      map[string]any  `json:"mandate_ref"`
-	EnvPolicy       string          `json:"env_policy"`
-	Tokens          Tokens          `json:"tokens"`
-	Limits          Limits          `json:"limits"`
-	DataClass       string          `json:"data_class"`
-	CreatedAt       string          `json:"created_at,omitempty"`
-	Project         *ProjectTask    `json:"project,omitempty"`
+	CloudEnvironment *CloudEnvironment `json:"cloud_environment,omitempty"`
+	TaskID           string            `json:"task_id"`
+	TicketID         string            `json:"ticket_id,omitempty"`
+	OrgID            string            `json:"org_id"`
+	OrgUserID        string            `json:"org_user_id"`
+	WorkspaceID      string            `json:"workspace_id"`
+	LeaseToken       string            `json:"lease_token"`
+	Executor         ExecutorRef       `json:"executor"`
+	Profile          string            `json:"profile"`
+	DshVersion       string            `json:"dsh_version"`
+	WorkspaceSource  WorkspaceSource   `json:"workspace_source"`
+	SessionID        string            `json:"session_id,omitempty"`
+	Prompt           string            `json:"prompt"`
+	Attachments      []FileRef         `json:"attachments,omitempty"`
+	MandateRef       map[string]any    `json:"mandate_ref"`
+	EnvPolicy        string            `json:"env_policy"`
+	Tokens           Tokens            `json:"tokens"`
+	Limits           Limits            `json:"limits"`
+	DataClass        string            `json:"data_class"`
+	CreatedAt        string            `json:"created_at,omitempty"`
+	Project          *ProjectTask      `json:"project,omitempty"`
 }
 
 // ProjectTask binds a cloud worker to the Issue dispatch and its assigned engine worker.

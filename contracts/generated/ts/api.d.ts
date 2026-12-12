@@ -413,6 +413,7 @@ export interface ProjectTaskUpdateAck {
  * via the `definition` "task_request".
  */
 export interface TaskRequest {
+  cloud_environment?: CloudEnvironment
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
@@ -444,6 +445,14 @@ export interface TaskRequest {
    * Data classification of a workspace or request. confidential is routed to organization-local models only.
    */
   data_class: 'public' | 'internal' | 'confidential'
+}
+export interface CloudEnvironment {
+  name: string
+  cpu: number
+  memory_gib: number
+  runtime: 'index' | 'dsh'
+  model: string
+  effort: '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 }
 /**
  * A content-addressed file stored in sync storage.
