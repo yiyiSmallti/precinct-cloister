@@ -17,7 +17,7 @@ export function ours(pr: any, row: any, client: GiteaClient) {
     String(pr.head.repo?.id) === String(row.upstream_id)
   if (!bound) return false
   // ADR 0008: members push and open the PR themselves (no machine credential exists). Discovery binds
-  // branch+generation at webhook time, so author and marker checks apply only to machine-opened rows.
+  // branch+generation on first discovery, so author and marker checks apply only to machine-opened rows.
   if (row.opened_by_human) return true
   return (
     pr.user?.login?.toLowerCase() === client.config.bot.toLowerCase() &&
@@ -238,17 +238,62 @@ export async function snapshot(
     }
   }
 }
+// A repository bound with read access may have no webhook. Only list open
+// pulls for repositories with a started, unclaimed assignment. The list is
+// a hint: snapshot re-reads the individual pull before emitting any event.
+async function recoverMemberPulls(client: GiteaClient, callback: GiteaCallback, errors: unknown[]) {
+  const pending = (await client.db.query(`
+    SELECT i.id,i.generation,i.ticket_id,i.project_id,i.repo,r.upstream_id
+    FROM issues i JOIN project_repos r USING(project_id,repo)
+    WHERE i.kind='code' AND i.ticket_id IS NOT NULL AND i.state IN ('running','waiting','blocked','review')
+    AND NOT EXISTS (SELECT FROM gitea_pulls p WHERE p.issue_id=i.id AND p.generation=i.generation)`)).rows
+  const repos = new Map<string, Map<string, typeof pending[number]>>()
+  for (const i of pending) {
+    const branches = repos.get(i.repo) ?? new Map()
+    branches.set('issue-' + i.id + (i.generation === 1 ? '' : '-g' + i.generation), i)
+    repos.set(i.repo, branches)
+  }
+  for (const [repo, branches] of repos) {
+    try {
+      const path = '/repos/' + repo
+      const info = await client.request(path)
+      if (info.full_name !== repo || !info.default_branch) continue
+      for (const pr of await client.pages(path + '/pulls?state=open&sort=recentupdate')) {
+        const i = branches.get(pr.head?.ref)
+        if (!i || pr.state !== 'open' || !Number.isSafeInteger(pr.number) || pr.number < 1 ||
+            String(i.upstream_id) !== String(info.id) || pr.base?.ref !== info.default_branch ||
+            pr.base?.repo?.id !== info.id || pr.head?.repo?.id !== info.id) continue
+        try {
+          await tx(client.db, async q => {
+            const current = await q.query(`
+              SELECT i.id FROM issues i JOIN project_repos r USING(project_id,repo)
+              WHERE i.id=$1 AND i.generation=$2 AND i.ticket_id=$3 AND i.project_id=$4 AND i.repo=$5
+              AND r.upstream_id=$6 AND i.kind='code' AND i.state IN ('running','waiting','blocked','review')
+              FOR UPDATE OF i`, [i.id,i.generation,i.ticket_id,i.project_id,repo,info.id])
+            if (!current.rowCount) return
+            const inserted = await q.query(`
+              INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,opened_by_human,base)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8) ON CONFLICT DO NOTHING`,
+              [i.id,i.generation,i.ticket_id,i.project_id,repo,pr.head.ref,pr.number,info.default_branch])
+            if (inserted.rowCount) await snapshot(q, client, callback, i.id, i.generation)
+          })
+        } catch (err) { errors.push(err) }
+      }
+    } catch (err) { errors.push(err) }
+  }
+}
+
 export async function reconcile(client: GiteaClient, callback: GiteaCallback) {
   const active = (
     await client.db.query('SELECT p.issue_id,p.generation FROM gitea_pulls p WHERE p.terminal IS NULL')
   ).rows
-  if (!active.length) return
-  const errors = []
+  const errors: unknown[] = []
   for (const p of active)
     try {
       await tx(client.db, (q) => snapshot(q, client, callback, p.issue_id, p.generation))
     } catch (err) {
       errors.push(err)
     }
+  await recoverMemberPulls(client, callback, errors)
   if (errors.length) throw new AggregateError(errors, 'Gitea reconciliation failed')
 }
