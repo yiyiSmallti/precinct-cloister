@@ -3,7 +3,7 @@
   "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/api.schema.json",
   "title": "Cloister API v1 request and response bodies",
   "description": "Bodies of the HTTP API in api.md that are not one of the core contracts. Each $def is referenced from api.md.",
-  "x-version": "1.0.0",
+  "x-version": "1.1.0",
   "$defs": {
     "error": {
       "type": "object",
@@ -806,6 +806,7 @@
         "data_class"
       ],
       "properties": {
+        "cloud_environment": { "$ref": "common.schema.json#/$defs/cloud_environment" },
         "workspace_id": {
           "$ref": "common.schema.json#/$defs/id"
         },

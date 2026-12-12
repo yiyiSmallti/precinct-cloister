@@ -11,6 +11,15 @@ if (task.project != null || task.profile !== 'worker' || typeof task.prompt !== 
     typeof task.session_id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/.test(task.session_id)) {
   throw new Error('Expected an ordinary workspace task')
 }
+const selection = task.cloud_environment
+if (selection?.runtime === 'index') {
+  const { indexSession } = await import('./index-session.mjs')
+  await indexSession(task)
+  await new Promise(resolve => process.stdout.write('', resolve))
+  process.exit(0)
+}
+if (selection && selection.runtime !== 'dsh') throw new Error('Unsupported cloud runtime')
+
 const home = process.env.HOME
 const modules = resolve(process.env.CLOISTER_DSH_NODE_MODULES ?? '/opt/dsh/node_modules')
 const { version } = JSON.parse(readFileSync(join(modules, '@deepseek-ai/dsh/package.json'), 'utf8'))
@@ -49,7 +58,8 @@ const capture = ctx.on('session/event', (session, event) => {
 })
 const errors = ctx.on('agent/error', event => { if (event.agent === agent) fault = event.error })
 try {
-  const agentOptions = { provider: 'deepseek-official', model: process.env.CLOISTER_DSH_MODEL ?? 'deepseek-v4-flash' }
+  const agentOptions = { provider: 'deepseek-official', model: selection?.model ?? process.env.CLOISTER_DSH_MODEL ?? 'deepseek-v4-flash',
+    ...(selection?.effort ? { reasoningEffort: selection.effort } : {}) }
   await ctx.llm.resolveCallConfig(agentOptions)
   const handle = resumeSession
     ? await ctx.agents.resume({ resumeSessionId: task.session_id, agentOptions })

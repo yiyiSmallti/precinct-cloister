@@ -4,6 +4,7 @@
  * A work task (a Ticket's Assignment) dispatched to an executor. Architecture 6.1.
  */
 export interface TaskSpec {
+  cloud_environment?: CloudEnvironment
   /**
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
@@ -127,6 +128,14 @@ export interface TaskSpec {
    * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
    */
   created_at?: string
+}
+export interface CloudEnvironment {
+  name: string
+  cpu: number
+  memory_gib: number
+  runtime: 'index' | 'dsh'
+  model: string
+  effort: '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 }
 /**
  * A content-addressed file stored in sync storage.

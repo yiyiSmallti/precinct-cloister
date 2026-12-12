@@ -121,6 +121,9 @@ func (e *Executor) Run(ctx context.Context, s executor.RunSpec) (executor.Handle
 		oci.WithCPUShares(r.CPUShares),
 		oci.WithPidsLimit(r.Pids),
 	}
+	if r.CPU > 0 {
+		opts = append(opts, oci.WithCPUCFS(int64(r.CPU)*100000, 100000))
+	}
 	c, err := e.client.NewContainer(ctx, s.ID, containerd.WithNewSpec(opts...), containerd.WithContainerLabels(map[string]string{label: "1"}))
 	if err != nil {
 		return nil, fmt.Errorf("create container: %w", err)

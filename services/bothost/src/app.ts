@@ -152,6 +152,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     // ADR 0008 决定 5: issue_id makes the cloud task a project task of that Issue (device-dispatched file/code work).
     // It runs like a cloud-executed project task: in the project's workspace from its current head, with no device
     // lease to move, and its deliveries go to the Issue.
+    if (b.cloud_environment && b.issue_id !== undefined) throw new HttpError(400, 'invalid_request', '云会话配置只适用于普通工作区任务')
     if (b.issue_id !== undefined) return reply.code(201).send(await projectDispatch(a, b))
     const ws = b.workspace_id as string
     // The device must have synced the revision it hands over.
@@ -171,6 +172,7 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     const returnTo: Holder | undefined = current?.holder?.kind === 'device' ? current.holder : a.device ? { kind: 'device', id: a.device } : undefined
     const spec = {
       task_id: taskId, ...(b.ticket_id ? { ticket_id: b.ticket_id } : {}), org_id: cfg.orgId, org_user_id: a.user, workspace_id: ws,
+      ...(b.cloud_environment ? { cloud_environment: b.cloud_environment } : {}),
       lease_token: lease.lease_token, executor: { kind: 'cloud', tier: b.tier }, profile: 'worker', dsh_version: cfg.dshVersion,
       workspace_source: { kind: 'sync', workspace_id: ws, revision: b.revision }, ...(b.session_id ? { session_id: b.session_id } : {}),
       prompt: b.prompt, attachments: b.attachments ?? [], mandate_ref: b.mandate_ref, env_policy: 'strip_secrets',

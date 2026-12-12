@@ -1,4 +1,4 @@
-// Real dsh, sandbox-style Unix socket, deterministic model responses.
+// Real DSH and optionally Index, sandbox-style Unix socket, deterministic model responses.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -15,15 +15,21 @@ const socket = join(root, 'gate.sock')
 const workspace = join(root, 'workspace')
 mkdirSync(workspace)
 writeFileSync(join(root, 'gateway.token'), 'fixture')
-let reply, calls = 0
+let selection, reply, calls = 0
 const gateway = createServer(async (req, res) => {
-  assert.equal(req.url, '/gatehouse/v1/messages')
+  assert.equal(req.url.split('?')[0], '/gatehouse/v1/messages')
   assert.equal(req.headers.authorization, 'Bearer fixture')
   let body = ''
   req.setEncoding('utf8')
   for await (const chunk of req) body += chunk
   assert.equal(Number(req.headers['content-length']), Buffer.byteLength(body))
   const input = JSON.parse(body)
+  if (selection) {
+    assert.equal(input.model, selection.model)
+    assert.equal(input.thinking.type, 'enabled')
+    if (selection.runtime === 'index') assert.equal(input.thinking.budget_tokens, selection.effort === 'high' ? 16384 : 2048)
+    else assert.equal(input.output_config.effort, selection.effort)
+  }
   assert.match(JSON.stringify(input.messages), /1935/)
   assert(!input.tools?.some(tool => tool.name === 'orchestrator_report'))
   if (reply === null) {
@@ -47,10 +53,10 @@ async function run(name, resumed, expected) {
   const home = join(root, name)
   mkdirSync(home, { recursive: true })
   const path = join(home, 'task.json')
-  writeFileSync(path, JSON.stringify({ profile: 'worker', session_id: 's_task_cloud', resumed,
+  writeFileSync(path, JSON.stringify({ profile: 'worker', cloud_environment: selection, session_id: 's_task_cloud', resumed,
     prompt: '只回复 1935 + 27 的结果', dsh_version: version }))
   const child = spawn(process.execPath, [entry], { cwd: workspace, timeout: 45000, env: {
-    PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', DSH_VERSION: version, DSH_PROFILE: 'worker',
+    CLOISTER_INDEX_ROOT: process.env.CLOISTER_INDEX_ROOT, PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', DSH_VERSION: version, DSH_PROFILE: 'worker',
     CLOISTER_DSH_NODE_MODULES: modules, CLOISTER_TASK_FILE: path, CLOISTER_SECRETS_DIR: root,
     CLOISTER_GATEWAY_SOCKET: socket } })
   let stdout = '', stderr = ''
@@ -75,6 +81,17 @@ try {
   reply = null
   await run('model-error', false, 1)
   assert(calls >= 4)
+  for (const runtime of process.env.CLOISTER_INDEX_ROOT ? ['dsh', 'index'] : ['dsh']) {
+    selection = { runtime, model: 'opencode-go/deepseek-v4.1-flash', effort: 'high', name: '开发', cpu: 3, memory_gib: 5 }
+    reply = 'first'
+    await run(runtime, false, 0)
+    reply = 'again'
+    await run(runtime, true, 0)
+    selection.effort = 'low'
+    await run(runtime + '-low', false, 0)
+    reply = null
+    await run(runtime + '-error', false, 1)
+  }
   console.log('PASS cloud answer, session restore, empty reply and model failure, untouched workspace')
 } finally {
   gateway.close()
