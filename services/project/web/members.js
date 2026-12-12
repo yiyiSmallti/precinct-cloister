@@ -94,7 +94,7 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
   page.append(
     h('header', { class: 'page-head' },
       h('h1', { id: 'members-title', text: '邀请成员' }),
-      h('p', { text: '邀请只能用一次：创建后点「领取邀请码」得到邀请码和加入链接，私下交给本人。成员用它让第一台 Alcove 加入；之后的设备由已加入的设备担保加入，不需要新的邀请。' })),
+      h('p', { text: '邀请只能用一次：创建后点「领取邀请码」得到邀请码和加入链接，私下交给本人。成员加入后，如显示「设备待审批」，请先向本人核实申请，再点击「批准设备」。后续设备由已加入的设备担保加入。' })),
     createPanel,
     listPanel)
   main.replaceChildren(page)
@@ -168,6 +168,7 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
         h('div', { class: 'invite-created-main' },
           h('b', { text: `已为 ${inv.display_name}（${inv.org_user_id}）创建邀请` }),
           h('small', { text: inv.pickup_url ? '在新页面领取邀请码，只能领取一次；关闭后无法再看到。' : '邀请已创建。' })),
+        pending && h('button', { class: 'btn primary', type: 'button', text: '批准设备', onclick: e => approve(inv, e.currentTarget) }),
         inv.pickup_url && h('a', {
           class: 'btn primary', href: inv.pickup_url, target: '_blank', rel: 'noopener noreferrer', text: '领取邀请码'
         })))
@@ -193,7 +194,22 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
     }
   }
 
+  async function approve(inv, button) {
+    if (!confirm(`确认是 ${inv.display_name}（${inv.org_user_id}）本人申请加入，并批准这台设备访问组织？`)) return
+    button.disabled = true
+    button.textContent = '正在批准…'
+    try {
+      await api('POST', '/v1/project/web/directory/invites/' + encodeURIComponent(inv.invite_id) + '/approve')
+      toast(`${inv.display_name} 的设备已批准`)
+    } catch (e) {
+      if (unauthorized(e)) return
+      toast('未能批准设备，请核对最新状态。' + e.message, 'danger')
+    }
+    await reloadAll(false)
+  }
+
   function row(inv) {
+    const pending = inv.state === 'used' && inv.device_state === 'pending'
     const at = new Date(inv.created_at)
     const exp = new Date(inv.expires_at)
     const [stateLabel, stateTone] = STATE[inv.state] ?? [inv.state]
@@ -212,7 +228,8 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
           inv.state === 'open' && h('span', { class: 'chip', text: inv.pickup_state === 'claimed' ? '已领取' : '未领取' }),
           devLabel && h('span', { class: 'chip', tone: devTone, text: devLabel })),
         times && h('small', { class: 'invite-time', text: times })),
-      (inv.pickup_url || inv.state === 'open') && h('div', { class: 'invite-actions' },
+      (pending || inv.pickup_url || inv.state === 'open') && h('div', { class: 'invite-actions' },
+        pending && h('button', { class: 'btn primary', type: 'button', text: '批准设备', onclick: e => approve(inv, e.currentTarget) }),
         inv.pickup_url && h('a', { class: 'btn', href: inv.pickup_url, target: '_blank', rel: 'noopener noreferrer', text: '领取邀请码' }),
         inv.state === 'open' && h('button', { class: 'btn quiet danger', type: 'button', text: '撤销', onclick: () => revoke(inv) })))
   }

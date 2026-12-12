@@ -829,6 +829,11 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     if (typeof b.department === 'string' && b.department.trim()) out.department = b.department.trim()
     return directory(req, reply, 'POST', '/invites', out)
   })
+  app.post('/v1/project/web/directory/invites/:id/approve', async (req, reply) => {
+    const { id } = req.params as { id: string }
+    if (!INVITE_ID.test(id)) return reply.code(400).send({ error: 'invalid_request', message: 'invalid invite ID' })
+    return directory(req, reply, 'POST', '/invites/' + id + '/approve')
+  })
   app.delete('/v1/project/web/directory/invites/:id', async (req, reply) => {
     const id = String((req.params as any).id ?? '')
     if (!INVITE_ID.test(id)) return reply.code(400).send({ error: 'invalid_request', message: 'invalid invite ID' })
