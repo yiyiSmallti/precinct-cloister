@@ -109,6 +109,21 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
   assert.equal(joined.statusCode, 200, joined.body)
   assert.equal(JSON.parse(joined.body).org_user_id, 'webonly')
 
+  const approve = `/v1/project/web/directory/invites/${existingId}/approve`
+  const deviceState = async () => (await call('GET', '/v1/project/web/directory/invites', boss))
+    .json().invites.find((i: any) => i.invite_id === existingId).device_state
+  assert.equal(await deviceState(), 'pending')
+  assert.equal((await call('POST', approve, {})).statusCode, 401)
+  assert.equal((await board.inject({ method: 'POST', url: approve, headers: boss })).statusCode, 403)
+  assert.equal((await call('POST', approve, plain)).statusCode, 403)
+  assert.equal((await call('POST', approve, admin)).statusCode, 404)
+  assert.equal((await call('POST', approve.replace(existingId, 'invalid'), boss)).statusCode, 400)
+  assert.equal(await deviceState(), 'pending')
+  const approved = await call('POST', approve, boss)
+  assert.equal(approved.statusCode, 200, approved.body)
+  assert.equal(await deviceState(), 'approved')
+  assert.equal((await call('POST', approve, boss)).statusCode, 409)
+
   // Race takeover protection: a new-account invite still fails pickup if a user is created after the invite.
   const raceInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'raceuser', display_name: 'Race' })
   assert.equal(raceInv.statusCode, 201, raceInv.body)
