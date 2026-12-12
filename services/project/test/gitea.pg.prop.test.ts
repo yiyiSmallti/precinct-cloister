@@ -115,11 +115,11 @@ async function hook(event: string, payload: any) {
   assert.equal(r.statusCode, 204, r.body)
 }
 /** A member opens a PR from the issue's branch (as they do: Cloister holds no write credential) and Gitea says so. */
-async function openPr(id: string, gen = 1, head = sha()) {
+async function openPr(id: string, gen = 1, head = sha(), notify = true) {
   const pr: Pr = { number: G.nextPr++, state: 'open', merged: false, head: { ref: branchOf(id, gen), sha: head, repo: { id: REPO_ID } },
     base: { ref: 'main', repo: { id: REPO_ID, default_branch: 'main' } }, user: { login: 'dev' }, body: 'please review' }
   G.pulls.set(pr.number, pr)
-  await hook('pull_request', { action: 'opened', number: pr.number, pull_request: pr })
+  if (notify) await hook('pull_request', { action: 'opened', number: pr.number, pull_request: pr })
   return pr
 }
 async function push(pr: Pr, head: string) {
@@ -246,4 +246,23 @@ test('only the mapped repository owner and project owner can link a readable pri
     assert.equal((await link('owner')).statusCode,409)
     assert.equal((await t.db.query('SELECT repo FROM project_repos WHERE upstream_id=4243')).rows[0].repo,'owner/demo')
   } finally { delete configOverride.reviewAuthors }
+})
+
+test('recover a blocked member PR without a webhook, once, only for the bound generation and repo', { skip: skipWithoutPg }, async () => {
+  const id = await issue('blocked')
+  const pr = await openPr(id, 1, sha(), false)
+  pr.head.repo.id++
+  await reconcile()
+  pr.head.repo.id = REPO_ID
+  pr.base.ref = 'other'
+  await reconcile()
+  pr.base.ref = 'main'
+  pr.head.ref = branchOf(id, 2)
+  await reconcile()
+  assert.deepEqual(await pulls(id), [])
+  pr.head.ref = branchOf(id, 1)
+  await Promise.all([reconcile(), reconcile()])
+  await hook('pull_request', { action: 'opened', number: pr.number, pull_request: pr })
+  assert.equal(ofIssue(id, 'opened').length, 1)
+  assert.deepEqual((await rounds(id)).map(d => [d.reference.pr,d.reference.sha]), [[pr.number,pr.head.sha]])
 })
