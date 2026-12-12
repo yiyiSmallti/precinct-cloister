@@ -438,7 +438,9 @@ export function registerBot(app: FastifyInstance, d: BotDeps) {
     // The engine is told (or its runner asked for) once this is committed.
     if (report) await c.query("SELECT pg_notify('cloister_bot_wake', $1)", [user])
     // A ticket-bound message gets a follow-up Trigger on the same source and thread (daily-tools host interface).
-    if (msg.ticketId) {
+    // daily.ts consumes reportable plan buttons via plan.update. Replaying the
+    // label as human input could reopen a returned Issue or dispatch twice.
+    if (msg.ticketId && !(report && msg.meta?.plan === msg.ticketId)) {
       await route(c, user, {
         id: `trg_action_${sha256(`${messageId}|${actionId}`).slice(0, 32)}`, source: msg.channel.source,
         threads: [{ source: msg.channel.source, id: msg.channel.thread }], actor: { source: msg.channel.source, id: user }, human: true,
