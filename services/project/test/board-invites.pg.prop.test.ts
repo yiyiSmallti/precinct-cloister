@@ -91,6 +91,7 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
   // Pickup and redeem the invite for the existing deviceless member.
   const pickupPage = await access.inject({ method: 'GET', url: `/v1/access/directory/pickup?invite=${existingId}`, headers: boss })
   assert.equal(pickupPage.statusCode, 200, pickupPage.body)
+  assert.equal(pickupPage.headers['referrer-policy'], 'same-origin')
   const csrf = /name="csrf" value="([^"]+)"/.exec(pickupPage.body)?.[1]
   assert.ok(csrf)
   const picked = await access.inject({
