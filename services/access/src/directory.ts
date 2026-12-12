@@ -221,6 +221,8 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
         throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
       const expiry = String(Date.now() + CSRF_TTL_MS)
       const csrf = expiry + '.' + csrfMac(session!, id, expiry)
+      // Native HTML form POSTs need a same-origin Origin header for the CSRF check (see dispatch-web.ts).
+      reply.header('referrer-policy', 'same-origin')
       return page(reply, 200, `<p>为 ${html(row.display_name)}（${html(row.org_user_id)}）生成一次性邀请码。</p>
         <form method="post" action="${PICKUP}"><input type="hidden" name="invite" value="${id}">
         <input type="hidden" name="csrf" value="${csrf}"><button type="submit">领取邀请码</button></form>`)
