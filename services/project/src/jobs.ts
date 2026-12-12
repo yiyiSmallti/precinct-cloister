@@ -21,7 +21,8 @@ async function sendOne(db: Db, cfg: Config) {
   return tx(db, async (c) => {
     const job = (
       await c.query(`SELECT * FROM project_outbox o WHERE o.sent_at IS NULL AND o.due<=now()
-      AND NOT EXISTS(SELECT 1 FROM project_outbox prev WHERE prev.issue_id=o.issue_id AND prev.seq<o.seq AND prev.sent_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM project_outbox prev WHERE prev.issue_id=o.issue_id AND prev.seq<o.seq AND prev.sent_at IS NULL
+        AND prev.payload->>'kind' IS DISTINCT FROM 'issue.created')
       ORDER BY o.seq LIMIT 1 FOR UPDATE SKIP LOCKED`)
     ).rows[0]
     if (!job) return false
@@ -99,7 +100,7 @@ async function sendOne(db: Db, cfg: Config) {
           await r.body?.cancel()
         }
       } else {
-        const r = await post(cfg.bothostUrl + '/internal/v1/bot/project', cfg.serviceToken, b)
+        const r = await post(cfg.bothostUrl + '/internal/v1/bot/project' + (b.kind === 'issue.created' ? '/advice' : ''), cfg.serviceToken, b)
         if (!r.ok) failure = 'bothost ' + b.kind + ' HTTP ' + r.status
         await r.body?.cancel()
       }

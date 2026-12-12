@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type pg from 'pg'
 import type { EventHub } from '@precinct/cloister-access/events'
+import { latestBotRecord } from '@precinct/cloister-access/bot-record'
 import { audit } from '@precinct/cloister-access/audit'
 import { Problem } from './access.ts'
 
@@ -8,7 +9,7 @@ export interface Issue {
   id: string
   project_id: string
   creator: string
-  assignee: string
+  assignee: string | null
   title: string
   body: string
   kind: 'file' | 'code' | 'answer'
@@ -67,6 +68,20 @@ export class Flow {
     await this.changed(c, i.project_id)
   }
   async command(c: Client, i: Issue, kind: string, actor: string, fields: Record<string, unknown> = {}) {
+    if (kind === 'issue.assigned') {
+      const feedback = (await c.query(
+        `SELECT detail->>'text' AS text,detail->>'previous_ticket' AS ticket FROM issue_events WHERE issue_id=$1 AND generation=$2 AND event='plan_revision'`,
+        [i.id, i.generation]
+      )).rows[0]
+      if (feedback && i.assignee) {
+        const prior = feedback.ticket && await latestBotRecord(c, i.assignee, 'ticket', feedback.ticket)
+        const raw = prior?.row?.value
+        let plan
+        try { plan = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.startPlan } catch { /* optional context */ }
+        fields.text = String(fields.text) + (typeof plan === 'string' ? '\n\n上版方案：' + plan.slice(0, 16000) : '') +
+          '\n\n成员要求重新拟定方案：' + feedback.text
+      }
+    }
     const event_id = randomUUID()
     const payload = {
       kind,
@@ -86,6 +101,7 @@ export class Flow {
     return event_id
   }
   async offer(c: Client, i: Issue) {
+    if (!i.assignee) return
     // ADR 0008 决定 6: a member whose approved device runs a bot instance that connected within the
     // last 14 days is dispatched straight to that device (issue.assigned Trigger; the start decision is
     // the panel's 开工/退回). If the member also registered an external agent-inbox receiver, create an
@@ -163,19 +179,21 @@ export class Flow {
       AND status NOT IN ('completed','failed','cancelled')`, [i.id, i.generation])
     if (i.trigger_id) await this.command(c, i, 'thread.stop', actor, { reason })
   }
-  async unassign(c: Client, i: Issue, actor: string, reason: string) {
+  async unassign(c: Client, i: Issue, actor: string, reason: string, keepAssignee = false) {
     await this.stop(c, i, actor, reason)
     await c.query("UPDATE deliveries SET state='closed' WHERE issue_id=$1 AND state IN ('approved','open')", [
       i.id
     ])
     await c.query(
-      `UPDATE issues SET generation=generation+1,ticket_id=NULL,trigger_id=NULL,accepted_at=NULL,anomaly=NULL WHERE id=$1`,
-      [i.id]
+      `UPDATE issues SET state='pending',assignee=$2,generation=generation+1,ticket_id=NULL,trigger_id=NULL,accepted_at=NULL,anomaly=NULL WHERE id=$1`,
+      [i.id, keepAssignee ? i.assignee : null]
     )
+    if (!keepAssignee) i.assignee = null
     i.generation++
     i.ticket_id = null
     i.trigger_id = null
-    await this.record(c, i, 'pending', 'unassigned', actor, { reason })
+    i.state = 'pending'
+    if (!keepAssignee) await this.record(c, i, 'pending', 'unassigned', actor, { reason })
   }
   async finish(
     c: Client,
@@ -232,11 +250,11 @@ export class Flow {
   ) {
     await this.record(c, i, 'running', event, actor, { text })
     if (!i.trigger_id) {
-      await this.unassign(c, i, actor, 'new review round')
+      await this.unassign(c, i, actor, 'new review round', true)
       await this.offer(c, i)
       return
     }
     await this.command(c, i, 'issue.review', actor, { text, human })
-    await this.notice(c, i, i.assignee, '需要修改')
+    if (i.assignee) await this.notice(c, i, i.assignee, '需要修改')
   }
 }

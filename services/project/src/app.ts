@@ -4,7 +4,7 @@ import { orgTokenPublicKey } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
 import type { Config } from './config.ts'
-import { device, field, member, obj, Problem, requireProjectsEnabled, webMember } from './access.ts'
+import { assignmentScope, requireAssignment, device, field, member, obj, Problem, requireProjectsEnabled, webMember } from './access.ts'
 import { revokeIssuePreviews } from './previews.ts'
 import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
@@ -320,6 +320,24 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         throw new Problem(404, 'unknown view')
     }
   })
+  app.post('/internal/v1/project/advice', async (req) => {
+    serviceAuth(req)
+    const b = obj(req.body)
+    const text = field(b.text, 'text', 4000)
+    return tx(db, async (c) => {
+      const i = await lockIssue(c, field(b.project_id, 'project_id', 128), field(b.issue_id, 'issue_id', 128))
+      if (i.assignee || i.generation !== b.generation || !['pending', 'blocked'].includes(i.state))
+        return { added: false }
+      const eligible = await c.query(
+        `SELECT 1 FROM project_outbox WHERE issue_id=$1 AND payload->>'kind'='issue.created'
+         AND payload->>'event_id'=$2 AND payload->>'generation'=$3
+         AND NOT EXISTS (SELECT FROM issue_events WHERE issue_id=$1 AND event='comment' AND actor='org:bot')`,
+        [i.id, field(b.event_id, 'event_id', 128), String(i.generation)])
+      if (!eligible.rowCount) return { added: false }
+      await flow.record(c, i, i.state, 'comment', 'org:bot', { text })
+      return { added: true }
+    })
+  })
   // ADR 0008 设计第 7 节: an engine's issue.propose. The proposal attaches to the project (and parent
   // Issue) of the dispatch the ticket belongs to; the confirming member becomes creator on confirm.
   app.post('/internal/v1/project/propose', async (req, reply) => {
@@ -619,7 +637,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         'SELECT e.* FROM issue_events e JOIN issues i ON i.id=e.issue_id WHERE i.project_id=$1 ORDER BY e.id'
       )
       const repos = await rows('SELECT repo,reviewer FROM project_repos WHERE project_id=$1 ORDER BY repo')
-      return { issues, members, load, deliveries, events, repos }
+      return { issues, members, load, deliveries, events, repos, viewer_id: actor, assignable: await assignmentScope(c, project, actor) }
     })
   })
   app.get('/v1/projects/:project/issues/:id', async (req) => {
@@ -651,7 +669,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       b = obj(req.body)
     const title = field(b.title, 'title', 300),
       body = b.body === '' || b.body === undefined ? '' : field(b.body, 'body')
-    const assignee = field(b.assignee, 'assignee', 128),
+    const assignee = b.assignee == null || b.assignee === '' ? null : field(b.assignee, 'assignee', 128),
       kind = field(b.kind, 'kind', 10)
     if (
       !['file', 'code', 'answer'].includes(kind) ||
@@ -671,7 +689,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     const result = await tx(db, async (c) => {
       await member(c, project, actor)
       await c.query('SELECT id FROM projects WHERE id=$1 FOR SHARE', [project])
-      await member(c, project, assignee)
+      if (assignee) await requireAssignment(c, project, actor, assignee)
+      else if (decision) throw new Problem(400, 'a proposal requires an assignee')
       if (decision) {
         if (
           !(
@@ -721,6 +740,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       if (!ins.rowCount) throw new Problem(409, 'decision already proposed')
       const issue = ins.rows[0]
       await flow.record(c, issue, issue.state, decision ? 'proposed' : openBlockers.length ? 'blocked' : 'created', actor, openBlockers.length ? { blocked_by: openBlockers } : {})
+      if (!assignee) await flow.command(c, issue, 'issue.created', actor, { org_user_id: 'org:bot' })
       if (!decision && !openBlockers.length) await flow.offer(c, issue)
       return issue
     })
@@ -738,6 +758,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       switch (action) {
         case 'confirm':
           if (i.state !== 'proposed') throw new Problem(409, 'issue is not a proposal')
+          if (!i.assignee) throw new Problem(409, 'proposal has no assignee')
+          await requireAssignment(c, project, actor, i.assignee)
           // An engine proposal keeps the engine in proposed_by; the confirming member owns it from here.
           if ((i as any).proposed_by) {
             await c.query('UPDATE issues SET creator=$2 WHERE id=$1', [i.id, actor])
@@ -756,7 +778,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         case 'assign': {
           if (i.state === 'proposed') throw new Problem(409, 'confirm the proposal first')
           const assignee = field(b.assignee, 'assignee', 128)
-          await member(c, project, assignee)
+          await requireAssignment(c, project, actor, assignee, i.assignee)
           if (i.trigger_id || (await c.query('SELECT FROM project_assignment_offers WHERE issue_id=$1 AND generation=$2',[i.id,i.generation])).rowCount) {
             await flow.unassign(c, i, actor, 'reassigned')
             await revokeIssuePreviews(c, i.project_id, i.id, 'reassigned')
@@ -788,6 +810,16 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
             )
           }
           await flow.record(c, i, 'closed', 'withdrawn', actor, { reason })
+          break
+        }
+        case 'revise-plan': {
+          if (actor !== i.assignee) throw new Problem(403, 'only the assignee may revise the plan')
+          if (i.state !== 'awaiting' || b.generation !== i.generation) throw new Problem(409, 'stale plan')
+          const text = field(b.text, 'text', 2000)
+          const previous_ticket = i.ticket_id
+          await flow.unassign(c, i, actor, 'revise plan', true)
+          await flow.record(c, i, 'pending', 'plan_revision', actor, { text, previous_ticket })
+          await flow.offer(c, i)
           break
         }
         case 'start': {

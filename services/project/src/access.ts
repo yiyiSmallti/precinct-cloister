@@ -2,7 +2,7 @@ import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
 import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
-import { normalizeDepartmentList, normalizeOrgRole, normalizePermissions, type OrgRole } from '@precinct/cloister-access/roles'
+import { effectiveManagedDepartments, loadActorAuth, normalizeDepartmentList, normalizeOrgRole, normalizePermissions, type OrgRole } from '@precinct/cloister-access/roles'
 import { sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 
 export class Problem extends Error {
@@ -120,4 +120,27 @@ export async function approvedDevice(q: Queryable, token: string | undefined, ke
     throw new Problem(401, 'device or membership revoked')
   if (rows[0].state !== 'approved') throw new Problem(403, 'device approval required')
   return claims
+}
+
+// Legacy projects without a department lead keep their owner as dispatcher.
+export async function assignmentScope(q: Queryable, project: string, actor: string): Promise<string[]> {
+  const auth = await loadActorAuth(q, actor)
+  if (!auth) return []
+  const members = (await q.query(
+    `SELECT m.user_id,m.role,u.org_role,u.department FROM project_members m
+     JOIN users u ON u.org_user_id=m.user_id WHERE m.project_id=$1 AND u.left_at IS NULL`, [project]
+  )).rows
+  if (auth.org_role === 'dept_lead') {
+    const departments = await effectiveManagedDepartments(q, auth)
+    return members.filter(m => departments.includes(m.department?.trim())).map(m => m.user_id)
+  }
+  if (members.some(m => m.org_role === 'dept_lead') ||
+      !members.some(m => m.user_id === actor && m.role === 'owner')) return []
+  return members.map(m => m.user_id)
+}
+
+export async function requireAssignment(q: Queryable, project: string, actor: string, target: string, previous?: string | null) {
+  const scope = await assignmentScope(q, project, actor)
+  if (!scope.includes(target) || (previous && !scope.includes(previous)))
+    throw new Problem(403, 'department lead required for this assignment')
 }

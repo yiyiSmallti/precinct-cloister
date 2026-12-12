@@ -63,3 +63,19 @@ for (const kind of ['start','return','stop']) test('cloud '+kind+' after restart
   }
   if(kind==='return') assert.equal(JSON.parse(changes.at(-1).row.value).evalId,'return-'+id)
 })
+
+test('advice is machine-only and a gateway outage yields a comment, never a task', async () => {
+  const calls = []
+  const dispatch = projectReview({
+    model: 'fixture',
+    gwRequest: async () => { throw Error('offline') },
+    request: async (method, data) => calls.push({ method, data })
+  })
+  const created = { ...trigger, meta: { ...trigger.meta, kind: 'issue.created', event_id: 'e1' } }
+  assert.equal(dispatch('source.deliver', { trigger: created }), undefined)
+  const machine = { ...created, human: false }
+  assert.equal(dispatch('source.deliver', { trigger: { ...machine, actor: { source: 'chat' } } }), undefined)
+  await dispatch('source.deliver', { trigger: machine })
+  assert.deepEqual(calls.map(c => c.method), ['issue.suggest'])
+  assert.match(calls[0].data.text, /验收/)
+})
