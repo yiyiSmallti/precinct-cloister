@@ -62,3 +62,9 @@ Nginx 部署使用 `/srv/cloister/install-nginx.sh < cloister.conf`。脚本先�
 ## 成员桌面收件端
 
 `/board/agents` 要求看板成员登录，提供接入说明和带 SHA-256 校验的客户端。发布包只包含两个客户端的 `RELEASE_FILES` 所列文件。更新接收器时，从仓库根目录运行 `python3 deploy/xjr-cloister/package-receivers.py /tmp/cloister-agent-clients.tar.gz`，校验摘要后将包原子替换到 `/srv/cloister/receivers/cloister-agent-clients.tar.gz`，文件需可由 Project 容器读取。接入者在自己的设备上选择对话；服务端不会猜测成员当前打开的是哪一场对话。
+
+### 客户端私库接入
+
+项目负责人用组织身份请求 `GET /v1/projects/:project/repo-setup`，返回 Gitea 网页地址、成员账号、只读账号和可选的 CI 与审核账号（仅 UID 和登录名）。项目服务从实例配置或 `GITEA_REPO_CI_LOGIN`、`GITEA_REPO_CI_UID`、`GITEA_REPO_REVIEWER_LOGIN`、`GITEA_REPO_REVIEWER_UID` 获取协作者信息。
+
+客户端直接建仓需要设备已获本人 Gitea 授权。未获授权时通过网页建仓，再由客户端发起绑定。读取账号保留只读权限，项目服务不代用户写 Gitea。CI 委托和审核范围按站点另行管理。

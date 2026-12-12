@@ -84,7 +84,7 @@ before(async () => {
   const key = orgTokenPublicKey(org.publicPem)
   ;({ reconcile } = await registerGitea(app, {
     db: t.db,
-    config: { get reviewAuthors() { return configOverride.reviewAuthors }, url: `http://127.0.0.1:${(gitea.address() as AddressInfo).port}`, publicUrl: 'http://project.test', bot: BOT, readonlyPat: 'readonly-pat-for-tests-0123456789',
+    config: { get reviewAuthors() { return configOverride.reviewAuthors }, url: `http://127.0.0.1:${(gitea.address() as AddressInfo).port}`, publicUrl: 'http://project.test', browserUrl:'https://git.test/gitea', bot: BOT, readonlyPat: 'readonly-pat-for-tests-0123456789',
       key: KEY, businessKey: generateKeyPairSync('ed25519').publicKey, orgId: ORG, logins: {} },
     authenticate: req => device(t.db, req, key, ORG, false),
     onEvent: async (c, e) => { events.push(e); await applyGiteaEvent(c, flow, e) }
@@ -220,16 +220,26 @@ test('when CI on the same commit turns green again, the board returns to review 
 })
 
 test('only the mapped repository owner and project owner can link a readable private repo', { skip: skipWithoutPg }, async () => {
-  const link = (user: string, owner = 'owner') => {
+  const link = (user: string, owner = 'owner', setup = false) => {
     const now = Math.floor(Date.now()/1000)
     const tok = org.signer.sign({ iss: 'cloister', sub: user, org_id: ORG, device_id: 'd_'+user, policy_version: 1, iat: now, exp: now + 600, jti: randomUUID() })
+    if (setup) return app.inject({method:'GET',url:'/v1/projects/p1/repo-setup',headers:{authorization:'Bearer '+tok}})
     return app.inject({method:'POST', url:'/v1/projects/p1/repos', headers:{authorization:'Bearer '+tok}, payload:{owner,repo:'demo'}})
   }
   try {
     assert.equal((await link('owner')).statusCode,403)
+    await t.db.query("INSERT INTO forge_member_mappings(forge_uid, org_user_id, gitea_login) VALUES ('123','owner','dynamic')")
+    try {
+      assert.deepEqual((await link('owner','owner',true)).json().owner, {id:123, login:'dynamic'})
+      assert.equal((await link('owner')).statusCode,403)
+    } finally { await t.db.query("DELETE FROM forge_member_mappings WHERE org_user_id='owner'") }
     configOverride.reviewAuthors = new Map([[999,{member:'owner',login:'owner'}]])
     assert.equal((await link('owner')).statusCode,403)
     configOverride.reviewAuthors = new Map([[123,{member:'owner',login:'owner'}]])
+    assert.equal((await link('dev','dev',true)).statusCode,403)
+    assert.deepEqual((await link('owner','owner',true)).json(),{
+      base_url:'https://git.test/gitea',owner:{id:123,login:'owner'},reader:{id:7,login:BOT}
+    })
     assert.equal((await link('dev')).statusCode,403)
     assert.equal((await link('owner','dev')).statusCode,403)
     assert.equal((await link('owner')).statusCode,200)

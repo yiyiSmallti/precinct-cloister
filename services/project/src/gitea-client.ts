@@ -14,6 +14,7 @@ export interface GiteaConfig {
   publicUrl: string
   browserUrl?: string
   reviewAuthors?: ReadonlyMap<number, { member: string; login: string }>
+  setupBots?: { ci?: { id: number; login: string }; reviewer?: { id: number; login: string } }
   botId?: number
   bot: string
   readonlyPat: string
@@ -70,11 +71,18 @@ export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
       (reader && (bot !== reader.login || botId !== reader.id)))
     throw Error('configure a matching Gitea project reader login and UID')
   const logins = JSON.parse(env.GITEA_USER_MAP ?? '{}')
+  function collaborator(key: string) {
+    const login = env[key + '_LOGIN'], id = Number(env[key + '_UID'])
+    if (!login && !env[key + '_UID']) return undefined
+    if (!login || !Number.isSafeInteger(id) || id <= 1) throw Error('invalid ' + key + ' identity')
+    return { id, login: slug(login) }
+  }
   return {
     url: value('GITEA_URL', site?.gitea.apiUrl).replace(/\/$/, ''),
     publicUrl,
     browserUrl: (env.GITEA_PUBLIC_URL || site?.gitea.webUrl)?.replace(/\/$/, ''),
     bot, botId,
+    setupBots: { ci: site?.gitea.ci ?? collaborator('GITEA_REPO_CI'), reviewer: site?.gitea.reviewer ?? collaborator('GITEA_REPO_REVIEWER') },
     readonlyPat: value('GITEA_READONLY_PAT'),
     key: Buffer.from(value('GITEA_TOKEN_KEY'), 'base64'),
     businessKey: createPublicKey(value('CLOISTER_BIZ_PUBLIC_KEY')),
@@ -119,6 +127,7 @@ export class GiteaClient {
         (me.id === 1 && this.config.botId !== 1) ||
         (this.config.botId !== undefined && me.id !== this.config.botId))
       throw new Problem(503, 'Gitea read credential must belong to the configured non-admin bot')
+    return me.id as number
   }
   async response(path: string, init: RequestInit = {}) {
     if ((init.method && init.method !== 'GET') || init.body != null)

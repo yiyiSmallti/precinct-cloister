@@ -21,7 +21,19 @@ interface Options {
 }
 export async function registerGitea(app: FastifyInstance, { db, config, authenticate, onEvent }: Options) {
   const client = new GiteaClient(db, config)
-  await client.verifyIdentity()
+  const readerId = await client.verifyIdentity()
+  async function ownerAccount(actor: string) {
+    const mapped = [...(config.reviewAuthors ?? [])].filter(([, u]) => u.member === actor)
+    if (mapped.length > 1) throw new Problem(403, '请为当前成员关联唯一的 Gitea 账号')
+    if (mapped.length === 1) return { id: mapped[0][0], login: mapped[0][1].login }
+    // Invited members can be provisioned after the service started.
+    const { rows } = await db.query('SELECT forge_uid, gitea_login FROM forge_member_mappings WHERE org_user_id=$1', [actor])
+    const id = Number(rows[0]?.forge_uid), login = rows[0]?.gitea_login
+    const reserved = [readerId, config.setupBots?.ci?.id, config.setupBots?.reviewer?.id]
+    if (!Number.isSafeInteger(id) || id <= 1 || !login || config.reviewAuthors?.has(id) || reserved.includes(id))
+      throw new Problem(403, '请先为当前成员关联 Gitea 账号')
+    return { id, login: slug(login) }
+  }
   registerReleaseReads(app, db, client, authenticate)
   app.decorate('retireWithdrawnPulls', async (issue: string) => {
     const { rows } = await db.query(
@@ -37,6 +49,19 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     throw humanGiteaAction()
   })
   app.get('/v1/project/gitea/oauth/callback', async () => { throw humanGiteaAction() })
+  // Return public identities only. Repository writes use the member's own
+  // Gitea authorization on the device, never the project's reader.
+  app.get('/v1/projects/:project/repo-setup', async req => {
+    const actor = await authenticate(req)
+    await member(db, slug((req.params as any).project), actor, true)
+    const owner = await ownerAccount(actor)
+    if (!config.browserUrl) throw new Problem(503, '请配置 Gitea 网页地址')
+    const account = (u?: {id: number; login: string}) => u && ({id:u.id, login:u.login})
+    return {
+      base_url: config.browserUrl, owner, reader: {id:readerId, login:config.bot},
+      ci: account(config.setupBots?.ci), reviewer: account(config.setupBots?.reviewer),
+    }
+  })
   app.post('/v1/projects/:project/repos', async (req) => {
     const project = slug((req.params as any).project)
     const actor = await authenticate(req)
@@ -46,8 +71,8 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     const reviewer = b.reviewer ? slug(b.reviewer) : null
     // Link an existing private repository locally. Never create hooks, grant access
     // or push with the service account. A login alone is not proof of ownership.
-    const identity = [...(config.reviewAuthors ?? [])].find(([, u]) => u.member === actor && u.login === owner)
-    if (!identity) throw new Problem(403, '只能绑定本人已关联的 Gitea 账号名下的仓库')
+    const identity = await ownerAccount(actor)
+    if (identity.login !== owner) throw new Problem(403, '只能绑定本人已关联的 Gitea 账号名下的仓库')
     const res = await client.response('/repos/' + repo)
     if (!res.ok) {
       await res.body?.cancel()
@@ -56,7 +81,7 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
       throw new Problem(502, 'Gitea 仓库查询失败')
     }
     const upstream = await res.json()
-    if (upstream?.owner?.id !== identity[0] || upstream.owner.login !== owner ||
+    if (upstream?.owner?.id !== identity.id || upstream.owner.login !== owner ||
         upstream.full_name !== repo || !Number.isSafeInteger(upstream.id) || upstream.id <= 0 ||
         upstream.private !== true || upstream.archived !== false || upstream.mirror !== false ||
         upstream.permissions?.pull !== true)

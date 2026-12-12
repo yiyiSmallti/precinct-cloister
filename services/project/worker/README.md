@@ -6,6 +6,13 @@
 
 rootfs 需要可执行的 Node.js 24、可在目标 Linux 架构运行的 dsh 安装和正常的 dsh workspace-write 沙盒依赖。当前验收使用 `@deepseek-ai/dsh@0.2.1-rc.5`。让 rootfs 的 dsh 版本与任务文件的 `dsh_version` 一致，并保留安装时的原生依赖。Worker 默认从 rootfs 内 `/opt/dsh/node_modules` 加载 dsh。
 
+代码任务还需要真正的 Bash 和 Git。Alpine 自带的 BusyBox sh 无法替代 Bash。构建 Alpine 镜像时，先在镜像内安装依赖并验证运行环境。若出现 `landlock-run: exec failed: No such file or directory`，检查命令路径和动态库，保留 workspace-write 限制。
+
+```sh
+apk add --no-cache bash git
+/bin/bash --noprofile --norc -ec 'git --version && node --version'
+```
+
 从空的 Node 层准备 dsh 时，在目标 Linux 镜像构建环境中安装同版本的运行依赖。
 
 ```bash
