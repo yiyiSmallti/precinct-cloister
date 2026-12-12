@@ -100,7 +100,7 @@ func main() {
 	m := orch.New(orch.Config{
 		TaskDir:     env("CLOISTER_TASK_DIR", "/var/lib/cloister/tasks"),
 		SecretsRoot: env("CLOISTER_SECRETS_ROOT", "/dev/shm/cloister"),
-		Args:        strings.Fields(env("SANDBOX_CMD", "/usr/local/bin/node /opt/cloister/runner.js")),
+		Args:        strings.Fields(env("SANDBOX_CMD", "/usr/local/bin/node /opt/cloister/project-worker/session-runner.mjs")),
 		ProjectArgs: strings.Fields(env("SANDBOX_PROJECT_CMD", "/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs")),
 		UID:         uint32(uid), GID: uint32(gid),
 		Upstreams:   upstreams,

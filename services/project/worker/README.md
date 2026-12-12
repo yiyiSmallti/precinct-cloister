@@ -24,13 +24,14 @@ npm install --prefix /opt/dsh --omit=dev @deepseek-ai/dsh@0.2.1-rc.5 \
 
 ```bash
 install -d "$ROOTFS/opt/cloister/project-worker"
-install -m 0644 services/project/worker/{project-runner.mjs,project-runtime.mjs,project-worker.patch.yml,report-tool.mjs,snapshot.mjs,gateway.mjs} \
+install -m 0644 services/project/worker/{session-runner.mjs,project-runner.mjs,project-runtime.mjs,project-worker.patch.yml,report-tool.mjs,snapshot.mjs,gateway.mjs} \
   "$ROOTFS/opt/cloister/project-worker/"
 ```
 
-在 **Orchestrator** 的启动环境中选择项目入口。该命令的路径按沙盒内部路径解释，普通任务仍由各自的 runner 启动。
+在 **Orchestrator** 的启动环境中选择项目入口。该命令的路径按沙盒内部路径解释，普通工作区任务使用独立的会话入口。
 
 ```text
+SANDBOX_CMD=/usr/local/bin/node /opt/cloister/project-worker/session-runner.mjs
 SANDBOX_PROJECT_CMD=/usr/local/bin/node /opt/cloister/project-worker/project-runner.mjs
 ```
 
@@ -56,3 +57,11 @@ CLOISTER_DSH_NODE_MODULES=/opt/dsh/node_modules \
 ```
 
 默认写出 `e2e/report/project-worker-report.json`。可传一个文件路径作为第一个参数。报告记录实际 dsh 版本、经 Unix socket 的模型请求、三种结构化交付、文件捕获握手，以及沙盒 Bash 通过现有 `cloister-cli` 发出的 PR 请求。测试中的模型、PR 服务和 Orchestrator 捕获回执由本地验收程序提供。
+
+## Alcove 普通云会话
+
+部署时先安装以上文件，再更新编排器和启动环境。若已有启动脚本显式指定 SANDBOX_CMD，务必一并更新。e2e/sandbox/runner.js 只供测试镜像使用。确认没有正在执行的任务后重启编排器。
+
+普通任务使用同版本 DSH 和组织网关，每次派发执行一轮。会话入口只返回主助手的最终文本，不注册项目交付工具。编排器在沙盒成功退出且工作区与会话保存完成后，将文本写入 finished 事件的 summary，供 Index 展示。空回复和模型错误会让进程以非零状态退出。超过 11000 个 Unicode 码点的回复会截断并标注。
+
+在装有上述 DSH 依赖的环境运行 `CLOISTER_DSH_NODE_MODULES=/opt/dsh/node_modules node e2e/cloud-session.mjs`。再从 Alcove 空白组织工作区派发只读算术任务，确认 Index 卡片包含答案、文件未改变、写入权回到设备。

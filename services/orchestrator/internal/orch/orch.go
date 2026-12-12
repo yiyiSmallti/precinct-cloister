@@ -67,16 +67,17 @@ type Manager struct {
 }
 
 type run struct {
-	id        string
-	h         executor.Handle
-	gw        *gateway.Gateway
-	dir        string // TaskDir/<run id>
-	previewDir string // writable host<->sandbox dir mounted at /run/cloister/preview
-	secrets    string // SecretsRoot/<run id>
-	cancel    context.CancelFunc
-	stopping  bool
-	wallTimer *time.Timer
-	inputMu   sync.Mutex
+	sessionAnswer string // guarded by the task lock, published only after successful writeback
+	id            string
+	h             executor.Handle
+	gw            *gateway.Gateway
+	dir           string // TaskDir/<run id>
+	previewDir    string // writable host<->sandbox dir mounted at /run/cloister/preview
+	secrets       string // SecretsRoot/<run id>
+	cancel        context.CancelFunc
+	stopping      bool
+	wallTimer     *time.Timer
+	inputMu       sync.Mutex
 }
 
 func New(cfg Config, st *store.Store, sc *syncclient.Client, ex executor.Executor, iss *tokens.Issuer) *Manager {
@@ -446,9 +447,14 @@ func (m *Manager) pump(taskID string, r *run) {
 	for line := range r.h.Lines() {
 		var wire struct {
 			spec.Event
-			CaptureAck bool `json:"capture_ack"`
+			CaptureAck    bool   `json:"capture_ack"`
+			SessionAnswer string `json:"session_answer"`
 		}
 		if json.Unmarshal([]byte(line), &wire) != nil || (!spec.EventTypes[wire.Type] && wire.Type != "report") {
+			continue
+		}
+		if wire.Type == "progress" && wire.SessionAnswer != "" {
+			m.saveAnswer(taskID, r, wire.SessionAnswer)
 			continue
 		}
 		e := wire.Event
@@ -484,6 +490,15 @@ func (m *Manager) pump(taskID string, r *run) {
 	} else {
 		m.endRun(taskID, r, "failed", &spec.EventError{Code: "exit", Message: fmt.Sprintf("sandbox exited with status %d", code)})
 	}
+}
+
+// Never let a late response cross a pause, cancel or resume boundary.
+func (m *Manager) saveAnswer(taskID string, r *run, answer string) {
+	defer m.lock(taskID)()
+	if m.getRun(taskID) != r || r.stopping || len(answer) > 48*1024 {
+		return
+	}
+	r.sessionAnswer = strings.TrimSpace(answer)
 }
 
 // emitFromRun stores an event the sandbox of run r wrote, only while r is still the task's running run. Pause, Cancel
@@ -600,7 +615,11 @@ func (m *Manager) finish(ctx context.Context, t *store.Task, r *run, state strin
 	case "paused":
 		m.emit(t, spec.Event{Type: "paused", Summary: fmt.Sprintf("paused; workspace revision %d and session saved", snap.Revision), SnapshotID: snap.SnapshotID})
 	case "finished":
-		m.emit(t, spec.Event{Type: "finished", Summary: fmt.Sprintf("finished; workspace revision %d", snap.Revision), SnapshotID: snap.SnapshotID})
+		summary := fmt.Sprintf("finished; workspace revision %d", snap.Revision)
+		if sp.Project == nil && r.sessionAnswer != "" {
+			summary = r.sessionAnswer
+		}
+		m.emit(t, spec.Event{Type: "finished", Summary: summary, SnapshotID: snap.SnapshotID})
 	default:
 		m.emit(t, spec.Event{Type: "failed", Summary: why.Message, SnapshotID: snap.SnapshotID, Error: why})
 	}
