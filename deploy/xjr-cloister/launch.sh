@@ -19,6 +19,11 @@ case "$service" in
     *) exit 64 ;;
 esac
 
+# The org bot reads and comments on Issues through the internal Project service.
+if [ "$service" = bothost ]; then
+    export CLOISTER_PROJECT_URL="${CLOISTER_PROJECT_URL:-http://project:8085}"
+fi
+
 if [ "$service" = project ]; then
     if [ -n "${GITEA_URL:-}" ]; then
         head -c 1 "$GITEA_READONLY_PAT_FILE" >/dev/null ||
