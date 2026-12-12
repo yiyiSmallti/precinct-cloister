@@ -38,13 +38,17 @@ export async function createInvite(db: Db, actor: string, b: InviteRequest, dire
   const row = await tx(db, async c => {
     await lockInviteIdentity(c, b.org_user_id)
     if (directory) {
-      const occupied = await c.query(`
-        SELECT 1 FROM users WHERE lower(org_user_id) = lower($1)
-        UNION ALL
+      const openInvite = await c.query(`
         SELECT 1 FROM org_invites WHERE lower(org_user_id) = lower($1)
           AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
         LIMIT 1`, [b.org_user_id])
-      if (occupied.rowCount) throw new HttpError(409, 'conflict', 'this account already exists or has an open invite')
+      if (openInvite.rowCount) throw new HttpError(409, 'conflict', 'this account already exists or has an open invite')
+      const existing = (await c.query(`
+        SELECT u.org_user_id, u.left_at,
+          EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved') AS has_device
+        FROM users u WHERE lower(u.org_user_id) = lower($1) LIMIT 1`, [b.org_user_id])).rows[0]
+      if (existing && (existing.org_user_id !== b.org_user_id || existing.left_at !== null || existing.has_device))
+        throw new HttpError(409, 'conflict', 'this account already exists or has an open invite')
     }
     // For delegated creation, the hash reserves a row but matches no generated invitation code.
     const hash = sha256(code ? normalizeInvite(code) : secret('unissued_invite'))

@@ -785,6 +785,14 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const text = await res.text()
     return reply.code(res.status).type('application/json; charset=utf-8').send(text || '{}')
   }
+  app.get('/v1/project/web/directory/members', async (req, reply) => {
+    const q = req.query as Record<string, string>
+    const params = new URLSearchParams()
+    if (q.after !== undefined) params.set('after', q.after)
+    if (q.limit !== undefined) params.set('limit', q.limit)
+    if (q.invitable !== undefined) params.set('invitable', q.invitable)
+    return directory(req, reply, 'GET', '/members' + (params.size ? '?' + params : ''))
+  })
   app.get('/v1/project/web/directory/invites', async (req, reply) => {
     const q = req.query as Record<string, string>
     const params = new URLSearchParams()
