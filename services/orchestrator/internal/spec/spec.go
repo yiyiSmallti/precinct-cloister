@@ -5,12 +5,14 @@ package spec
 import "time"
 
 type CloudEnvironment struct {
-	Name      string `json:"name"`
-	CPU       int    `json:"cpu"`
-	MemoryGiB int    `json:"memory_gib"`
-	Runtime   string `json:"runtime"`
-	Model     string `json:"model"`
-	Effort    string `json:"effort"`
+	ModelSource   string `json:"model_source,omitempty"`
+	DeviceChannel string `json:"device_channel,omitempty"`
+	Name          string `json:"name"`
+	CPU           int    `json:"cpu"`
+	MemoryGiB     int    `json:"memory_gib"`
+	Runtime       string `json:"runtime"`
+	Model         string `json:"model"`
+	Effort        string `json:"effort"`
 }
 
 // TaskSpec is the bothost → orchestrator contract (task-spec.schema.json).

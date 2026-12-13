@@ -27,6 +27,15 @@ type Gateway struct {
 
 // Start listens on socketPath and proxies /<prefix>/rest to upstream[prefix]/rest.
 func Start(socketPath, taskID string, up Upstreams) (*Gateway, error) {
+	return StartSession(socketPath, taskID, up, false, "")
+}
+
+// StartSession pins the destination at launch. The sandbox cannot pick another
+// user's device or access the secondary upstream as a proxy prefix.
+func StartSession(socketPath, taskID string, up Upstreams, org bool, channel string) (*Gateway, error) {
+	if org && up["organization"] == nil {
+		return nil, errors.New("organization gateway is not configured")
+	}
 	_ = os.Remove(socketPath)
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
@@ -39,13 +48,23 @@ func Start(socketPath, taskID string, up Upstreams) (*Gateway, error) {
 	}
 	proxies := map[string]*httputil.ReverseProxy{}
 	for prefix, target := range up {
+		if prefix == "organization" {
+			continue
+		}
 		t := target
+		if org && prefix == "gatehouse" {
+			t = up["organization"]
+		}
 		proxies[prefix] = &httputil.ReverseProxy{
 			Rewrite: func(r *httputil.ProxyRequest) {
 				r.SetURL(t)
 				r.Out.URL.Path = strings.TrimSuffix(t.Path, "/") + "/" + strings.SplitN(strings.TrimPrefix(r.In.URL.Path, "/"), "/", 2)[1]
 				r.Out.URL.RawPath = ""
 				r.Out.Header.Set("X-Cloister-Task", taskID)
+				r.Out.Header.Del("X-Alcove-Device-Channel")
+				if prefix == "gatehouse" && channel != "" {
+					r.Out.Header.Set("X-Alcove-Device-Channel", channel)
+				}
 				if prefix == "gatehouse" && r.Out.Header.Get("X-Gatehouse-Session") == "" {
 					r.Out.Header.Set("X-Gatehouse-Session", taskID)
 				}

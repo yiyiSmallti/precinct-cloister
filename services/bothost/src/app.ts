@@ -152,6 +152,11 @@ export function buildApp({ cfg, db, events }: AppDeps) {
     // ADR 0008 决定 5: issue_id makes the cloud task a project task of that Issue (device-dispatched file/code work).
     // It runs like a cloud-executed project task: in the project's workspace from its current head, with no device
     // lease to move, and its deliveries go to the Issue.
+    if (b.cloud_environment) {
+      const { model_source, device_channel } = b.cloud_environment
+      if ((model_source === 'device') !== Boolean(device_channel) || (model_source === 'device' && !a.device))
+        throw new HttpError(400, 'invalid_request', '个人模型需要由发起设备建立专用通道')
+    }
     if (b.cloud_environment && b.issue_id !== undefined) throw new HttpError(400, 'invalid_request', '云会话配置只适用于普通工作区任务')
     if (b.issue_id !== undefined) return reply.code(201).send(await projectDispatch(a, b))
     const ws = b.workspace_id as string
