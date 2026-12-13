@@ -5,7 +5,7 @@ import { Readable } from 'node:stream'
 export const gatewayBaseURL = 'http://cloister-gateway/gatehouse'
 
 /** DSH's Anthropic adapter uses fetch; this transport streams it over the existing sandbox socket. */
-export function installGatewayFetch(socketPath, tokenPath) {
+export function installGatewayFetch(socketPath, tokenPath, effort) {
   const origin = new URL(gatewayBaseURL).origin
   globalThis.fetch = async (input, init) => {
     const request = new Request(input, init)
@@ -15,7 +15,12 @@ export function installGatewayFetch(socketPath, tokenPath) {
     }
     // The loopback bridge reads exactly Content-Length bytes. Node would send a
     // piped Request as chunked, which the bridge interprets as an empty prompt.
-    const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined
+    let body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined
+    if (effort && body && url.pathname === '/gatehouse/v1/messages') {
+      const input = JSON.parse(body)
+      input.output_config = { ...input.output_config, effort }
+      body = Buffer.from(JSON.stringify(input))
+    }
     const token = (await readFile(tokenPath, 'utf8')).trim()
     if (!token) throw new Error('The sandbox gateway token is unavailable')
     const headers = new Headers(request.headers)

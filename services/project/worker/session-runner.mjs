@@ -12,9 +12,9 @@ if (task.project != null || task.profile !== 'worker' || typeof task.prompt !== 
   throw new Error('Expected an ordinary workspace task')
 }
 const selection = task.cloud_environment
-if (selection?.runtime === 'index') {
-  const { indexSession } = await import('./index-session.mjs')
-  await indexSession(task)
+if (selection?.runtime === 'index' || selection?.runtime === 'codex') {
+  const { sdkSession } = await import('./index-session.mjs')
+  await sdkSession(task)
   await new Promise(resolve => process.stdout.write('', resolve))
   process.exit(0)
 }
@@ -32,7 +32,7 @@ Object.assign(process.env, {
   DSH_HOME: dshHome, DSH_PERMISSION_MODE: 'workspace-write', DSH_TELEMETRY_MODE: 'DISABLED',
   DSH_TELEMETRY_DISABLED: '1', DEEPSEEK_BASE_URL: gatewayBaseURL, DEEPSEEK_API_KEY: 'cloister-gateway',
 })
-installGatewayFetch(process.env.CLOISTER_GATEWAY_SOCKET, join(process.env.CLOISTER_SECRETS_DIR, 'gateway.token'))
+installGatewayFetch(process.env.CLOISTER_GATEWAY_SOCKET, join(process.env.CLOISTER_SECRETS_DIR, 'gateway.token'), selection?.effort)
 const saved = snapshot(home, dshHome, task.session_id)
 const { resumeSession } = task.resumed ? saved.restore() : { resumeSession: false }
 saved.saveInbox({ pending: [], handled: [] })

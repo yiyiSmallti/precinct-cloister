@@ -25,6 +25,10 @@ func TestCloudValidation(t *testing.T) {
 	if err != nil || r.CPU != 10 || r.MemoryBytes != 16<<30 {
 		t.Fatal(r, err)
 	}
+	sp.CloudEnvironment.Runtime = "codex"
+	if _, err := resources(&sp); err != nil {
+		t.Fatal(err)
+	}
 	sp.CloudEnvironment.Runtime = "other"
 	if _, err := resources(&sp); err == nil {
 		t.Fatal("unknown runtime")
