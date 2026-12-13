@@ -35,7 +35,7 @@ func resources(sp *spec.TaskSpec) (executor.Resources, error) {
 	if strings.TrimSpace(env.Name) == "" || utf8.RuneCountInString(env.Name) > 48 || env.CPU < 1 || env.CPU > maxEnvironmentCPU || env.MemoryGiB < 1 || env.MemoryGiB > maxEnvironmentGiB {
 		return r, bad("云环境名称或资源配置超出范围")
 	}
-	if env.Runtime != "index" && env.Runtime != "dsh" {
+	if env.Runtime != "index" && env.Runtime != "dsh" && env.Runtime != "codex" {
 		return r, bad("云端没有安装所选运行时")
 	}
 	if !modelID.MatchString(env.Model) {

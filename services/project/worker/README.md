@@ -41,6 +41,8 @@ npm install --prefix /opt/alcove --omit=dev
 CLOISTER_INDEX_ROOT=/opt/alcove CLOISTER_DSH_NODE_MODULES=/opt/dsh/node_modules node e2e/cloud-session.mjs
 ```
 
+托管 Codex 与桌面端使用同一个 precinct-runtimes 适配器。将该仓库 aa75d86 的 adapter/common 和 adapter/codex 放到镜像的 `/opt/alcove-codex/adapter/`，并写入仅含 `{"type":"module"}` 的 adapter/package.json。使用该版本 releases.json 锁定的官方 Codex CLI 0.172.0，校验对应 Linux 架构的 npm 包完整性后将 vendor 目录下的平台文件安装到 `/opt/alcove-codex`，保留 bin、codex-path 和 codex-resources，设置 codex 软链接指向 bin/codex。以普通沙盒用户复测上面的命令，同时设置 `CLOISTER_CODEX_ROOT=/opt/alcove-codex`。保持网络命名空间隔离，适配器只使用本地回环及现有网关套接字。个人登录的 codex-native 不在支持范围内。
+
 先更新外置 Worker 和编排器，再启用 BotHost、插件及客户端。普通会话按派发时的运行时、模型 ID 和思考强度启动。模型须由组织 Gatehouse 的 Messages 接口提供，本机 API 密钥和地址不会上传。旧请求未传入选择时使用原有 DSH 配置。快照恢复沿用原会话设置。
 
 每个普通云环境可配置 1 至 10 核 CPU、1 至 16 GiB 内存。创建和恢复会话时独立校验每个环境的规格。每位用户可创建多个环境，账号没有环境数量、并发数或累计 CPU 和内存上限。实际可用资源受宿主机容量限制。

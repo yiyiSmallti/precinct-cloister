@@ -46,6 +46,9 @@ func Start(socketPath, taskID string, up Upstreams) (*Gateway, error) {
 				r.Out.URL.Path = strings.TrimSuffix(t.Path, "/") + "/" + strings.SplitN(strings.TrimPrefix(r.In.URL.Path, "/"), "/", 2)[1]
 				r.Out.URL.RawPath = ""
 				r.Out.Header.Set("X-Cloister-Task", taskID)
+				if prefix == "gatehouse" && r.Out.Header.Get("X-Gatehouse-Session") == "" {
+					r.Out.Header.Set("X-Gatehouse-Session", taskID)
+				}
 				r.Out.Header.Del("X-Forwarded-For")
 			},
 		}

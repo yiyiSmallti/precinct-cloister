@@ -59,7 +59,7 @@ export interface CloudEnvironment {
   name: string
   cpu: number
   memory_gib: number
-  runtime: 'index' | 'dsh'
+  runtime: 'index' | 'dsh' | 'codex'
   model: string
   effort: '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 }

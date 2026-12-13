@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yiyiSmallti/precinct-cloister/contracts/v1/common.schema.json",
   "title": "Cloister contracts v1: shared definitions",
-  "x-version": "1.1.0",
+  "x-version": "1.2.0",
   "$defs": {
     "id": {
       "description": "Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.",
@@ -38,7 +38,7 @@
         "name": { "type": "string", "minLength": 1, "maxLength": 48 },
         "cpu": { "type": "integer", "minimum": 1, "maximum": 10 },
         "memory_gib": { "type": "integer", "minimum": 1, "maximum": 16 },
-        "runtime": { "enum": ["index", "dsh"] },
+        "runtime": { "enum": ["index", "dsh", "codex"] },
         "model": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]{0,191}$" },
         "effort": { "enum": ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"] }
       }
