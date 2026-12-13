@@ -318,10 +318,49 @@ def route_body(baseline, candidate):
     return True
 
 
+GATEWAY_SECRET = ROOT / "secrets/access-gateway"
+GATEWAY_BIND = "      - /srv/cloister/secrets/access-gateway:/run/cloister/access-gateway:ro"
+ACCESS_ANCHOR = "      - /srv/cloister/secrets/access-admin-token:/run/cloister/access-admin-token:ro"
+
+
+def gateway_compose(original):
+    """Only the operator-installed Access stanza can gain this single read-only bind."""
+    lines = original.splitlines(keepends=True)
+    if original.count(ACCESS_ANCHOR) != 1 or original.count("  access:\n") != 1:
+        raise ValueError("unexpected Access configuration")
+    index = lines.index(ACCESS_ANCHOR + "\n")
+    service = next((line for line in reversed(lines[:index]) if re.match(r"^  [^ #]", line)), "")
+    if service != "  access:\n":
+        raise ValueError("gateway mount must belong to Access")
+    if "/access-gateway" in original:
+        if original.count("/access-gateway") != 2 or lines[index+1:index+2] != [GATEWAY_BIND + "\n"]:
+            raise ValueError("unexpected gateway bind")
+        return original
+    lines.insert(index + 1, GATEWAY_BIND + "\n")
+    return "".join(lines)
+
+
+def stage_gateway(stage):
+    # Presence of this host file is the operator opt-in. The release cannot supply it.
+    if not GATEWAY_SECRET.exists():
+        return
+    st = GATEWAY_SECRET.lstat()
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_gid != 1000
+            or stat.S_IMODE(st.st_mode) != 0o640):
+        raise ValueError("invalid Access gateway secret permissions")
+    path = stage / "compose.yaml"
+    if path.read_bytes() != live("compose.yaml").read_bytes():
+        raise ValueError("gateway activation requires unchanged site Compose")
+    path.write_text(gateway_compose(path.read_text()))
+
+
 def check_site_files(stage):
     for key in ("compose.yaml", "mcp/compose.yaml"):
         before, after = compose_template(live(key)), compose_template(stage / key)
         if before == after:
+            continue
+        if (key == "compose.yaml" and GATEWAY_SECRET.exists()
+                and (stage / key).read_bytes() == gateway_compose(live(key).read_text()).encode()):
             continue
         # Only the Project receiver stanza can acquire its fixed public MCP URL
         # and the same reserved directory-admin IDs Access already uses. Neither

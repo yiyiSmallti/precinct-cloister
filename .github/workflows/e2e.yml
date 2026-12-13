@@ -20,6 +20,8 @@ jobs:
           persist-credentials: false
       - name: Verify release selection, callbacks and repeat deployment
         run: python3 -IB deploy/xjr-cloister/update/acceptance/release-flow.py
+      - name: Verify Access-only gateway mount
+        run: python3 -IB deploy/xjr-cloister/update/acceptance/access-gateway.py
   receiver-updates:
     runs-on: ubuntu-latest
     steps:

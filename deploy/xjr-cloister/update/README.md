@@ -69,3 +69,9 @@ python3 -IB deploy/xjr-cloister/update/acceptance/release-flow.py
 由宿主 operator 在 root 控制的 `/srv/cloister/update/migration-approvals/<完整 release commit>.json`（0600）为 access/011、project/517、project/518、sync/106、sync/107 各填一条记录。键为输出的完整 owner/文件名，值包含 `sha256` 和有实际验收依据的 `old_writers_compatible`。517 和 107 还须匹配更新器内固定的路径及文件摘要。access/012、bothost/312、project/519 按普通规则检查。站点接管列表须包含 cloister.conf 才会更新公网路径；这次 selector 扩展要求现场片段其余字节完全相同。
 
 切换及可回退验收期间隔离业务写入和后台派单，保持 Gitea 人工审核开启。旧 Project 无法处理新版 awaiting 工单的正常开工流程。确认旧镜像、配置及恢复材料可用后，在隔离状态完成新版检查，再开放写入。恢复程序会保留已提交迁移和业务数据；开放新版业务写入后，回切旧程序须先处理其无法消费的在途状态。宿主安装、现场写入隔离和审批均由 operator 执行。
+
+### 组织设备模型网关
+
+保留站点自行维护的 compose.yaml，并由发布更新 launch.sh。先在站点准备启用组织鉴权和审计的 Gatehouse，确认 https://xjrckj.com:18081/v1/access/org-model/v1/chat/completions 未携带令牌时返回 401。组织管理员在主机单独准备与鉴权插件配对的服务密钥文件 /srv/cloister/secrets/access-gateway，属主 root、组 1000、权限 0640。不得写入多个服务共享的 optional.env。
+
+从已审查版本安装更新器后，下一次正式发布只给 Access 增加该文件的只读挂载。未配置该文件的旧站点不改变挂载。启用后保留文件，轮换时同步更新鉴权插件和 Access。验证已批准的组织工作区能自动获得网关地址、未授权请求被拒绝、审计已入库。
