@@ -89,6 +89,9 @@ func main() {
 	gid, _ := strconv.Atoi(env("SANDBOX_GID", "1000"))
 	serviceToken := need("CLOISTER_SERVICE_TOKEN")
 	upstreams := gateway.Upstreams{"gatehouse": mustURL("GATEHOUSE_URL"), "cloister": mustURL("CLOISTER_API_URL")}
+	if os.Getenv("CLOISTER_ORG_GATEHOUSE_URL") != "" {
+		upstreams["organization"] = mustURL("CLOISTER_ORG_GATEHOUSE_URL")
+	}
 	if os.Getenv("CLOISTER_PROJECT_URL") != "" {
 		upstreams["project"] = mustURL("CLOISTER_PROJECT_URL")
 	}

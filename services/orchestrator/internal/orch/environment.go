@@ -38,6 +38,9 @@ func resources(sp *spec.TaskSpec) (executor.Resources, error) {
 	if env.Runtime != "index" && env.Runtime != "dsh" && env.Runtime != "codex" {
 		return r, bad("云端没有安装所选运行时")
 	}
+	if env.ModelSource != "organization" && env.ModelSource != "device" && env.ModelSource != "" || (env.ModelSource == "device") != (env.DeviceChannel != "") || env.DeviceChannel != "" && !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(env.DeviceChannel) {
+		return r, bad("模型来源与设备通道不匹配")
+	}
 	if !modelID.MatchString(env.Model) {
 		return r, bad("无效的云会话模型")
 	}

@@ -451,6 +451,8 @@ export interface CloudEnvironment {
   cpu: number
   memory_gib: number
   runtime: 'index' | 'dsh' | 'codex'
+  model_source?: 'organization' | 'device'
+  device_channel?: string
   model: string
   effort: '' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 }

@@ -327,7 +327,12 @@ func (m *Manager) start(ctx context.Context, t *store.Task, snap *spec.Snapshot)
 		return err
 	}
 	r.previewDir = previewDir
-	if r.gw, err = gateway.Start(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams); err != nil {
+	channel := ""
+	useOrg := sp.CloudEnvironment != nil && sp.CloudEnvironment.ModelSource != ""
+	if useOrg {
+		channel = sp.CloudEnvironment.DeviceChannel
+	}
+	if r.gw, err = gateway.StartSession(filepath.Join(sock, "api.sock"), t.TaskID, m.cfg.Upstreams, useOrg, channel); err != nil {
 		return fmt.Errorf("gateway: %w", err)
 	}
 	env := []string{
