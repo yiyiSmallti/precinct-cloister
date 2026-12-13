@@ -42,4 +42,11 @@ if [ -r "/run/cloister/optional.env" ]; then
     set +a
 fi
 
+if [ "$service" = access ] && [ -f /run/cloister/access-gateway ]; then
+    CLOISTER_GATEWAY_SECRET=$(cat /run/cloister/access-gateway)
+    [ -n "$CLOISTER_GATEWAY_SECRET" ] || exit 78
+    export CLOISTER_GATEWAY_SECRET
+    export CLOISTER_GATEWAY_URL="https://xjrckj.com:18081/v1/access/org-model"
+fi
+
 exec node "services/$service/src/main.ts"

@@ -91,6 +91,8 @@ def build(source, stage, suffix, commit, tag, schema, release_site_files, receiv
     rt.env_tags(ROOT / "mcp/image.env", stage / "mcp/image.env", {"MCP_IMAGE": suffix})
     refs = {s: f"xjr-cloister/{s}:{suffix}" for s in rt.SERVICES}
     # Check source text before Compose can dereference include/extends/env_file.
+    if "compose.yaml" not in release_site_files:
+        rt.stage_gateway(stage)
     rt.check_site_files(stage)
     for mcp in (False, True):
         rt.validate_config(rt.config(ROOT, mcp), rt.config(stage, mcp), mcp, refs)
