@@ -30,3 +30,28 @@
 外部接收端的开始链接位于 `/board/dispatch/<offer>/<receiver>`。GET 只展示，POST 校验同源、会话、会话绑定的 CSRF、当前受理人和代次。开始后，仅选定的接收端可领取正文。外部接收端和云端执行互斥；撤回、改派、过期的邀请不能领取。已经进入执行的旧任务在迁移时保留。外部答复按 Issue 的评审设置进入完成或评审；需要文件写回或代码合并的交付仍需对应产物。
 
 看板左侧栏的“接入 Agent”（`/board/#/agents`，旧地址 `/board/agents` 会跳转过去）按 Claude Code、Codex 和其他 MCP 客户端分别给出可以复制的提示词。成员把提示词发给自己的 Agent，Agent 会注册远程 MCP，浏览器登录仍由成员本人确认。MCP 地址取自 `CLOISTER_MCP_PUBLIC_URL`，不设置时页面会提示未提供。部署了接收器下载（`CLOISTER_RECEIVER_ARCHIVE`）的实例还会在同一页面提供收件端安装提示词。提示词里带有安装包的 SHA-256（来自 `GET /v1/project/receivers/installation`），复制给已接入的 Agent，由它获取短时链接、下载到本机并校验。成员在自己的设备上登录并绑定具体对话，运行接收端即可补收有效派单。当前 xjrckj 使用外部 Agent 执行，云端执行入口关闭。
+
+## CI/CD 看板
+
+打开 `/board/#/ci`。已接入 Gitea 的 Project 按当前成员的项目仓库绑定读取默认分支、保护规则和 PR 的提交状态。每页最多读取 10 个默认分支提交和 10 个 PR，按 SHA 去重查询检查结果。Gitea 没有上报状态的提交与查询失败的提交会分别标识。
+
+如需查看构建日志、运行队列、产物摘要和部署记录，可以为每个仓库分别配置[构建机与部署机的代理](../../deploy/ci-agent/README.md)。在 Project 进程设置 `CLOISTER_CI_SOURCES_FILE` 指向只读 JSON 文件的绝对路径，服务启动时加载。示例中的仓库 ID 为字符串，取自看板 `GET /v1/project/release-sources` 的 `upstream_id`，仓库全名和 ID 必须同时匹配。
+
+```json
+[
+  {
+    "id": "42",
+    "repo": "team/app",
+    "ci": { "url": "https://build.example.org/app", "token_file": "/run/cloister/ci/app", "retry": true },
+    "cd": [
+      { "url": "https://deploy.example.org/app", "token_file": "/run/cloister/cd/app" }
+    ]
+  }
+]
+```
+
+每个仓库可以绑定一个构建服务和多个部署环境，按需省略 `ci` 或 `cd`。远程使用 HTTPS，同机的回环地址支持 HTTP。令牌文件由运维单独挂载，使用至少 32 个字符的随机值，每个代理独立。使用容器时注意回环地址指向容器自身。凭据在每次访问时读取，更新绑定配置后重启 Project。
+
+项目成员可以查看本项目仓库的构建和已开放的日志。只有项目负责人、配置开启 `retry` 且构建代理已设置重跑程序时才能重跑。重跑需要完整提交 SHA 和请求 UUID，遇到网络中断请沿用原 UUID，避免创建第二次构建。提交意图记入项目审计，队列和提交状态来自各自的服务。发版及回滚由部署侧原有的授权流程执行。
+
+本地验收使用带有建库权限的独立测试 PostgreSQL，将 `DATABASE_URL` 指向该测试库后在仓库根目录运行 `node e2e/ci-board.ts --chrome`。

@@ -95,7 +95,7 @@ const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: 
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
 // Pages beside the board, by their hash.
-const PAGES = { '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/members': 'members' }
+const PAGES = { '#/ci': 'ci', '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/members': 'members' }
 /** The page beside the board a hash names, if any: one of PAGES, or one session (#/s/<id>). */
 const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session' : undefined)
 const route = () => {
@@ -117,13 +117,17 @@ class Unauthorized extends Error {
     this.wecomBotName = wecomBotName || '连廊'
   }
 }
-async function api(method, path, body) {
+async function api(method, path, body, { signal } = {}) {
   const headers = { 'x-cloister-web': '1' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal })
   const data = r.status === 204 ? null : await r.json().catch(() => null)
   if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login, data?.wecom_auto_provision, data?.wecom_bot_login, data?.wecom_bot_name)
-  if (!r.ok) throw new Error(data?.message || '请求失败（' + r.status + '）')
+  if (!r.ok) {
+    const error = new Error(data?.message || '请求失败（' + r.status + '）')
+    error.status = r.status
+    throw error
+  }
   return data
 }
 
@@ -164,9 +168,19 @@ const value = (form, key) => (form.elements[key]?.value ?? '').trim()
 // Each load is numbered; only the newest one applies, so a slow answer for the project just left never lands
 // under the one just opened.
 let loads = 0
+let closeCI
+function leaveCI() {
+  closeCI?.()
+  closeCI = undefined
+}
+
 async function load() {
   const mine = ++loads
   const aside = pageOf(location.hash)
+  if (aside !== 'ci' && S.loaded === '#/ci') {
+    leaveCI()
+    S.loaded = ''
+  }
   if (aside) {
     if (S.loaded === location.hash) return
     S.loaded = location.hash
@@ -179,6 +193,17 @@ async function load() {
       if (!(e instanceof Unauthorized)) return false
       signIn(e.message)
       return true
+    }
+    if (aside === 'ci') {
+      import('./ci.js').then(({ showCI }) => {
+        if (pageOf(location.hash) !== 'ci' || closeCI) return
+        closeCI = showCI($('main'), { h, api, icon, toast, projectId: S.project?.id, unauthorized: (e) => {
+          if (!(e instanceof Unauthorized)) return false
+          fail(e)
+          return true
+        } })
+      }).catch((e) => { if (pageOf(location.hash) === 'ci') fail(e) })
+      return
     }
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
@@ -246,6 +271,7 @@ async function start() {
 }
 
 function fail(e) {
+  leaveCI()
   if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName)
   $('main').replaceChildren(empty('看板没有打开', e.message, h('button', { class: 'btn', onclick: () => location.reload(), text: '重新加载' })))
 }
@@ -260,6 +286,7 @@ function stopBotPoll() { if (botPollTimer) { clearInterval(botPollTimer); botPol
 
 function signIn(login, error, provider = S.me?.provider, wecomLogin, wecomAutoProvision = false, wecomBotLogin, wecomBotName = '连廊') {
   stopBotPoll()
+  leaveCI()
   const isGitea = provider === 'gitea'
   const identity = isGitea ? 'Gitea' : '企业微信'
   $('top').hidden = $('side').hidden = true
@@ -372,6 +399,7 @@ function empty(title, text, action) {
 
 // ---------- icons and marks ----------
 const ICONS = {
+  ci: 'M3 12h4l3-7 4 14 3-7h4',
   plus: 'M12 5v14M5 12h14', search: 'M11 17.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zm9 2.5-4.2-4.2',
   board: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16M15 4v16',
   list: 'M4 6h16M4 12h16M4 18h16', flag: 'M5 21V4h12l-2.5 4.5L17 13H5', reply: 'M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v4',
@@ -525,6 +553,7 @@ function renderSide(page) {
       link('#/sessions', '会话', icon('chat'), page === 'sessions' || page === 'session'),
       link('#/sessions/mine', '我的会话', icon('user'), page === 'mine'),
       link('#/knowledge', '知识', icon('list'), page === 'knowledge'),
+      link('#/ci', 'CI/CD', icon('ci'), page === 'ci'),
       link('#/releases', '发布版本', icon('tag'), page === 'releases'),
       link('#/agents', '接入 Agent', icon('plug'), page === 'agents'),
       S.me.can_manage_directory && link('#/members', '邀请成员', icon('user'), page === 'members')),

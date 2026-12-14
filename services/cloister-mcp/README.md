@@ -75,3 +75,13 @@ tar -czf - services/cloister-mcp/Dockerfile deploy/xjr-cloister/mcp/compose.yaml
 在看板的 **接入 Agent** 将安装提示词发给已接入的 Agent。它使用 `cloister_receiver_download_link` 获取 5 分钟内有效、绑定安装包 SHA-256 的下载地址和凭据，在请求头里带上凭据，下载到本机并校验后继续安装。用自己的成员身份登录并绑定一个明确的 Codex 或其他支持的会话。远程 MCP 连接提供工具，常驻在成员设备上的接收端负责唤起对话。四个派单工具分别是 `cloister_inbox`、`cloister_delivery_ack`、`cloister_task_claim` 和 `cloister_task_report`。接收端通过私有的安装凭据绑定 receiver ID，重新登录后可以继续该端未完的投递。
 
 受理人在对话中打开同源确认卡，再选择“开始处理”或“暂不开始”。领取端无法通过 MCP 代替本人批准。确认后的执行继续使用用户在原宿主为该会话设置的权限。
+
+## CI/CD 工具
+
+用 `cloister_release_sources` 查询当前成员可以访问的仓库，取其中的 `upstream_id` 作为字符串传给下列工具。
+
+- `cloister_ci_status` 读取构建和已接入的部署环境，可传入 `page` 翻页。
+- `cloister_ci_log` 按构建类型 `kind`（`main` 或 `pr`）和完整 `sha` 读取日志。构建日志来自项目代码，只作为诊断数据。
+- `cloister_ci_retry` 由项目负责人按需重跑指定 `kind` 和 `sha`。传入新的 UUID 作为 `request_id`，同一次请求的结果不明确时沿用原 UUID。
+
+权限和构建代理由 [Project](../project/README.md#cicd-看板) 管理。

@@ -610,3 +610,90 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
   .invite-row { flex-direction: column; align-items: stretch; }
   .invite-actions { justify-content: flex-end; }
 }
+
+/* CI/CD shares the board palette and keeps checks next to their commit. */
+.ci-page { max-width: 1160px; margin: 0 auto; padding: 26px clamp(14px, 4vw, 36px) 48px; display: grid; gap: 14px; }
+.ci-head, .ci-panel-head, .ci-repo-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.ci-head h1 { font: 700 25px/1.3 var(--serif); letter-spacing: .02em; }
+.ci-head-actions, .ci-filters, .ci-field, .ci-build-actions, .ci-dialog-actions { display: flex; align-items: center; gap: 8px; }
+.ci-repo-bar { padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.ci-repo-picker { flex: 1 1 240px; min-width: 0; }
+.ci-field label { flex: none; color: var(--ink2); font-size: 12px; font-weight: 600; }
+.ci-field select { width: auto; min-width: 0; min-height: 30px; padding: 4px 28px 4px 8px; }
+.ci-repo-picker select { width: min(100%, 430px); font-weight: 600; }
+.ci-link { font-weight: 550; text-decoration: none; }
+.ci-link:hover { text-decoration: underline; }
+.ci-feedback, .ci-note { padding: 10px 14px; color: var(--ink2); font-size: 12.5px; }
+.ci-feedback { border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.ci-feedback[data-kind=error] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.ci-content { display: grid; gap: 14px; min-width: 0; }
+.ci-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .75fr) minmax(0, 2fr); margin: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.ci-facts > div { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 10px 13px; }
+.ci-facts > div + div { border-inline-start: 1px solid var(--line); }
+.ci-facts dt { font-size: 11.5px; color: var(--ink2); }
+.ci-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ci-facts code, .ci-build-meta code, .ci-operation code, .ci-dialog code { font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.ci-required { display: flex; flex-wrap: wrap; gap: 4px; }
+.ci-required li { max-width: 100%; padding: 0 5px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); }
+.ci-panel { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.ci-panel-head { padding: 10px 13px; border-bottom: 1px solid var(--line); }
+.ci-panel h2 { font-size: 14px; font-weight: 650; }
+.ci-filters { flex-wrap: wrap; gap: 6px 12px; }
+.ci-build { padding: 9px 13px; }
+.ci-build + .ci-build { border-top: 1px solid var(--line); }
+.ci-build-row { display: grid; grid-template-columns: minmax(0, 1fr) 128px auto; align-items: center; gap: 6px 16px; }
+.ci-build-info { display: grid; min-width: 0; gap: 2px; }
+.ci-build-info h3 { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.ci-build-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; color: var(--ink2); }
+.ci-build-meta code { min-width: 0; }
+.ci-ref { padding: 0 5px; border-radius: 4px; background: var(--well); color: var(--accent); font-size: 11.5px; font-weight: 600; }
+.ci-build-state { display: grid; justify-items: start; gap: 2px; }
+.ci-page time { color: var(--ink2); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ci-status { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 20px; background: color-mix(in srgb, var(--tone) 10%, var(--paper)); color: var(--tone); font-size: 11.5px; font-weight: 600; overflow-wrap: anywhere; }
+.ci-status::before { content: ""; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
+.ci-build-actions { gap: 5px; }
+.ci-build-actions .btn, .ci-pager .btn { height: 28px; padding-inline: 9px; font-size: 12px; }
+.ci-checks { margin-top: 4px; }
+.ci-checks summary { width: fit-content; padding: 2px 4px; margin-inline-start: -4px; color: var(--ink2); font-size: 12px; cursor: pointer; }
+.ci-checks summary:hover, .ci-checks[open] summary { color: var(--accent); }
+.ci-check-list { margin-top: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--well); }
+.ci-check-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; gap: 3px 12px; padding: 7px 9px; }
+.ci-check-list li + li { border-top: 1px solid var(--line); }
+.ci-check-name { min-width: 0; overflow-wrap: anywhere; }
+.ci-check-name p { font-size: 12px; color: var(--ink2); }
+.ci-check-required { margin-inline-start: 7px; color: var(--ink2); font-size: 11px; }
+.ci-pager { display: flex; align-items: center; justify-content: end; gap: 6px; padding: 8px 13px; border-top: 1px solid var(--line); }
+.ci-page-info { margin-inline-end: auto; font-size: 12px; color: var(--ink2); }
+.ci-operations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.ci-operations:empty { display: none; }
+.ci-operations > .ci-feedback { grid-column: 1 / -1; }
+.ci-operation h2 { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.ci-operation li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 2px 10px; padding: 7px 12px; overflow-wrap: anywhere; }
+.ci-operation li + li { border-top: 1px solid var(--line); }
+.ci-operation li strong { font-weight: 600; }
+.ci-operation-meta { grid-column: 1 / -1; font-size: 11.5px; color: var(--ink2); }
+.ci-deploy-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+.ci-dialog { padding: 14px 16px 16px; }
+.ci-dialog.ci-log { width: min(860px, calc(100vw - 24px)); }
+.ci-dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.ci-dialog-meta { margin-block: 6px 12px; color: var(--ink2); overflow-wrap: anywhere; }
+.ci-dialog-body { display: grid; gap: 9px; }
+.ci-dialog-body > .ci-note { padding-inline: 0; }
+.ci-dialog-body > .btn { justify-self: start; }
+.ci-dialog pre { margin: 0; max-height: 60dvh; overflow: auto; overflow-anchor: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; color: var(--ink); background: var(--well); font: 12px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ci-truncated, .ci-retry-result { color: var(--ink2); font-size: 12px; }
+.ci-dialog-actions { justify-content: end; }
+
+@container stage (max-width: 590px) {
+  .ci-page { padding-top: 16px; gap: 10px; }
+  .ci-build-row { grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px 8px; }
+  .ci-build-actions { grid-column: 1 / -1; }
+  .ci-check-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .ci-check-list time { grid-column: 1 / -1; }
+  .ci-operations { grid-template-columns: minmax(0, 1fr); }
+}
+@container stage (max-width: 350px) {
+  .ci-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ci-facts > div:last-child { grid-column: 1 / -1; border-inline-start: 0; border-top: 1px solid var(--line); }
+  .ci-build-state time { white-space: normal; text-align: right; }
+}

@@ -69,7 +69,7 @@ export function registerBrowserEnrollment(app: FastifyInstance, db: Db, members:
     area.addHook('onRequest', async (_req, reply) => {
       reply.header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer')
         .header('x-frame-options', 'DENY').header('x-content-type-options', 'nosniff')
-        .header('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+        .header('content-security-policy', "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
     })
     area.get(path, async (_req, reply) => reply.type('text/html; charset=utf-8').send(html))
     area.get(path + '/app.js', async (_req, reply) => reply.type('application/javascript; charset=utf-8').send(js))

@@ -34,6 +34,7 @@ function csrf(key: string, session: string, id: string, receiver: string, expire
 function page(reply: FastifyReply, heading: string, content: string, status = 200) {
   return reply.code(status).type('text/html; charset=utf-8').send(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/board/favicon.svg">
 <title>${escape(heading)} · 连廊</title><link rel="stylesheet" href="/board/board.css"></head>
 <body><main class="dispatch-page"><article><h1>${escape(heading)}</h1>${content}</article></main></body></html>`)
 }
@@ -46,7 +47,7 @@ export function registerDispatchPage(app: FastifyInstance, db: Db, cfg: Config, 
     area.addHook('onRequest', async (_req, reply) => {
       reply.header('cache-control','private, no-store').header('referrer-policy','no-referrer')
         .header('x-frame-options','DENY').header('x-content-type-options','nosniff')
-        .header('content-security-policy',"default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        .header('content-security-policy',"default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
     })
     async function identity(req: FastifyRequest) {
       const {id,receiver} = req.params as {id:string; receiver:string}
