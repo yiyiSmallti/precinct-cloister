@@ -6,6 +6,7 @@ import { audit } from '@precinct/cloister-access/audit'
 import { member, obj, Problem } from './access.ts'
 import { digest, GiteaClient, humanGiteaAction, slug } from './gitea-client.ts'
 import type { GiteaConfig } from './gitea-client.ts'
+import { registerCi } from './ci.ts'
 import { registerReleaseReads } from './releases.ts'
 import { gitRoutes, worker } from './gitea-git.ts'
 import { reconcile, snapshot } from './gitea-sync.ts'
@@ -35,6 +36,7 @@ export async function registerGitea(app: FastifyInstance, { db, config, authenti
     return { id, login: slug(login) }
   }
   registerReleaseReads(app, db, client, authenticate)
+  registerCi(app, db, client, authenticate)
   app.decorate('retireWithdrawnPulls', async (issue: string) => {
     const { rows } = await db.query(
       'SELECT generation FROM gitea_pulls WHERE issue_id=$1 AND terminal IS NULL ORDER BY generation',

@@ -3,7 +3,7 @@ on:
   # release.yml calls this as its gate before a tag is published.
   workflow_call:
   pull_request:
-    paths: ['services/**', 'e2e/**', 'invariants/**', 'deploy/xjr-cloister/**', '.github/workflows/cloister-release-reconcile.yml', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
+    paths: ['services/**', 'e2e/**', 'invariants/**', 'deploy/xjr-cloister/**', 'deploy/ci-agent/**', '.github/workflows/cloister-release-reconcile.yml', 'contracts/**', 'package.json', 'package-lock.json', '.github/workflows/e2e.yml', '!**/*.md']
 # Called from release-gate.yml, github.workflow is the caller's name: the
 # suffix keeps contracts and e2e from cancelling each other there.
 concurrency:
@@ -171,6 +171,11 @@ jobs:
       - name: The web board signs members in with WeCom, refuses everyone else and ends sessions when access ends
         if: always()
         run: npm run e2e:web-board
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      - name: CI dashboard, repository membership, logs and authorized rebuilds
+        if: always()
+        run: node e2e/ci-board.ts --chrome
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: The board shows a project's sessions to its members, not anyone's sessions on no project; search, diff and redaction marks in a real browser
