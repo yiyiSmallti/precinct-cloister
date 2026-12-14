@@ -153,6 +153,15 @@ export function openOAuthStore(db, key, resource, { boardSessions=false, invalid
     revokeForUid(id, uid) {
       return db.prepare('DELETE FROM oauth_grants WHERE id=? AND uid=? AND resource=?').run(id, uid, resource).changes > 0;
     },
+    listBoardGrantSessions(uid) {
+      if (!boardSessions) throw Error('Board grant sessions require a board OAuth store');
+      const rows = db.prepare(`SELECT id, client, resource, uid, sealed FROM oauth_grants
+        WHERE uid=? AND resource=? AND expires>?`).all(uid, resource, now());
+      return rows.map(row => {
+        const { session } = unseal(grantLabel(row), row.sealed);
+        return { id: row.id, sessionHash: createHash('sha256').update(session).digest('hex') };
+      });
+    },
     listGrants(uid) {
       const rows = db.prepare(`SELECT g.id, g.client, g.expires, g.access_until, c.metadata
         FROM oauth_grants g LEFT JOIN oauth_clients c ON c.id=g.client

@@ -37,14 +37,16 @@ const me='00013';
 const applicant={id:13,uid:'gitea-member',name:'Gitea member'};
 const enrollmentPath='/v1/project/web/enroll';
 const attestPath='/internal/v1/browser-enrollment/attest';
+const sessionValidationPath='/internal/v1/project/web/sessions/validate';
 let enrollmentApi,enrollmentDb,enrollmentUrl,forge,attestStatus;
 const cleanup=[];
 let env, sql, server, as, store, binaryDir, pgStarted=false, stage='initialize';
 let peer, peerDb, peerUrl, faultServer, faultUrl, faultPath, heldRequest;
+let sessionValidationCalls=0;
 let local, target, client, verifier, tokens;
 const clientState=opaque();
 const provider={
-  redirectUrl:callback, clientMetadata:{client_name:'Cloister member acceptance',redirect_uris:[callback],token_endpoint_auth_method:'none'},
+  redirectUrl:callback, clientMetadata:{client_name:'QA Cloister member acceptance',redirect_uris:[callback],token_endpoint_auth_method:'none'},
   clientInformation:()=>client,saveClientInformation:c=>{client=c;},
   codeVerifier:()=>verifier,saveCodeVerifier:v=>{verifier=v;},
   tokens:()=>tokens,saveTokens:t=>{tokens=t;},state:()=>clientState,redirectToAuthorization:u=>{target=u;}
@@ -151,7 +153,7 @@ async function consent(boardCookie,decision='allow',loginDenied=false,metadata={
   }
   check(result.status===200,'member confirmation');
   const identityPage=await result.text();
-  check(identityPage.includes(me) && identityPage.includes('确认连廊成员身份'),'actual member displayed');
+  check(identityPage.includes(metadata.member ?? me) && identityPage.includes('确认连廊成员身份'),'actual member displayed');
   return {binding:takeCookie(result,'cloister_mcp_oauth'),boardCookie,csrf:readConsent(result,identityPage,metadata)};
 }
 async function grant(flow) {
@@ -348,6 +350,15 @@ async function startAuthorizationServer() {
   await once(server,'listening');
   local='http://127.0.0.1:'+server.address().port;
 }
+async function stopAuthorizationServer() {
+  if (server) {
+    server.closeAllConnections();
+    await new Promise(done=>server.close(done));
+  }
+  as?.close();
+  store?.close();
+  server=as=store=null;
+}
 async function startEnrollmentProject() {
   const clientId=opaque(),clientSecret=opaque();
   forge=await startIdentityProvider(cleanup,clientId,clientSecret,[applicant]);
@@ -483,10 +494,7 @@ async function enrollmentAcceptance(boardCookie,otherBoardCookie) {
     'logged-out enrollment cannot issue a code');
   check((await resume(approved,manualSession)).status===403,'same member session from another enrollment rejected');
   const approvedSession=await enrolledSession(approved,approvalId);
-  server.closeAllConnections();
-  await new Promise(done=>server.close(done));
-  as.close();
-  store.close();
+  await stopAuthorizationServer();
   await startAuthorizationServer();
   const restored=await (await context(approved)).json();
   check(restored.clientId===client.client_id && restored.preapprovedMember===applicant.uid,'enrollment restored after MCP restart');
@@ -522,6 +530,7 @@ async function boardFetch(input, init) {
   const url=new URL(input);
   const path=url.pathname;
   let response;
+  if (path===sessionValidationPath) sessionValidationCalls++;
   if (path===attestPath) {
     check(url.origin===env.project && !url.search && init.method==='POST' && init.redirect==='error' &&
       init.headers['Content-Type']==='application/json' && !init.headers.Cookie,'trusted Project attestation request');
@@ -573,6 +582,67 @@ async function unavailable(pair) {
   check(response.status===503 && (await response.json()).error==='temporarily_unavailable','temporary refresh response');
   await rejects(sdk,TemporarilyUnavailableError);
   check(tokens===pair,'SDK must keep original tokens during outage');
+}
+async function grantListAcceptance(otherMemberCookie) {
+  const login=() => boardLogin('/v1/project/web/login?return='+encodeURIComponent(finish),me);
+  const [viewer,liveSession,loggedOutSession,expiredSession]=await Promise.all([login(),login(),login(),login()]);
+  const rowFor=pair=>store.prepare('SELECT id,expires FROM oauth_grants WHERE access_hash=?').get(
+    createHash('sha256').update(pair.access_token).digest('base64url'));
+  const issue=async browserCookie=>rowFor(await grant(await consent(browserCookie)));
+  const live=await grant(await consent(liveSession));
+  const visible=rowFor(live);
+  const loggedOut=[await issue(loggedOutSession),await issue(loggedOutSession)];
+  const expired=await issue(expiredSession);
+  const other=rowFor(await grant(await consent(otherMemberCookie,'allow',false,{member:'member-b'})));
+  const list=browserCookie=>call(issuer+'/grants',{headers:browserCookie ? {Cookie:browserCookie} : {}});
+  const listed=async (browserCookie,expected) => {
+    const before=sessionValidationCalls;
+    const r=await list(browserCookie);
+    check(r.status===200 && r.headers.get('cache-control')==='no-store','authorized uncached grant list');
+    const {grants}=await r.json();
+    check(grants.map(g=>g.id).sort().join()===expected.map(g=>g.id).sort().join(),'only expected member grants listed');
+    check(grants.every(g=>Object.keys(g).sort().join()==='client_id,client_name,expires_at,id' &&
+      g.client_name===provider.clientMetadata.client_name),'grant metadata preserved without returning session data');
+    return sessionValidationCalls-before;
+  };
+  check((await list()).status===401,'anonymous grant list denied');
+  await listed(viewer,[visible,...loggedOut,expired]);
+  const logout=await fetch(env.project+'/v1/project/web/logout',{method:'POST',
+    headers:{Cookie:loggedOutSession,'X-Cloister-Web':'1'}});
+  check(logout.status===204 && (await list(loggedOutSession)).status===401,'signed-out browser cannot list grants');
+  const sessionHash=c=>digest(c.slice('cloister_board='.length));
+  await sql.query("UPDATE web_sessions SET expires_at=now()-interval '1 second' WHERE session_hash=$1",[sessionHash(expiredSession)]);
+  check([...loggedOut,expired].every(g=>g.expires>Date.now()/1000),'invalid sessions still have unexpired OAuth rows');
+  check(await listed(viewer,[visible])===1,'single Project session validation request for the list');
+  await listed(otherMemberCookie,[other]);
+  const validate=(headers={})=>fetch(env.project+sessionValidationPath,{method:'POST',
+    headers:{'Content-Type':'application/json',...headers},body:JSON.stringify({session_hashes:[
+      sessionHash(liveSession),sessionHash(otherMemberCookie),sessionHash(loggedOutSession),sessionHash(expiredSession)
+    ]})});
+  check((await validate({'X-Cloister-Web':'1'})).status===401 &&
+    (await validate({Authorization:'Bearer '+env.serviceToken,'X-Cloister-Web':'1'})).status===401 &&
+    (await validate({Cookie:viewer})).status===403,'batch endpoint requires a board session and the web header');
+  const valid=await validate({Cookie:viewer,'X-Cloister-Web':'1'});
+  check(valid.status===200 && (await valid.json()).valid_session_hashes.join()===sessionHash(liveSession),
+    'batch endpoint filters expired, logged-out and other-member sessions');
+  faultPath=sessionValidationPath;
+  try {
+    const failed=await list(viewer);
+    check(failed.status===503 && (await failed.json()).error==='unavailable','batch failure returns unavailable');
+    check(rowFor(live)?.id===visible.id,'batch failure preserves the live grant');
+  } finally { faultPath=null; }
+  await listed(viewer,[visible]);
+  check((await initialize(live.access_token)).status===200 && (await refresh(live.refresh_token)).status===200,
+    'original grant still initializes and refreshes after Project recovers');
+  const gate=pauseRequest(sessionValidationPath);
+  const pending=list(viewer);
+  await whilePaused(gate,async()=>{
+    const revoke=await call(issuer+'/revoke-grant',{method:'POST',headers:{Cookie:viewer,'X-Cloister-Web':'1',
+      'Content-Type':'application/json'},body:JSON.stringify({grant_id:visible.id})});
+    check(revoke.status===204,'member can revoke a grant during in-flight validation');
+  });
+  check((await (await pending).json()).grants.length===0,'in-flight list omits the concurrently revoked grant');
+  console.log('PASS OAuth grant list: current board sessions only, browser and member isolation, one batch, outage recovery and concurrent revocation.');
 }
 try {
   binaryDir=execFileSync('pg_config',['--bindir'],{encoding:'utf8'}).trim();
@@ -714,13 +784,18 @@ try {
   await expectInvalid(await refreshing);
   await expectInvalid(await refresh(beforeLogout.refresh_token));
   console.log('PASS WeCom/native OAuth: SDK login, consent, browser-bound denial, session switch denial, expiry bound, connection loss, HTTP 503, Project 500, SDK retry, client binding, concurrent rotation and replay, in-flight bearer rejection and expiry, edition policy, device revocation and in-flight logout.');
+  stage='grant list uses live board sessions';
+  await grantListAcceptance(second);
   stage='Issue #48 redirect acceptance';
+  // The redirect matrix needs its own token request budget on the shared loopback address.
+  await stopAuthorizationServer();
+  await startAuthorizationServer();
   await redirectAcceptance();
 } catch(error) {
   // The OAuth SDK and browser transports may include sensitive URLs in exception messages.
   console.error('FAIL '+stage+(error instanceof CheckError ? ': '+error.message : ' ('+error.name+')'));process.exitCode=1;
 } finally {
-  if(server){server.closeAllConnections();await new Promise(done=>server.close(done));}
+  await stopAuthorizationServer();
   for(const listener of [peer,faultServer]) if(listener){
     listener.closeAllConnections();await new Promise(done=>listener.close(done));
   }
@@ -728,7 +803,7 @@ try {
   await enrollmentDb?.end();
   for (const close of cleanup.reverse()) await close();
   peerDb?.close();
-  as?.close();store?.close();await sql?.end();await env?.stop();
+  await sql?.end();await env?.stop();
   if(pgStarted)execFileSync(join(binaryDir,'pg_ctl'),['-D',join(work,'pg'),'-m','immediate','-w','stop'],{stdio:'ignore'});
   await rm(work,{recursive:true,force:true});
 }

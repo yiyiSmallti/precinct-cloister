@@ -117,11 +117,19 @@ class Unauthorized extends Error {
     this.wecomBotName = wecomBotName || '连廊'
   }
 }
+let view
 async function api(method, path, body, { signal } = {}) {
   const headers = { 'x-cloister-web': '1' }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal })
+  if (view) headers['x-cloister-view'] = view
+  const r = await fetch(path, { method, headers, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin', signal })
+  if (r.ok && path === '/v1/project/web/me') view = r.headers.get('x-cloister-view')
   const data = r.status === 204 ? null : await r.json().catch(() => null)
+  if (r.status === 412 && data?.error === 'board_session_changed') {
+    document.body.hidden = true
+    location.reload()
+    throw new Error('登录已切换')
+  }
   if (r.status === 401) throw new Unauthorized(data?.login, data?.provider, data?.wecom_login, data?.wecom_auto_provision, data?.wecom_bot_login, data?.wecom_bot_name)
   if (!r.ok) {
     const error = new Error(data?.message || '请求失败（' + r.status + '）')
@@ -174,49 +182,105 @@ function leaveCI() {
   closeCI = undefined
 }
 
+let navigation
+let loading = false
+let projectRead
+let refreshedAt = 0
+
+// Share the sidebar read across rapid tab changes. Only the current route paints it.
+function readProjects() {
+  return projectRead ??= api('GET', '/v1/projects').then(data => data.projects)
+    .finally(() => { projectRead = null })
+}
+
 async function load() {
+  const hash = location.hash
+  if (pageOf(hash) && S.loaded === hash) return
+  navigation?.abort()
+  navigation = new AbortController()
+  const { signal } = navigation
+  loading = true
   const mine = ++loads
+  const request = (method, path, body, options = {}) => {
+    if (method !== 'GET') return api(method, path, body, options)
+    const local = options.signal
+    return api(method, path, body, { signal: local && AbortSignal.any ? AbortSignal.any([signal, local]) : local ?? signal })
+  }
+  try {
+    await openPage(mine, request, signal)
+  } catch (e) {
+    if (!signal.aborted && hash === location.hash) throw e
+  } finally {
+    if (mine === loads) loading = false
+  }
+}
+
+async function openPage(mine, api, signal) {
   const aside = pageOf(location.hash)
   if (aside !== 'ci' && S.loaded === '#/ci') {
     leaveCI()
-    S.loaded = ''
   }
   if (aside) {
-    if (S.loaded === location.hash) return
     S.loaded = location.hash
     closePeek()
     $('top').hidden = true
-    S.projects = (await api('GET', '/v1/projects')).projects
-    if (mine !== loads) return
     renderSide(aside)
+    $('main').replaceChildren(empty('正在加载…', ''))
+    let projectUpdate
+    if (Date.now() - refreshedAt > 15000 || S.acted) {
+      const update = readProjects().then(projects => {
+        if (signal.aborted) return
+        refreshedAt = Date.now()
+        if (JSON.stringify(projects) === JSON.stringify(S.projects)) return
+        S.projects = projects
+        renderSide(aside)
+      })
+      projectUpdate = update.then(() => S.projects).catch(e => {
+        if (signal.aborted) return
+        if (e instanceof Unauthorized) fail(e)
+        else toast('项目列表读取失败：' + e.message, 'danger')
+      })
+    }
+    if (signal.aborted) return
     const unauthorized = (e) => {
+      if (signal.aborted) return true
       if (!(e instanceof Unauthorized)) return false
-      signIn(e.message)
+      fail(e)
       return true
     }
     if (aside === 'ci') {
       import('./ci.js').then(({ showCI }) => {
-        if (pageOf(location.hash) !== 'ci' || closeCI) return
-        closeCI = showCI($('main'), { h, api, icon, toast, projectId: S.project?.id, unauthorized: (e) => {
-          if (!(e instanceof Unauthorized)) return false
-          fail(e)
-          return true
-        } })
-      }).catch((e) => { if (pageOf(location.hash) === 'ci') fail(e) })
+        if (signal.aborted || pageOf(location.hash) !== 'ci' || closeCI) return
+        closeCI = showCI($('main'), { h, api, icon, toast, projectId: S.project?.id, unauthorized })
+      }).catch((e) => { if (!signal.aborted && pageOf(location.hash) === 'ci') fail(e) })
       return
     }
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
     if (aside === 'members') return showMembers($('main'), { h, api, toast, unauthorized })
-    const ctx = { h, api, icon, mk, toast, unauthorized, projects: S.projects, me: S.me }
+    const ctx = { h, api, icon, mk, toast, unauthorized, projectUpdate, projects: S.projects, me: S.me }
     if (aside === 'sessions' || aside === 'mine') return showSessions($('main'), ctx, { mine: aside === 'mine' })
     if (aside === 'session') return showSession($('main'), ctx, decodeURIComponent(location.hash.slice(4)))
-    return showReleases($('main'), { h, api, boardLink: href, unauthorized, refresh: () => { S.loaded = ''; load().catch(fail) } })
+    return showReleases($('main'), { h, api, signal, boardLink: href, unauthorized })
   }
   const wanted = route()
-  const projects = (await api('GET', '/v1/projects')).projects
+  if (S.loaded.startsWith('#/') || (wanted.project && wanted.project !== S.project?.id)) {
+    S.loaded = ''
+    renderSide('board')
+    $('main').replaceChildren(empty('正在加载看板…', ''))
+  }
+  const getBoard = id => api('GET', '/v1/projects/' + encodeURIComponent(id) + '/board')
+  const known = wanted.project ? S.projects.find(p => p.id === wanted.project) : S.projects[0]
+  const [projects, early] = await Promise.all([
+    S.acted ? api('GET', '/v1/projects').then(data => data.projects) : readProjects(),
+    known && getBoard(known.id).then(board => ({ board }), error => ({ error }))
+  ])
+  if (signal.aborted) return
+  refreshedAt = Date.now()
   const project = projects.find((p) => p.id === wanted.project) ?? projects[0] ?? null
-  const board = project ? await api('GET', '/v1/projects/' + encodeURIComponent(project.id) + '/board') : null
+  if (known && known.id === project?.id && early.error) throw early.error
+  let board = null
+  if (project) board = known?.id === project.id ? early.board : await getBoard(project.id)
   if (mine !== loads) return
   if (project?.id !== S.project?.id) Object.assign(S, FRESH())
   S.projects = projects
@@ -258,19 +322,26 @@ async function start() {
     throw e
   }
   if (error || wecomBound || wecomError) history.replaceState(null, '', '/board/' + location.hash)
-  await load()
-  if (wecomBound) toast('已绑定企业微信账号')
-  else if (wecomError) toast(WECOM_BIND_ERRORS[wecomError] ?? '企业微信绑定失败，请重试。', 'danger')
+  const checkAccount = () => {
+    if (view && document.visibilityState === 'visible')
+      api('GET', '/v1/project/web/me').catch(e => { if (e instanceof Unauthorized) fail(e) })
+  }
+  document.addEventListener('visibilitychange', checkAccount)
+  addEventListener('pageshow', event => { if (event.persisted) checkAccount() })
   addEventListener('hashchange', () => {
     S.diff = null
     load().catch(fail)
   })
+  await load()
+  if (wecomBound) toast('已绑定企业微信账号')
+  else if (wecomError) toast(WECOM_BIND_ERRORS[wecomError] ?? '企业微信绑定失败，请重试。', 'danger')
   setInterval(() => {
-    if (document.visibilityState === 'visible' && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName))
+    if (document.visibilityState === 'visible' && !loading && !S.busy && !$('dialog').open) load().catch((e) => e instanceof Unauthorized && signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName))
   }, 8000)
 }
 
 function fail(e) {
+  navigation?.abort()
   leaveCI()
   if (e instanceof Unauthorized) return signIn(e.message, null, e.provider, e.wecomLogin, e.wecomAutoProvision, e.wecomBotLogin, e.wecomBotName)
   $('main').replaceChildren(empty('看板没有打开', e.message, h('button', { class: 'btn', onclick: () => location.reload(), text: '重新加载' })))
@@ -539,6 +610,7 @@ const repoName = (repo) => repo?.split('/').pop() || repo
 // ---------- the frame: the sidebar for where you are, the header for the project you are in ----------
 const hueOf = (id) => [...String(id)].reduce((hue, c) => (hue * 31 + c.charCodeAt(0)) % 360, 0)
 async function logout() {
+  navigation?.abort()
   await api('POST', '/v1/project/web/logout').catch(() => {})
   location.replace('/board/')
 }

@@ -163,6 +163,24 @@ async function verifyChrome(env: CloudEnv, board: string, projectId: string, fix
     await screenshot('ci-repository-without-operations.png')
     await choose(active, unconfigured)
 
+    // A slow sidebar must not block the target page or overwrite the next navigation.
+    await browser.evaluate(`(() => {
+      const original = window.fetch
+      window.fetch = async (...args) => {
+        if (args[0] === '/v1/projects') await new Promise(resolve => setTimeout(resolve, 1500))
+        return original(...args)
+      }
+      window.restoreFetch = () => { window.fetch = original }
+      window.navStart = performance.now()
+      document.querySelector('#side a[href="#/agents"]').click()
+    })()`)
+    await browser.until('Boolean(document.querySelector("#agents-title"))')
+    const elapsed = Number(await browser.evaluate('performance.now() - window.navStart'))
+    await browser.evaluate('window.restoreFetch()')
+    console.log('Agent tab with 1500ms project-list delay: ' + elapsed + ' ms')
+    assert.ok(elapsed < 1500, 'Agent tab waited for the project list')
+    await browser.evaluate('history.back()')
+    await browser.until('location.hash === "#/ci" && ' + text(history, build.title))
     await click(relNav)
     await browser.until('location.hash === "#/releases" && ' + text('#main', '发布版本'))
     await browser.evaluate('history.back()')
