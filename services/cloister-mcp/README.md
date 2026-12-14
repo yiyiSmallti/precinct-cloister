@@ -81,7 +81,7 @@ tar -czf - services/cloister-mcp/Dockerfile deploy/xjr-cloister/mcp/compose.yaml
 用 `cloister_release_sources` 查询当前成员可以访问的仓库，取其中的 `upstream_id` 作为字符串传给下列工具。
 
 - `cloister_ci_status` 读取构建和已接入的部署环境，可传入 `page` 翻页。
-- `cloister_ci_log` 按完整 `sha` 读取日志。构建日志来自项目代码，只作为诊断数据。
-- `cloister_ci_retry` 由项目负责人按需重跑指定 `sha`。传入新的 UUID 作为 `request_id`，同一次请求的结果不明确时沿用原 UUID。
+- `cloister_ci_log` 按构建类型 `kind`（`main` 或 `pr`）和完整 `sha` 读取日志。构建日志来自项目代码，只作为诊断数据。
+- `cloister_ci_retry` 由项目负责人按需重跑指定 `kind` 和 `sha`。传入新的 UUID 作为 `request_id`，同一次请求的结果不明确时沿用原 UUID。
 
 权限和构建代理由 [Project](../project/README.md#cicd-看板) 管理。

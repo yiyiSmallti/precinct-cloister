@@ -52,15 +52,15 @@ Project 本机构建联测可用以下 `CLOISTER_CI_SOURCES_FILE` 内容，`toke
 | 请求 | 成功响应 |
 | --- | --- |
 | `GET /v1/repos/:id/status` | `{repo,id,can_retry,runners,queue,artifacts,deployments,logs}` |
-| `GET /v1/repos/:id/builds/:sha/log` | `{repo,id,text,truncated}` |
-| `POST /v1/repos/:id/builds/:sha/retry`，JSON `{request_id,actor}` | `{repo,id,status}` |
+| `GET /v1/repos/:id/builds/:kind/:sha/log` | `{repo,id,text,truncated}` |
+| `POST /v1/repos/:id/builds/:kind/:sha/retry`，JSON `{request_id,actor}` | `{repo,id,status}` |
 
-`repo` 与 `id` 都是字符串，每次请求只匹配实例配置的仓库上游 ID。SHA 必须是小写的完整 Git SHA。错误响应为 `{error}`，认证失败为 `401`。状态和日志响应禁用缓存。
+`repo` 与 `id` 都是字符串，每次请求只匹配实例配置的仓库上游 ID。路径中的 `kind` 只接受小写的 `main` 或 `pr`，SHA 必须是 40 或 64 位小写十六进制。省略类型的旧路径返回 `404`。错误响应为 `{error}`，认证失败为 `401`。状态和日志响应禁用缓存。
 
 - `runners` 来自启动时通过 `--runner-unit` 明确列出的 systemd 服务，最多四个。Agent 逐个运行 `systemctl --system show`，只读 `LoadState`、`ActiveState` 和 `StateChangeTimestamp`。时间按 UTC 输出，systemd 未记录时间时字段为空。服务缺失时返回 `not-found`，查询不可用时返回 `unavailable`。
 - `artifacts` 从 `<ci-root>/state/results.sqlite` 的 `builds` 表读取 `sha`、`war_sha256`、`war_size` 和 `completed_at`，返回最新 50 组实际摘要和大小。默认显示产物类型 WAR，通过 `--artifact-name` 指定展示名。接口提供产物元数据。
 - `deployments` 从 CD 状态目录的 `current.json` 和与回执 tag 匹配的 `<tag>.json` 读取。每个 tag 取最近完成的回执，时间相同时优先 current，最多返回 50 条。响应版本来自 `tag`，状态来自 `phase`，更新时间来自 `finished_at`。
-- `logs` 表示该实例的 CI 日志目录已存在。日志只匹配 SQLite 已知的 `main` 或 `pr` 与 `logs/<kind>-<sha>.log`，优先取最近完成的匹配构建。日志目录或构建日志缺失时返回 `404`。日志读取尾部，默认最多 64 KiB UTF-8 文本，`--log-bytes` 上限 256 KiB。Agent 会舍弃截断点上的不完整行，掩盖认证头、Cookie、常见密码和令牌字段、带凭据的 URL 与私钥块。对大文件，Agent 分块扫描尾部窗口之前的私钥边界，处理起始行已被截断的私钥块。构建脚本应在写日志前遮盖业务自定义格式的机密。
+- `logs` 表示该实例的 CI 日志目录已存在。只读取路径中指定的 `logs/<kind>-<sha>.log`，同一 SHA 的两种日志相互独立。首次构建还没有写入 SQLite 结果时，只要该日志文件已经生成，就可以读取。日志目录或构建日志缺失时返回 `404`。日志读取尾部，默认最多 64 KiB UTF-8 文本，`--log-bytes` 上限 256 KiB。Agent 会舍弃截断点上的不完整行，掩盖认证头、Cookie、常见密码和令牌字段（包括 `TOKEN`、`GITEA_TOKEN` 和带环境前缀的同类变量）、带凭据的 URL 与私钥块。对大文件，Agent 分块扫描尾部窗口之前的私钥边界，处理起始行已被截断的私钥块。构建脚本应在写日志前遮盖业务自定义格式的机密。
 - `queue` 列出当前 Agent 实际持久化的最多 50 个待处理或正在处理的重试。SQLite 构建记录只有 kind，可作为 `ref` 显示为 `main` 或 `pr`。
 
 ## 可选重试
@@ -74,9 +74,21 @@ Project 本机构建联测可用以下 `CLOISTER_CI_SOURCES_FILE` 内容，`toke
 
 重建适配器由节点操作者选定。Agent 启动固定的绝对路径程序，先传启动时重复配置的 `--retry-arg=VALUE`，再传两个位置参数 `kind sha`。工作目录为私有的重试状态目录，环境只含固定 `PATH` 和 `LANG`。适配器退出码为零时记为 `succeeded`，其它退出码和超时记为 `failed`。超时默认 1800 秒，可用 `--retry-timeout` 调整。适配器自行记录必要构建日志并等待本次重建完成。
 
-每个实例通过私有 SQLite 记录请求，并串行启动重建。重复发送同一 UUID、SHA 和 actor 返回已记录的状态。复用 UUID 指向其它 SHA 或 actor，或者为已有活跃重试的 SHA 提交新 UUID，返回 `409`。未知 SHA 返回 `404`。等待和运行返回 `202`，终态返回 `200`。进程重启可继续执行尚未领取的请求。之前已经领取的请求记为 `interrupted`，避免重复启动过同一次重建。重试状态目录应由固定仓库的单个实例独占并随进程重启保留。
+每个实例通过私有 SQLite 记录请求，并串行启动重建。新请求必须在构建库中匹配完整的 `(kind, sha)` 记录，缺少记录返回 `404`。入队和执行前都检查该记录。同一 SHA 的 `main` 和 `pr` 共用一个活跃名额，任一类型排队或运行期间，使用新 UUID 重跑该 SHA 返回 `409`。
+
+同一请求 UUID 绑定 `kind`、`sha` 和 `actor`，更改任一项返回 `409`。调用方应保留 UUID，向原路径重复提交相同请求体查询进度。排队和运行返回 `202`，终态返回 `200`，响应中的 `status` 为 `succeeded`、`failed` 或 `interrupted`。重复查询已记录的终态不会再次执行。状态接口的 `queue` 只显示活跃请求。
+
+进程重启可继续执行尚未领取的请求。之前已经领取的请求记为 `interrupted`，避免重复启动过同一次重建。重试状态目录应由固定仓库的单个实例独占并随进程重启保留。
 
 ## 隔离联测与验收
+
+在仓库根目录执行与 GitHub Actions 相同的验收命令。脚本在私有临时目录动态创建 SQLite 数据库、同一 SHA 的两种构建记录和日志，启动真实 Python Agent 并通过随机回环端口调用 HTTP 接口。验收使用隔离回调，检查六个并发请求只执行一次、同 SHA 跨类型互斥、首次构建日志、令牌脱敏和重启后的三种终态。结束时清理临时数据。工作流把 JSON 报告保存为 `ci-agent-acceptance` 工件。
+
+```sh
+python3 -B deploy/ci-agent/e2e.py isolated
+```
+
+### 使用已有工作台快照联测
 
 `fixtures/workbench-cd/v2.0.0.json` 是本机既有验收记录的最小投影。tag、提交、摘要、完成时间取自 `outputs/workbench-cd-v2.0.0.json`，healthy 取自 `outputs/workbench-public-cd-v2.0.1-verification.json` 对 v2.0.0 生产实例的探测。fixture 只包含代理消费的回执字段。
 

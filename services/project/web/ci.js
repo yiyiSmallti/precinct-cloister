@@ -75,6 +75,25 @@ function requestId() {
   return [id.slice(0, 8), id.slice(8, 12), id.slice(12, 16), id.slice(16, 20), id.slice(20)].join('-')
 }
 
+const retryStorageKey = (path) => 'cloister.ci.retry:' + path
+
+function savedRetryId(path) {
+  try {
+    return sessionStorage.getItem(retryStorageKey(path))
+  } catch {
+    return null
+  }
+}
+
+function saveRetryId(path, id) {
+  try {
+    if (id) sessionStorage.setItem(retryStorageKey(path), id)
+    else sessionStorage.removeItem(retryStorageKey(path))
+  } catch {
+    // Keep using the in-memory attempt when session storage is unavailable.
+  }
+}
+
 function readError(error, subject) {
   if (error.status === 403) return '你没有权限' + subject + '。'
   if (error.status === 409) return '仓库、权限或构建状态已变化，请刷新后重试。'
@@ -391,7 +410,8 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
   }
 
   function operationPath(build, operation) {
-    return current.path + '/' + encodeURIComponent(build.sha) + '/' + operation
+    const kind = build.pr === null ? 'main' : 'pr'
+    return current.path + '/' + kind + '/' + encodeURIComponent(build.sha) + '/' + operation
   }
 
   function showLog(build) {
@@ -408,14 +428,18 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
     }
     actions.prepend(refreshLog)
     body.append(logText, logStatus, truncated)
-    if (buildRunning(build.checks)) {
+    let running = buildRunning(build.checks)
+    if (running) {
       dialog.timer = setInterval(() => {
+        if (dialog.request || document.visibilityState !== 'visible') return
         const checks = current.data?.builds.filter((row) => row.sha === build.sha && row.ref === build.ref && row.pr === build.pr)
-        if (!checks?.length || !buildRunning(checks)) {
+        // Wait for any log request already in flight before reading the final snapshot.
+        if (checks?.length && !buildRunning(checks) &&
+            checks.every(({ state }) => STATUS.has(statusKey(state)) && !['none', 'unknown'].includes(statusKey(state)))) {
+          running = false
           clearInterval(dialog.timer)
-        } else if (document.visibilityState === 'visible') {
-          readLog()
         }
+        readLog()
       }, LOG_POLL_MS)
     }
     readLog()
@@ -440,13 +464,14 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
         setStatus(log.text ? '' : '日志为空。')
       } catch (error) {
         if (modal !== dialog || unauthorized(error)) return
-        denied = [403, 404, 409].includes(error.status)
+        const waitingForLog = error.status === 404 && running
+        denied = !waitingForLog && [403, 404, 409].includes(error.status)
         if (denied) {
           clearInterval(dialog.timer)
           logText.textContent = ''
           logText.hidden = truncated.hidden = true
         }
-        const message = readError(error, '读取构建日志')
+        const message = waitingForLog ? '构建仍在运行，暂时无法读取日志。' : readError(error, '读取构建日志')
         setStatus(logText.hidden ? message : message + ' 当前仍显示上次读取的日志。')
       } finally {
         if (modal === dialog) {
@@ -478,8 +503,9 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
         return
       }
       if (!attempt) {
-        attempt = { id: requestId(), pending: false }
+        attempt = { id: savedRetryId(path) || requestId(), pending: false }
         retryRequests.set(path, attempt)
+        saveRetryId(path, attempt.id)
       }
       attempt.pending = true
       submit.disabled = cancel.disabled = close.disabled = true
@@ -492,8 +518,10 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
         const [label, tone] = statusOf(data.status)
         const failed = tone === 'danger' || ['canceled', 'cancelled'].includes(key)
         // A definitive result consumes the ID. Transport failures leave it available for a safe resubmission.
-        if (failed || ['queued', 'running', 'in_progress', 'success', 'succeeded', 'passed', 'accepted', 'completed'].includes(key))
+        if (failed || ['queued', 'running', 'in_progress', 'success', 'succeeded', 'passed', 'accepted', 'completed'].includes(key)) {
           retryRequests.delete(path)
+          saveRetryId(path, null)
+        }
         if (modal !== dialog) return
         if (failed) {
           result.textContent = '重跑状态：' + label + '。再次确认将发起新的重跑。'

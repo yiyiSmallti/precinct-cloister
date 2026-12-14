@@ -22,7 +22,9 @@ from uuid import UUID
 
 
 SHA = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
-ROUTE = re.compile(rf"/v1/repos/([0-9]{{1,19}})/(status|builds/({SHA})/(log|retry))")
+ROUTE = re.compile(
+    rf"/v1/repos/(?P<repo_id>[0-9]{{1,19}})/(?:status|builds/(?P<kind>main|pr)/(?P<sha>{SHA})/(?P<action>log|retry))"
+)
 UUID_TEXT = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 TOKEN = re.compile(rb"[A-Za-z0-9._~+/=-]{32,512}")
 LIST_LIMIT = 50
@@ -41,7 +43,7 @@ HEADER = re.compile(
     r"(?im)\b(?:proxy[-_]authorization|authorization|set[-_]cookie|cookie)(?:[\"']?[ \t]*[:=]).*(?:\n[ \t]+[^\n]*)*"
 )
 SECRET = re.compile(
-    r"""(?im)(?<![\w.-])(?:[\w.-]*[-_.])?(?:password|passwd|pwd|passphrase|(?:access[-_]?|refresh[-_]?|private[-_]?|auth[-_]?|session[-_]?)token|(?:api|access|private|signing)[-_]?key|(?:client[-_]?)secret|credential)s?["']?[ \t]*[:=].*(?:\n[ \t]+[^\n]*)*"""
+    r"""(?im)(?<![\w.-])(?:[\w.-]*[-_.])?(?:password|passwd|pwd|passphrase|(?:access[-_]?|refresh[-_]?|private[-_]?|auth[-_]?|session[-_]?)?token|(?:api|access|private|signing)[-_]?key|(?:client[-_]?)secret|credential)s?["']?[ \t]*[:=].*(?:\n[ \t]+[^\n]*)*"""
 )
 URL_AUTH = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@]+@")
 URL_QUERY = re.compile(r"""(?i)(\b[a-z][a-z0-9+.-]*://[^\s<>"'?#]+)\?[^\s<>"']*""")
@@ -155,16 +157,11 @@ def open_builds(path):
     return db
 
 
-def build_kinds(path, sha):
-    if path is None:
-        return []
+def build_exists(path, kind, sha):
     with closing(open_builds(path)) as db:
-        rows = db.execute(
-            """SELECT kind FROM builds WHERE sha = ? AND kind IN ('main', 'pr')
-               GROUP BY kind ORDER BY MAX(completed_at) DESC, kind""",
-            (sha,),
-        )
-        return [row[0] for row in rows]
+        return db.execute(
+            "SELECT 1 FROM builds WHERE kind = ? AND sha = ? LIMIT 1", (kind, sha),
+        ).fetchone() is not None
 
 
 def artifacts(path, name):
@@ -292,18 +289,17 @@ class RetryQueue:
     def connect(self):
         return sqlite3.connect(self.path, timeout=3)
 
-    def enqueue(self, sha, request_id, actor):
+    def enqueue(self, kind, sha, request_id, actor):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute(
-                "SELECT sha, actor, status FROM requests WHERE request_id = ?", (request_id,),
+                "SELECT kind, sha, actor, status FROM requests WHERE request_id = ?", (request_id,),
             ).fetchone()
             if previous is not None:
-                if previous[:2] != (sha, actor):
+                if previous[:3] != (kind, sha, actor):
                     raise Problem(409, "request_id already bound to a different build or actor")
-                return previous[2]
-            kinds = build_kinds(self.args.builds, sha)
-            if not kinds:
+                return previous[3]
+            if not build_exists(self.args.builds, kind, sha):
                 raise Problem(404, "build not found")
             if db.execute(
                 "SELECT 1 FROM requests WHERE sha = ? AND status IN ('queued', 'running')", (sha,),
@@ -311,7 +307,7 @@ class RetryQueue:
                 raise Problem(409, "build retry already active")
             db.execute(
                 "INSERT INTO requests(request_id, sha, actor, kind, status) VALUES (?, ?, ?, ?, 'queued')",
-                (request_id, sha, actor, kinds[0]),
+                (request_id, sha, actor, kind),
             )
         self.ready.set()
         return "queued"
@@ -357,7 +353,7 @@ class RetryQueue:
         if self.stop.is_set():
             return "interrupted"
         try:
-            if kind not in KINDS or not re.fullmatch(SHA, sha) or kind not in build_kinds(self.args.builds, sha):
+            if kind not in KINDS or not re.fullmatch(SHA, sha) or not build_exists(self.args.builds, kind, sha):
                 return "failed"
             with subprocess.Popen(
                 [str(self.args.retry_command), *self.args.retry_arg, kind, sha],
@@ -407,21 +403,17 @@ class Agent:
             "logs": args.logs is not None and args.logs.is_dir(),
         }
 
-    def log(self, sha):
-        if self.args.logs is None or not self.args.logs.is_dir():
+    def log(self, kind, sha):
+        if self.args.logs is None:
             raise Problem(404, "build log not found")
-        kinds = build_kinds(self.args.builds, sha)
-        if not kinds:
-            raise Problem(404, "build not found")
-        for kind in kinds:
-            try:
-                with regular_file(self.args.logs, f"{kind}-{sha}.log") as file:
-                    return tail(file, self.args.log_bytes, self.token)
-            except FileNotFoundError:
-                continue
-            except (OSError, ValueError):
-                raise Problem(503, "build log unavailable") from None
-        raise Problem(404, "build log not found")
+        # A first build can be writing this exact log before its result is committed.
+        try:
+            with regular_file(self.args.logs, f"{kind}-{sha}.log") as file:
+                return tail(file, self.args.log_bytes, self.token)
+        except FileNotFoundError:
+            raise Problem(404, "build log not found") from None
+        except (OSError, ValueError):
+            raise Problem(503, "build log unavailable") from None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -476,19 +468,19 @@ class Handler(BaseHTTPRequestHandler):
         ):
             raise Problem(401, "authentication required")
         route = ROUTE.fullmatch(self.path)
-        if route is None or route[1] != agent.args.repo_id:
+        if route is None or route["repo_id"] != agent.args.repo_id:
             raise Problem(404, "route or repository not found")
-        method = "POST" if route[4] == "retry" else "GET"
+        method = "POST" if route["action"] == "retry" else "GET"
         if self.command != method:
             raise Problem(405, "method not allowed")
-        if route[2] == "status":
+        if route["action"] is None:
             return 200, agent.status()
-        if route[4] == "log":
-            return 200, agent.log(route[3])
+        if route["action"] == "log":
+            return 200, agent.log(route["kind"], route["sha"])
         if agent.retries is None:
             raise Problem(403, "retry disabled")
         request_id, actor = self.retry_body()
-        status = agent.retries.enqueue(route[3], request_id, actor)
+        status = agent.retries.enqueue(route["kind"], route["sha"], request_id, actor)
         return (202 if status in ("queued", "running") else 200), {"status": status}
 
     def handle_request(self):

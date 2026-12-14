@@ -131,7 +131,7 @@ export async function startCiFixture() {
       if (req.method === 'GET' && url.pathname === base + '/status') {
         return json(res, 200, { ...identity, can_retry: true, logs: true, ...operationRows })
       }
-      const entry = source.pages.find(({ sha }) => url.pathname.startsWith(base + '/builds/' + sha + '/'))
+      const entry = source.pages.find(({ sha }) => ['main', 'pr'].some(kind => url.pathname.startsWith(base + '/builds/' + kind + '/' + sha + '/')))
       if (entry && req.method === 'GET' && url.pathname.endsWith('/log')) {
         return json(res, 200, { ...identity, text: logText, truncated: false })
       }

@@ -98,9 +98,10 @@ export function sendConsentPage(res, data, {resource, action, confirmedMember = 
   }
   // Same-origin forms retain their Origin header; external callbacks receive no referrer.
   res.set('Referrer-Policy', 'same-origin');
-  res.set('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleDigest}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${source}`);
+  res.set('Content-Security-Policy', `default-src 'none'; img-src 'self'; style-src 'sha256-${styleDigest}'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${source}`);
   return res.type('html').send(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/board/favicon.svg">
 <title>${title}</title><style>${styles}</style></head><body>
 <main><header class="brand"><span class="brand-mark" aria-hidden="true"></span>连廊</header>
 <section class="card" aria-labelledby="consent-title"><div class="content">

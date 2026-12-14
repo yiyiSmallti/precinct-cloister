@@ -13,7 +13,7 @@ import { logText, operationRows, publicForge, repositories, startCiFixture } fro
 const chrome = process.argv.includes('--chrome')
 if (process.argv.slice(2).some(arg => arg !== '--chrome')) throw new Error('usage: node e2e/ci-board.ts [--chrome]')
 if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required (disposable test Postgres)')
-const report = mkdtempSync(join(tmpdir(), 'cloister-ci-board-report-'))
+const report = mkdtempSync(join(process.env.GITHUB_ACTIONS ? join(import.meta.dirname, 'report') : tmpdir(), 'cloister-ci-board-report-'))
 const results: { name: string; passed: boolean; detail?: string }[] = []
 const screenshots: string[] = []
 const recordings: { path: string; status: number }[] = []
@@ -27,7 +27,7 @@ const [active, unconfigured] = repositories
 const build = active.pages[0]
 const sourcesPath = '/v1/project/release-sources'
 const ci = (repo: { id: string }) => sourcesPath + '/' + repo.id + '/ci'
-const buildPath = (repo: { id: string }, sha: string) => ci(repo) + '/' + sha
+const buildPath = (repo: { id: string }, sha: string) => ci(repo) + '/main/' + sha
 
 function expectStatus(response: Awaited<ReturnType<typeof call>>, expected: number | number[], label: string) {
   assert.ok([expected].flat().includes(response.status),
@@ -95,7 +95,7 @@ async function verifyChrome(env: CloudEnv, board: string, projectId: string, fix
     return rows
   }
   const operationRequests = (operation: string) =>
-    fixture.operationRequests.filter(request => request.path === '/v1/repos/' + active.id + '/builds/' + build.sha + '/' + operation)
+    fixture.operationRequests.filter(request => request.path === '/v1/repos/' + active.id + '/builds/main/' + build.sha + '/' + operation)
   const showLog = async () => {
     const before = operationRequests('log').length
     await click(button(history, '查看日志'))
@@ -301,13 +301,20 @@ try {
       assert.deepEqual(data, { text: logText, truncated: false })
     }
     const requests = fixture!.operationRequests.filter(request => request.method === 'GET' &&
-      request.path === '/v1/repos/' + active.id + '/builds/' + build.sha + '/log')
+      request.path === '/v1/repos/' + active.id + '/builds/main/' + build.sha + '/log')
     assert.equal(requests.length, 2)
     assert.ok(requests.every(request => request.authorized), 'logs use the configured operations token')
   })
 
+  await check('PR builds use a separate log path even when main points at the same SHA', async () => {
+    const path = ci(active) + '/pr/' + build.sha + '/log'
+    expectStatus(await as(member, 'GET', path), 200, 'PR build')
+    assert.equal(fixture!.operationRequests.at(-1)?.path, '/v1/repos/' + active.id + '/builds/pr/' + build.sha + '/log')
+    expectStatus(await as(member, 'GET', ci(active) + '/other/' + build.sha + '/log'), 400, 'invalid build kind')
+  })
+
   await check('retry requires a project owner, a UUID and the board write header', async () => {
-    const upstreamPath = '/v1/repos/' + active.id + '/builds/' + build.sha + '/retry'
+    const upstreamPath = '/v1/repos/' + active.id + '/builds/main/' + build.sha + '/retry'
     const requests = () => fixture!.operationRequests.filter(request => request.method === 'POST' && request.path === upstreamPath)
     const before = requests().length
     const path = buildPath(active, build.sha) + '/retry'

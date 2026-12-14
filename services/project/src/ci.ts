@@ -62,6 +62,8 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
 
   async function build(req: FastifyRequest, retry: boolean) {
     const ctx = await access(req, retry)
+    const { kind } = req.params as { kind: string }
+    if (kind !== 'pr' && kind !== 'main') throw new Problem(400, '构建类型无效')
     if (!ctx.source?.ci || !ctx.sha || (retry && !ctx.source.ci.retry))
       throw new Problem(404, '仓库未启用此操作')
     const api = await client.authorized()
@@ -69,10 +71,10 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
     if (String(live.id) !== ctx.id || live.full_name !== ctx.repo)
       throw new Problem(409, '仓库身份已变更')
     await recheck(req, ctx)
-    return { ...ctx, agent: ctx.source.ci, source: ctx.source, path: '/builds/' + ctx.sha }
+    return { ...ctx, agent: ctx.source.ci, source: ctx.source, kind, path: '/builds/' + kind + '/' + ctx.sha }
   }
 
-  app.get(route + '/:sha/log', async (req, reply) => {
+  app.get(route + '/:kind/:sha/log', async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const ctx = await build(req, false)
     const data = await agentRequest(ctx.source, ctx.agent, ctx.path + '/log')
@@ -81,14 +83,14 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
     return { text: data.text, truncated: data.truncated === true }
   })
 
-  app.post(route + '/:sha/retry', async (req, reply) => {
+  app.post(route + '/:kind/:sha/retry', async (req, reply) => {
     reply.header('cache-control', 'private, no-store')
     const ctx = await build(req, true)
     const { request_id } = obj(req.body)
     if (typeof request_id !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(request_id))
       throw new Problem(400, '请求标识无效')
     await audit(db, { origin: 'project', actor: ctx.actor, action: 'project.ci.retry.requested',
-      resource: 'project:' + ctx.project, reason: [ctx.id, ctx.sha, request_id].join(' ') })
+      resource: 'project:' + ctx.project, reason: [ctx.id, ctx.kind, ctx.sha, request_id].join(' ') })
     const data = await agentRequest(ctx.source, ctx.agent, ctx.path + '/retry', { actor: ctx.actor, request_id })
     if (typeof data.status !== 'string' || !data.status.trim()) throw new Problem(502, '重跑结果未知，请核对构建记录')
     return { status: data.status.slice(0, 60), request_id }
