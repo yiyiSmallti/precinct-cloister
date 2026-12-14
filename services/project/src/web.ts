@@ -557,6 +557,7 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       ...(wecomBotLogin ? { wecom_bot_login: wecomBotLogin, wecom_bot_name: cfg.wecomBotName } : {}),
       ...(wecomAutoProvision ? { wecom_auto_provision: true } : {})
     })
+    reply.header('x-cloister-view', sha256('cloister-view:' + token))
     return reply.header('cache-control', 'private, no-store').send({
       user_id: who.org_user_id,
       display_name: who.display_name,

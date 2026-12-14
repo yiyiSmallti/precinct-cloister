@@ -182,7 +182,9 @@ jobs:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: CI dashboard, repository membership, logs and authorized rebuilds
         if: always()
-        run: node e2e/ci-board.ts --chrome
+        run: |
+          node e2e/ci-board.ts --chrome
+          node e2e/releases-board.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - name: The board shows a project's sessions to its members, not anyone's sessions on no project; search, diff and redaction marks in a real browser

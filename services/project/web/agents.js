@@ -102,129 +102,143 @@ const when = (at) => {
 
 const BINDING_LABELS = { proof: '独立收件端', device: '设备收件端', session: '会话收件端' }
 
-export async function showAgents(main, { h, api, icon, me, toast, unauthorized }) {
-  const page = h('section', { class: 'page agents', 'aria-labelledby': 'agents-title' })
-  main.replaceChildren(page)
-  const canInstallReceiver = me.receiver_agent_install && me.mcp_url
+export function showAgents(main, { h, api, icon, me, toast, unauthorized }) {
+  const url = me.mcp_url
+  const canInstallReceiver = me.receiver_agent_install && url
   let sameOriginMcp = false
-  try { sameOriginMcp = Boolean(me.mcp_url && new URL(me.mcp_url).origin === location.origin) } catch {}
+  try { sameOriginMcp = Boolean(url && new URL(url).origin === location.origin) } catch {}
 
+  const page = h('section', { class: 'page agents', 'aria-labelledby': 'agents-title' })
+  const route = location.hash
+  const active = () => page.isConnected && location.hash === route
+  const grants = h('div', { 'aria-live': 'polite' })
+  const receivers = h('div', { 'aria-live': 'polite' })
+  const devices = h('div', { 'aria-live': 'polite' })
+  const installation = h('div', { 'aria-live': 'polite' })
+  const connection = h('section', { class: 'panel' })
   let receiver = null
-  let bound = { receivers: [], devices: [], grants: [], error: null, loading: true }
 
-  const loadBound = async () => {
-    bound = { ...bound, loading: true, error: null }
-    try {
-      const [agentsData, grantsData] = await Promise.all([
-        api('GET', '/v1/project/web/agents'),
-        sameOriginMcp ? api('GET', '/cloister-mcp/oauth/grants').catch(() => null) : Promise.resolve(null)
-      ])
-      bound = {
-        receivers: agentsData?.receivers ?? [],
-        devices: agentsData?.devices ?? [],
-        grants: grantsData?.grants ?? [],
-        error: null,
-        loading: false
+  const help = (text) => h('p', { class: 'help', text })
+  const alert = (text) => h('div', { class: 'alert', text })
+  const list = (items, empty) => items.length ? h('ul', { class: 'bound-list' }, items) : help(empty)
+
+  // The bindings endpoint supplies both receivers and devices. Each request only updates its own sections.
+  const read = (path, sections, checkSession = true) => {
+    let request
+    return async () => {
+      request?.abort()
+      const controller = new AbortController()
+      request = controller
+      for (const { slot, label } of sections) slot.replaceChildren(help('正在读取' + label + '…'))
+      try {
+        const data = await api('GET', path, undefined, { signal: controller.signal })
+        if (!active() || controller.signal.aborted) return false
+        for (const { slot, render } of sections) slot.replaceChildren(render(data))
+        return true
+      } catch (e) {
+        if (!active() || controller.signal.aborted || (checkSession && unauthorized(e))) return false
+        const detail = e.message ? '：' + e.message : '。'
+        for (const { slot, label } of sections) slot.replaceChildren(alert('读取' + label + '失败' + detail))
+        return false
       }
-    } catch (e) {
-      if (unauthorized(e)) return false
-      bound = { receivers: [], devices: [], grants: [], error: e.message, loading: false }
     }
-    return true
   }
-
-  const [okBound] = await Promise.all([
-    loadBound(),
-    canInstallReceiver
-      ? api('GET', '/v1/project/receivers/installation').then((d) => { receiver = d }, (e) => {
-          if (unauthorized(e)) return
-          receiver = { error: e.message }
-        })
-      : Promise.resolve()
-  ])
-  if (!okBound || !page.isConnected) return
 
   const revokeGrant = async (grant) => {
     try {
       await api('POST', '/cloister-mcp/oauth/revoke-grant', { grant_id: grant.id })
-      toast('已撤销 ' + grant.client_name + ' 的授权')
-      if (await loadBound() && page.isConnected) draw()
+      if (!active()) return
+      toast('已撤销 ' + (grant.client_name || 'Local MCP client') + ' 的授权')
+      await loadGrants()
     } catch (e) {
-      if (!unauthorized(e)) toast(e.message, 'danger')
+      if (active() && !unauthorized(e)) toast(e.message, 'danger')
     }
   }
 
   const revokeReceiver = async (r) => {
     try {
       await api('DELETE', '/v1/project/web/agents/receivers/' + encodeURIComponent(r.id))
+      if (!active()) return
       toast('已移除收件端')
-      if (await loadBound() && page.isConnected) draw()
+      await loadBindings()
     } catch (e) {
-      if (!unauthorized(e)) toast(e.message, 'danger')
+      if (active() && !unauthorized(e)) toast(e.message, 'danger')
     }
   }
 
-  const boundPanel = () => {
-    const total = bound.grants.length + bound.receivers.length + bound.devices.length
-    const refreshBtn = h('button', {
-      class: 'btn',
-      onclick: async () => {
-        if (await loadBound() && page.isConnected) {
-          draw()
-          toast('已刷新')
-        }
-      },
-      text: '刷新'
-    })
-    const items = [
-      ...bound.grants.map((g) => h('li', { class: 'bound-item' },
-        h('div', { class: 'bound-main' },
-          h('div', { class: 'bound-title' },
-            h('b', { text: g.client_name || 'Local MCP client' }),
-            h('span', { class: 'chip', tone: 'done', text: 'MCP 客户端' })),
-          h('small', { text: '授权有效期至 ' + when(g.expires_at) })),
-        h('button', { class: 'btn', onclick: () => revokeGrant(g), text: '撤销授权' }))),
-      ...bound.receivers.map((r) => h('li', { class: 'bound-item' },
-        h('div', { class: 'bound-main' },
-          h('div', { class: 'bound-title' },
-            h('b', { text: r.label || (r.kind ? r.kind + ' 收件端' : '收件端 ' + r.id.slice(0, 8)) }),
-            h('span', { class: 'chip', tone: r.online ? 'done' : undefined, text: r.online ? '在线' : '离线' }),
-            h('span', { class: 'chip', text: BINDING_LABELS[r.binding_type] ?? '收件端' })),
-          h('small', {
-            text: [
-              'ID ' + r.id.slice(0, 8),
-              r.last_seen_at && ('最近活跃 ' + when(r.last_seen_at)),
-              r.active_offers > 0 && (r.active_offers + ' 个进行中任务')
-            ].filter(Boolean).join(' · ')
-          })),
-        h('button', { class: 'btn', onclick: () => revokeReceiver(r), text: '移除' }))),
-      ...bound.devices.map((d) => h('li', { class: 'bound-item' },
-        h('div', { class: 'bound-main' },
-          h('div', { class: 'bound-title' },
-            h('b', { text: d.name || d.device_id }),
-            h('span', {
-              class: 'chip',
-              tone: d.state === 'pending' ? 'waiting' : (d.online ? 'done' : undefined),
-              text: d.state === 'pending' ? '待审批' : (d.online ? '在线' : '已接入设备')
-            })),
-          h('small', {
-            text: [
-              d.platform,
-              d.client_version && ('v' + d.client_version),
-              d.last_seen_at ? ('最近在线 ' + when(d.last_seen_at)) : (d.registered_at && ('接入于 ' + when(d.registered_at)))
-            ].filter(Boolean).join(' · ')
-          }))))
-    ]
-    return h('section', { class: 'panel', 'aria-labelledby': 'bound-agents-title' },
-      h('div', { class: 'panel-head' },
-        h('h2', { id: 'bound-agents-title' }, '我已绑定的 Agent', total > 0 && h('span', { class: 'chip', text: String(total) })),
-        refreshBtn),
-      bound.error
-        ? h('div', { class: 'alert', text: '读取已绑定 Agent 失败：' + bound.error })
-        : items.length
-          ? h('ul', { class: 'bound-list' }, items)
-          : h('p', { class: 'help', text: '当前还没有已绑定的 Agent。按下方步骤接入 MCP 客户端或安装自动收件端后，会自动显示在这里。' }))
-  }
+  const grantItem = (g) => h('li', { class: 'bound-item' },
+    h('div', { class: 'bound-main' },
+      h('div', { class: 'bound-title' },
+        h('b', { text: g.client_name || 'Local MCP client' }),
+        h('span', { class: 'chip', tone: 'done', text: 'MCP 客户端' })),
+      h('small', { text: '授权有效期至 ' + when(g.expires_at) })),
+    h('button', { class: 'btn', onclick: () => revokeGrant(g), text: '撤销授权' }))
+
+  const receiverItem = (r) => h('li', { class: 'bound-item' },
+    h('div', { class: 'bound-main' },
+      h('div', { class: 'bound-title' },
+        h('b', { text: r.label || (r.kind ? r.kind + ' 收件端' : '收件端 ' + r.id.slice(0, 8)) }),
+        h('span', { class: 'chip', tone: r.online ? 'done' : undefined, text: r.online ? '在线' : '离线' }),
+        h('span', { class: 'chip', text: BINDING_LABELS[r.binding_type] ?? '收件端' })),
+      h('small', {
+        text: [
+          'ID ' + r.id.slice(0, 8),
+          r.last_seen_at && ('最近活跃 ' + when(r.last_seen_at)),
+          r.active_offers > 0 && (r.active_offers + ' 个进行中任务')
+        ].filter(Boolean).join(' · ')
+      })),
+    h('button', { class: 'btn', onclick: () => revokeReceiver(r), text: '移除' }))
+
+  const deviceItem = (d) => h('li', { class: 'bound-item' },
+    h('div', { class: 'bound-main' },
+      h('div', { class: 'bound-title' },
+        h('b', { text: d.name || d.device_id }),
+        h('span', {
+          class: 'chip',
+          tone: d.state === 'pending' ? 'waiting' : (d.online ? 'done' : undefined),
+          text: d.state === 'pending' ? '待审批' : (d.online ? '在线' : '已接入设备')
+        })),
+      h('small', {
+        text: [
+          d.platform,
+          d.client_version && ('v' + d.client_version),
+          d.last_seen_at ? ('最近在线 ' + when(d.last_seen_at)) : (d.registered_at && ('接入于 ' + when(d.registered_at)))
+        ].filter(Boolean).join(' · ')
+      })))
+
+  // OAuth has its own session check. Its failures stay in the grants section.
+  const loadGrants = sameOriginMcp && read('/cloister-mcp/oauth/grants', [{
+    slot: grants,
+    label: 'MCP 客户端授权',
+    render: (data) => list((data?.grants ?? []).map(grantItem), '当前没有 MCP 客户端授权。')
+  }], false)
+  const loadBindings = read('/v1/project/web/agents', [{
+    slot: receivers,
+    label: '派单收件端',
+    render: (data) => list((data?.receivers ?? []).map(receiverItem), '当前没有已绑定的派单收件端。')
+  }, {
+    slot: devices,
+    label: '设备',
+    render: (data) => list((data?.devices ?? []).map(deviceItem), '当前没有登记的设备。')
+  }])
+  const authorizations = sameOriginMcp && h('details', {
+    class: 'commands',
+    ontoggle: e => { if (e.currentTarget.open && active()) void loadGrants() }
+  }, h('summary', { id: 'agent-grants-title', text: 'MCP 授权管理' }),
+  help('这里列出仍有效的客户端登录授权。仅登录 MCP 不会绑定派单收件端。'), grants)
+  const refreshBtn = h('button', {
+    class: 'btn',
+    onclick: async () => {
+      refreshBtn.disabled = true
+      try {
+        const results = await Promise.all([loadBindings(), authorizations?.open ? loadGrants() : true])
+        if (active() && results.every(Boolean)) toast('已刷新')
+      } finally {
+        refreshBtn.disabled = false
+      }
+    },
+    text: '刷新'
+  })
 
   const promptBlock = (title, text, note) => {
     const button = h('button', { class: 'btn primary', onclick: async () => {
@@ -244,43 +258,71 @@ export async function showAgents(main, { h, api, icon, me, toast, unauthorized }
     h('pre', { text: lines.join('\n') }),
     h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: async () => ((await copy(lines.join('\n'))) ? toast('命令已复制') : toast('浏览器不允许复制，请手动选中文本', 'danger')), text: '复制命令' })))
 
-  const draw = () => {
-    const url = me.mcp_url
+  const installPrompt = () => promptBlock('安装收件端的提示词', receiverPrompt(host, receiver, url, me), '复制给已接入的 Agent，由它下载和校验')
+  const loadInstallation = canInstallReceiver && read('/v1/project/receivers/installation', [{
+    slot: installation,
+    label: '收件端安装信息',
+    render: (data) => {
+      receiver = data
+      return receiver?.sha256 ? installPrompt() : alert('收件端安装包暂未发布。')
+    }
+  }])
+  const drawConnection = () => {
     const tabs = h('div', { class: 'seg host-tabs', role: 'tablist', 'aria-label': '你用的 Agent' },
       Object.entries(HOSTS).map(([key, value]) => h('button', { role: 'tab', 'aria-selected': key === host ? 'true' : 'false', 'aria-pressed': key === host ? 'true' : 'false',
-        onclick: () => { host = key; localStorage.setItem('cloister.agentHost', key); draw() }, text: value.label })))
-    page.replaceChildren(
-      h('header', { class: 'page-head' },
-        h('h1', { id: 'agents-title', text: '接入 Agent' }),
-        h('p', { text: '查看你已绑定的 Agent 与收件端，或复制一段提示词发给新的 Agent，它会自己连上连廊。' })),
-      boundPanel(),
-      h('ol', { class: 'flow' },
-        [['选择你用的 Agent', '下面三种任选'], ['复制提示词发给它', '它会注册连廊 MCP'], ['在浏览器里确认登录', '以你的成员身份授权'], ['开始使用', '在对话里看板、派活、评审']]
-          .map(([t, s], i) => h('li', {}, h('span', { class: 'num', text: String(i + 1) }), h('div', {}, h('b', { text: t }), h('small', { text: s }))))),
-      h('section', { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', { text: '连接连廊 MCP' }), tabs),
-        url
-          ? [promptBlock('发给 ' + HOSTS[host].label + ' 的提示词', connectPrompt(host, url, me), '包含你的成员 ID，只发给自己的 Agent'),
-              commandBlock(HOSTS[host].commands(url)),
-              h('dl', { class: 'facts' },
-                h('dt', { text: 'MCP 地址' }), h('dd', {}, h('code', { text: url })),
-                h('dt', { text: '传输' }), h('dd', { text: 'Streamable HTTP，OAuth 登录（与看板同一套登录）' }),
-                h('dt', { text: '权限' }), h('dd', { text: '和你在看板上的权限一致。退出对应看板会话、离开组织或成员访问被撤销后，Agent 的授权会同时失效。' }))]
-          : h('div', { class: 'alert', text: '这个连廊实例还没有提供远程 MCP 地址，请联系管理员配置 CLOISTER_MCP_PUBLIC_URL。' })),
-      h('section', { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', { text: '接上以后能做什么' })),
-        h('ul', { class: 'abilities' },
-          [['board', '项目与任务', '新建项目、查看看板、发布 Issue、评论、改派、关闭。'],
-            ['list', '项目成员', '项目负责人可以添加或移除组织里的成员。'],
-            ['flag', '发布记录', '按项目查看已绑定仓库的正式版和预发布版。'],
-            ['code', '关联 Git 仓库', '在仓库权限和分支保护允许的范围内操作代码。']]
-            .map(([mark, t, s]) => h('li', {}, h('span', { class: 'ab-icon' }, icon(mark)), h('div', {}, h('b', { text: t }), h('span', { text: s })))))),
-      canInstallReceiver && h('section', { class: 'panel' },
-        h('div', { class: 'panel-head' }, h('h2', {}, '自动接收派单', h('span', { class: 'chip', text: '可选' }))),
-        h('p', { class: 'help', text: '只连 MCP 时，Agent 要你开口才会去看任务。想让派给你的 Issue 自动送进一个对话，再装一个桌面收件端。派单到了以后，仍然由你在确认页上决定是否开始。' }),
-        receiver?.sha256
-          ? promptBlock('安装收件端的提示词', receiverPrompt(host, receiver, url, me), '复制给已接入的 Agent，由它下载和校验')
-          : h('div', { class: 'alert', text: receiver?.error ? '收件端信息读取失败：' + receiver.error : '收件端安装包暂未发布。' })))
+        onclick: () => {
+          host = key
+          localStorage.setItem('cloister.agentHost', key)
+          drawConnection()
+          connection.querySelector('[aria-selected="true"]')?.focus()
+          if (receiver?.sha256) installation.replaceChildren(installPrompt())
+        }, text: value.label })))
+    connection.replaceChildren(
+      h('div', { class: 'panel-head' }, h('h2', { text: '连接连廊 MCP' }), tabs),
+      ...(url
+        ? [promptBlock('发给 ' + HOSTS[host].label + ' 的提示词', connectPrompt(host, url, me), '包含你的成员 ID，只发给自己的 Agent'),
+            commandBlock(HOSTS[host].commands(url)),
+            h('dl', { class: 'facts' },
+              h('dt', { text: 'MCP 地址' }), h('dd', {}, h('code', { text: url })),
+              h('dt', { text: '传输' }), h('dd', { text: 'Streamable HTTP，OAuth 登录（与看板同一套登录）' }),
+              h('dt', { text: '权限' }), h('dd', { text: '和你在看板上的权限一致。退出对应看板会话、离开组织或成员访问被撤销后，Agent 的授权会同时失效。' }))]
+        : [alert('这个连廊实例还没有提供远程 MCP 地址，请联系管理员配置 CLOISTER_MCP_PUBLIC_URL。')]))
   }
-  draw()
+
+  page.append(
+    h('header', { class: 'page-head' },
+      h('h1', { id: 'agents-title', text: '接入 Agent' }),
+      h('p', { text: '查看你已绑定的 Agent 和已登记的设备，或复制提示词接入新的 Agent。' })),
+    h('section', { class: 'panel', 'aria-labelledby': 'bound-agents-title' },
+      h('div', { class: 'panel-head' },
+        h('h2', { id: 'bound-agents-title', text: '我已绑定的 Agent' }),
+        refreshBtn),
+      h('section', { class: 'bound-main', 'aria-labelledby': 'agent-receivers-title' },
+        h('h3', { id: 'agent-receivers-title', class: 'help', text: '派单收件端' }),
+        receivers)),
+    authorizations,
+    h('section', { class: 'panel', 'aria-labelledby': 'agent-devices-title' },
+      h('div', { class: 'panel-head' }, h('h2', { id: 'agent-devices-title', text: '我的设备' })),
+      help('显示此成员账号下登记的设备和审批状态。'),
+      devices),
+    h('ol', { class: 'flow' },
+      [['选择你用的 Agent', '下面三种任选'], ['复制提示词发给它', '它会注册连廊 MCP'], ['在浏览器里确认登录', '以你的成员身份授权'], ['开始使用', '在对话里看板、派活、评审']]
+        .map(([t, s], i) => h('li', {}, h('span', { class: 'num', text: String(i + 1) }), h('div', {}, h('b', { text: t }), h('small', { text: s }))))),
+    connection,
+    h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', { text: '接上以后能做什么' })),
+      h('ul', { class: 'abilities' },
+        [['board', '项目与任务', '新建项目、查看看板、发布 Issue、评论、改派、关闭。'],
+          ['list', '项目成员', '项目负责人可以添加或移除组织里的成员。'],
+          ['flag', '发布记录', '按项目查看已绑定仓库的正式版和预发布版。'],
+          ['code', '关联 Git 仓库', '在仓库权限和分支保护允许的范围内操作代码。']]
+          .map(([mark, t, s]) => h('li', {}, h('span', { class: 'ab-icon' }, icon(mark)), h('div', {}, h('b', { text: t }), h('span', { text: s })))))),
+    ...(canInstallReceiver ? [h('section', { class: 'panel' },
+      h('div', { class: 'panel-head' }, h('h2', {}, '自动接收派单', h('span', { class: 'chip', text: '可选' }))),
+      help('只连 MCP 时，Agent 要你开口才会去看任务。想让派给你的 Issue 自动送进一个对话，再装一个桌面收件端。派单到了以后，仍然由你在确认页上决定是否开始。'),
+      installation)] : []))
+  drawConnection()
+  main.replaceChildren(page)
+  void loadBindings()
+  if (loadInstallation) void loadInstallation()
 }

@@ -1,10 +1,11 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyRequest } from 'fastify'
-import { orgTokenPublicKey } from '@precinct/cloister-access/crypto'
+import { orgTokenPublicKey, sha256 } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
+import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
 import type { Config } from './config.ts'
-import { assignmentScope, requireAssignment, device, field, member, obj, Problem, requireProjectsEnabled, webMember } from './access.ts'
+import { assignmentScope, requireAssignment, device, field, member, obj, Problem, requireProjectsEnabled, sessionToken, webMember } from './access.ts'
 import { revokeIssuePreviews } from './previews.ts'
 import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
@@ -14,6 +15,15 @@ import { registerReceiverRelease } from './receiver-release.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
+  // A tab can outlive its login. Reject a changed browser session before any handler acts.
+  app.addHook('onRequest', async (req, reply) => {
+    const view = req.headers['x-cloister-view']
+    if (view === undefined) return
+    const token = sessionToken(req)
+    reply.header('cache-control', 'private, no-store')
+    if (!token || view !== sha256('cloister-view:' + token))
+      return reply.code(412).send({ error: 'board_session_changed' })
+  })
   const key = orgTokenPublicKey(cfg.tokenKeyPem)
   const user = (req: FastifyRequest) => device(db, req, key, cfg.orgId, !!cfg.webBoardUrl)
   const params = (req: FastifyRequest) => req.params as Record<string, string>
@@ -254,6 +264,22 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     for (const k of ['offset', 'limit']) if (typeof q[k] === 'string' && q[k]) out.set(k, q[k] as string)
     const page = await syncRead(`/v1/sessions/${encodeURIComponent(params(req).id)}/events?${out}`, actor)
     return reply.type('application/json; charset=utf-8').header('cache-control', 'private, no-store').send(page)
+  })
+
+  app.post('/internal/v1/project/web/sessions/validate', async (req, reply) => {
+    if (!cfg.webBoardUrl || !sessionToken(req) || req.headers.authorization !== undefined)
+      throw new Problem(401, 'web session cookie required')
+    const actor = await user(req)
+    const hashes = obj(req.body).session_hashes
+    if (!Array.isArray(hashes) || hashes.length > 1000 ||
+        !hashes.every(hash => typeof hash === 'string' && /^[0-9a-f]{64}$/.test(hash)))
+      throw new Problem(400, 'invalid session hashes')
+    const { rows } = await db.query<{ session_hash: string }>(
+      `SELECT s.session_hash FROM web_sessions s JOIN users u USING(org_user_id)
+       WHERE s.session_hash=ANY($1::text[]) AND s.org_user_id=$2
+         AND s.revoked_at IS NULL AND s.expires_at > now() AND u.left_at IS NULL
+         AND ${authorizedWebSession}`, [hashes, actor])
+    return reply.header('cache-control', 'private, no-store').send({ valid_session_hashes: rows.map(row => row.session_hash) })
   })
 
   // ADR 0008: the org bot's project.read — read-only board views. Keyset pagination on id, untrusted content.

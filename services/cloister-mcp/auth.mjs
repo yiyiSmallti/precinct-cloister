@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import express from 'express';
@@ -493,13 +494,47 @@ export function installAuth(app, {
       clientRedirect(res,data,{code:issueCode(data,credential)},issuer);
     } catch(error) {finishError(res,error);}
   });
+  routes.use(['/grants', '/revoke-grant'], (req, res, next) => {
+    const view = req.headers['x-cloister-view'];
+    if (view === undefined) return next();
+    const session = cookie(req, 'cloister_board', boardSessionPattern);
+    if (!session || view !== createHash('sha256').update('cloister-view:' + session).digest('hex'))
+      return jsonError(res, 412, 'board_session_changed');
+    next();
+  });
   routes.get('/grants', async (req, res) => {
     const session = cookie(req, 'cloister_board', boardSessionPattern);
     if (!session) return jsonError(res, 401, 'unauthorized');
-    let actor;
-    try { actor = await checkBoard(session); }
-    catch (error) { return res.status(boardDenied(error) ? 401 : 503).json({ error: boardDenied(error) ? 'unauthorized' : 'unavailable' }); }
-    res.json({ grants: store.listGrants(actor.member) });
+    try {
+      const { member } = await checkBoard(session);
+      const candidates = store.listBoardGrantSessions(member);
+      if (!candidates.length) return res.json({ grants: [] });
+      const hashes = [...new Set(candidates.map(grant => grant.sessionHash))];
+      const valid = new Set();
+      const signal = AbortSignal.timeout(10000);
+      const url = new URL('/internal/v1/project/web/sessions/validate', projectUrl);
+      for (let offset = 0; offset < hashes.length; offset += 1000) {
+        const batch = hashes.slice(offset, offset + 1000);
+        const response = await fetchImpl(url.href, {
+          method: 'POST', redirect: 'error', signal,
+          headers: { Cookie: 'cloister_board=' + session, 'Content-Type': 'application/json', 'X-Cloister-Web': '1' },
+          body: JSON.stringify({ session_hashes: batch })
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new BoardStatus([401, 403].includes(response.status) ? response.status : 503);
+        }
+        const result = (await response.json())?.valid_session_hashes;
+        const requested = new Set(batch);
+        if (!Array.isArray(result) || !result.every(hash => requested.has(hash))) throw new BoardStatus(503);
+        for (const hash of result) valid.add(hash);
+      }
+      const ids = new Set(candidates.filter(grant => valid.has(grant.sessionHash)).map(grant => grant.id));
+      // Explicit revocation or expiry may have removed a grant during the Project check.
+      return res.json({ grants: store.listGrants(member).filter(grant => ids.has(grant.id)) });
+    } catch (error) {
+      return boardDenied(error) ? jsonError(res, 401, 'unauthorized') : jsonError(res, 503, 'unavailable');
+    }
   });
   routes.post('/revoke-grant', express.json({ limit: '4kb' }), async (req, res) => {
     if (req.headers['x-cloister-web'] !== '1') return jsonError(res, 403, 'forbidden');

@@ -24,13 +24,15 @@ const PAGE = 500
 const MAX_EVENTS = 2000
 
 export async function showSessions(main, ctx, { mine = false } = {}) {
-  const { h, api, unauthorized, projects } = ctx
+  const { h, api, unauthorized } = ctx
+  let projects = ctx.projects
   const f = { q: '', project: '', status: '', kind: '', has_pr: '' }
   const page = h('section', { class: 'release-catalog sessions', 'aria-label': mine ? '我的会话' : '会话' })
   const body = h('div', { class: 'session-results' })
   const note = (s) => h('p', { class: 'release-note', text: s })
   const select = (key, label, options) => h('select', { class: 'filter', 'aria-label': label, onchange: (e) => { f[key] = e.target.value; list() } },
     options.map(([v, t]) => h('option', { value: v, text: t })))
+  const projectSelect = () => select('project', '项目', [['', '所有项目'], ...projects.map(p => [p.id, p.name])])
   let timer
   const search = h('input', { type: 'search', class: 'search', id: 'session-q', placeholder: '搜索会话：人名、消息、工具、文件…', 'aria-label': '搜索会话',
     oninput: (e) => { f.q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(list, 300) } })
@@ -43,13 +45,27 @@ export async function showSessions(main, ctx, { mine = false } = {}) {
       ? '你在组织工作区里的全部会话，包括没挂项目的。只有你本人和有会话查看权限的人看得到没挂项目的会话。'
       : '组织工作区里的会话会上传到连廊。这里列出你有权查看的：你自己的，和你所在项目 Issue 上的。' }),
     h('div', { class: 'tools session-tools' }, search,
-      projects.length > 0 && select('project', '项目', [['', '所有项目'], ...projects.map((p) => [p.id, p.name])]),
+      projects.length > 0 && projectSelect(),
       select('status', '状态', [['', '所有状态'], ...Object.entries(STATUS).map(([k, v]) => [k, v[0]])]),
       select('kind', '种类', [['', '所有种类'], ...Object.entries(KIND)]),
       select('has_pr', 'PR', [['', '有无 PR 都要'], ['1', '有 PR'], ['0', '没有 PR']])),
     body)
   main.replaceChildren(page)
 
+  ctx.projectUpdate?.then(updated => {
+    if (!updated || updated === projects || !page.isConnected) return
+    projects = updated
+    page.querySelector('select[aria-label="项目"]')?.remove()
+    if (projects.length) {
+      const filter = projectSelect()
+      search.after(filter)
+      filter.value = f.project
+    }
+    if (f.project && !projects.some(p => p.id === f.project)) {
+      f.project = ''
+      list()
+    }
+  })
   let asked = 0
   async function list() {
     const mineAsk = ++asked
