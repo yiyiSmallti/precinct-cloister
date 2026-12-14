@@ -8,7 +8,8 @@ import pg from 'pg'
 import { boardSignIn } from './board-browser.ts'
 import { repositories, startCiFixture } from './ci-board-fixture.ts'
 import { call, startCloud, type CloudEnv } from './cloud-env.ts'
-import { listen } from './instance-forge/runtime.mjs'
+import { listen, until } from './instance-forge/runtime.mjs'
+import { createPreviewGateway } from '../services/preview-gateway/src/server.ts'
 
 if (!process.env.DATABASE_URL) throw new Error('A disposable test Postgres is required')
 const results: string[] = []
@@ -27,6 +28,8 @@ const fixture = await startCiFixture()
 let env: CloudEnv | undefined
 try {
   // The real project process talks to a loopback Gitea whose PR can change during a single request.
+  let statusOutage = false
+  let unavailableReads = 0
   let onStatus: (() => Promise<void>) | undefined
   const forge = createServer(async (req, res) => {
     const send = (value: unknown, code = 200) => {
@@ -57,12 +60,17 @@ try {
       status_check_contexts: tail === '/branches/main' ? state.required : ['release/verify']
     })
     if (tail === '/commits/' + state.sha + '/status') {
+      if (statusOutage) {
+        unavailableReads++
+        return send({}, 503)
+      }
       const statuses = [
         { id: 1, context: 'ci/build', status: 'success' },
         { id: 2, context: 'test/api', status: 'success' },
         { id: 4, context: 'test/web', status: state.latest },
         { id: 3, context: 'test/web', status: 'failure' }
       ]
+      if (state.latest === 'none') return send({ sha: state.sha, repository: identity, statuses: [] })
       if (state.partial) res.setHeader('x-hasmore', 'true')
       const current = state.sha
       if (state.duringCheck) state.sha = replacement
@@ -123,6 +131,16 @@ try {
     const target = url.searchParams.get('target')!
     assert.match(target, /^pr-ci-[a-z0-9-]+$/)
     assert.ok(target.length <= 60)
+    const validate = async (expected: boolean | number, value = target, service = true) => {
+      const r = await call('POST', board + '/internal/v1/project/preview/validate', {
+        token: service ? env!.serviceToken : undefined, body: { target: value }
+      })
+      assert.equal(r.status, typeof expected === 'number' ? expected : 200)
+      if (typeof expected === 'boolean') assert.deepEqual(r.json, { target_id: value, valid: expected })
+    }
+    await validate(401, target, false)
+    await validate(400, 'pr-41-r1-12345678-aaaaaaaa')
+    await validate(true)
     const allowed = await authorize(target, 200)
     assert.deepEqual([allowed.allowed, allowed.kind, allowed.member, allowed.project_id, allowed.repo, allowed.pr, allowed.sha],
       [true, 'pr', 'member', project, repo, pr, sha])
@@ -140,10 +158,15 @@ try {
     for (const latest of ['failure', 'pending', 'skipped']) {
       state.latest = latest
       await denied()
+      await validate(false)
     }
+    state.latest = 'none'
+    await denied()
+    await validate(503)
     state.latest = 'success'
     state.partial = true
     await denied()
+    await validate(503)
     state.partial = false
     state.required = []
     await denied()
@@ -159,9 +182,11 @@ try {
 
     state.open = false
     await denied()
+    await validate(false)
     state.open = true
     state.merged = true
     await denied()
+    await validate(false)
     state.merged = false
     state.headId++
     await denied()
@@ -174,6 +199,7 @@ try {
     await authorize(target, 404)
     state.duringCheck = false
     await authorize(target, 404)
+    await validate(false)
     assert.notEqual(new URL(await link()).searchParams.get('target'), target)
     state.sha = sha.slice(0, 12)
     await authorize(target, 404)
@@ -189,15 +215,71 @@ try {
     await authorize(target, 404)
     onStatus = undefined
     await read(id, 'member', 404)
+    await validate(true)
     await create('/v1/projects/' + project + '/members', { user_id: 'member' })
     await authorize(target, 200)
     passed('Project membership rechecked after upstream requests')
+
+    // Exercise the actual timer without browser traffic. Only the runner and forge are loopback doubles.
+    const actions: string[] = []
+    const runner = createServer(async (req, res) => {
+      if (req.method === 'GET') return res.end('preview')
+      if (req.headers.authorization !== 'Bearer ' + env!.serviceToken) return res.writeHead(401).end()
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      const spec = JSON.parse(Buffer.concat(chunks).toString())
+      if (spec.target_id !== target || spec.sha !== sha || spec.repo !== repo || spec.pr !== pr)
+        return res.writeHead(400).end()
+      actions.push(req.url!)
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ upstream_url: runnerUrl }))
+    })
+    const runnerUrl = 'http://127.0.0.1:' + await listen(runner, cleanup)
+    const gateway = createPreviewGateway({
+      host: '127.0.0.1', port: 0, mode: 'cookie-switch', projectUrl: board,
+      serviceToken: env.serviceToken, runnerUrl, idleTimeoutMs: 60_000, authCacheTtlMs: 60_000,
+      clearCookies: [], loginUrl: '/board/', injectBanner: false, secureCookie: false
+    })
+    try {
+      const gatewayUrl = 'http://127.0.0.1:' + await listen(gateway.server, [])
+      const visit = () => call('GET', gatewayUrl + '/app', {
+        headers: { cookie: cookies.get('member')! + '; preview_target=' + target }
+      })
+      assert.equal((await visit()).status, 200)
+      await gateway.runtime.stopReaper()
+      statusOutage = true
+      gateway.runtime.startReaper(50)
+      await until('repeated upstream outage', () => unavailableReads >= 2)
+      assert.deepEqual(actions, ['/prepare', '/start'])
+      statusOutage = false
+      state.sha = replacement
+      await until('active target destroyed after head change', () => !gateway.runtime.get(target))
+      assert.deepEqual(actions, ['/prepare', '/start', '/destroy'])
+      assert.equal((await visit()).status, 404, 'old cached authorization must not recreate the target')
+
+      state.sha = sha
+      assert.equal((await visit()).status, 200)
+      await gateway.runtime.reapIdle(Date.now() + 61_000)
+      assert.equal(gateway.runtime.get(target)?.state, 'sleeping')
+      state.merged = true
+      await until('sleeping target destroyed after merge', () => !gateway.runtime.get(target))
+      assert.deepEqual(actions.slice(-4), ['/prepare', '/start', '/stop', '/destroy'])
+      state.merged = false
+      assert.equal((await visit()).status, 200)
+      state.open = false
+      await until('closed target destroyed without another visit', () => !gateway.runtime.get(target))
+      assert.equal(actions.filter(a => a === '/destroy').length, 3)
+      state.open = true
+      passed('Service validation and timer reclaim live and sleeping targets on head change, merge and close, not outage')
+    } finally {
+      await gateway.close()
+    }
 
     await db.query(`INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state)
       VALUES ('issue',$1,'owner','member','Preview','','code',true,$2,'review')`, [project, repo])
     await db.query(`INSERT INTO gitea_pulls(issue_id,generation,ticket_id,project_id,repo,branch,pr,terminal)
       VALUES ('issue',1,'ticket',$1,$2,'feature',$3,'superseded')`, [project, repo, pr])
     await denied()
+    await validate(false)
     const ref = { repo, pr, sha, branch: 'feature' }
     await db.query(`INSERT INTO deliveries(id,issue_id,generation,round,kind,reference,state,ci,report_key)
       VALUES ('delivery','issue',1,1,'code',$1,'open','success','report')`, [ref])

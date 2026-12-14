@@ -170,26 +170,34 @@ async function readBranch(api: GiteaClient, path: string, name: string): Promise
   return branch?.name === name ? branch : null
 }
 
-export async function readPreviewHead(client: GiteaClient, repo: string, id: string, pr: number) {
+// Only a confirmed negative is destructive. Missing or malformed upstream evidence denies
+// browser access too, but must never be reported as a revoked target to the gateway.
+export async function readPreviewHead(client: GiteaClient, repo: string, id: string, pr: number,
+  matchesTarget: (head: PreviewHead) => boolean): Promise<PreviewHead | null | 'unknown'> {
   const api = await client.authorized()
   const path = '/repos/' + repo.split('/').map(slug).join('/')
   const readHead = async () => {
     const [repository, pull] = await Promise.all([api.request(path), api.request(path + '/pulls/' + pr)])
     verifyRepository(repository, id, repo)
+    if (pull?.number !== pr) return 'unknown' as const
+    if (pull.state === 'closed' || pull.merged === true) return null
     const head = previewHead(pull, id)
-    if (head?.pr !== pr) throw new Problem(404, 'preview is not open')
-    return head
+    if (!head) return 'unknown' as const
+    return matchesTarget(head) ? head : null
   }
   const head = await readHead()
+  if (!head || head === 'unknown') return head
   const [branch, statuses] = await Promise.all([
     readBranch(api, path, head.base), readStatus(api, path, head.sha, id, repo)
   ])
-  if (!passed(branch, statuses)) throw new Problem(404, 'preview is not open')
-  // The PR can be retargeted, updated or closed while its checks are in flight.
+  if (!branch || typeof branch.protected !== 'boolean' || typeof branch.enable_status_check !== 'boolean' ||
+      (branch.enable_status_check && (!Array.isArray(branch.status_check_contexts) ||
+        !branch.status_check_contexts.every(s => typeof s === 'string' && s.trim()))) ||
+      statuses.some(s => s.state === 'unknown' || s.state === 'none')) return 'unknown'
+  // Re-read even on CI failure: the response may concern an obsolete head.
   const current = await readHead()
-  if (current.sha !== head.sha || current.ref !== head.ref || current.base !== head.base)
-    throw new Problem(404, 'preview is not open')
-  return current
+  if (!current || current === 'unknown') return current
+  return passed(branch, statuses) ? current : null
 }
 
 export async function readBuilds(client: GiteaClient, repo: string, id: string, page: number, previews = false) {

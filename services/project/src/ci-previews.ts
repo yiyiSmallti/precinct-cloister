@@ -9,7 +9,7 @@ import { buildPreviewUrl } from './previews.ts'
 // The app owns preview configuration. Only registerCi can supply the verified reader for this instance.
 export type CiPreviews = {
   config?: PreviewConfig
-  authorize?: (target: string, actor: string) => ReturnType<typeof authorizeCiPreview>
+  resolve?: (target: string, actor: string | null) => ReturnType<typeof resolveCiPreview>
 }
 type Source = { project: string; id: string; repo: string }
 
@@ -70,23 +70,38 @@ export async function ciPreviewUrls(db: Db, config: PreviewConfig | undefined, s
   return urls
 }
 
-export async function authorizeCiPreview(db: Db, client: GiteaClient, sources: ReadonlyMap<string, CiSource>,
-  target: string, actor: string) {
+// Null actor is reserved for the service-only lifecycle check. A member losing access
+// must not make a shared preview disappear for other members.
+export async function resolveCiPreview(db: Db, client: GiteaClient, sources: ReadonlyMap<string, CiSource>,
+  target: string, actor: string | null) {
   const match = /^pr-ci-([1-9]\d{0,15})-([1-9]\d{0,15})-[a-f0-9]+$/.exec(target)
   if (!match || target.length !== 60 ||
-      !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2])))
-    throw new Problem(404, 'preview is not open')
-
-  const source = await ciSourceForMember(db, match[1], actor)
-  const configured = sources.get(source.id)
-  if (!configured?.ci || configured.repo !== source.repo) throw new Problem(404, 'preview is not open')
-  const head = await readPreviewHead(client, source.repo, source.id, Number(match[2]))
-  if (targetFor(source, head) !== target) throw new Problem(404, 'preview is not open')
-
-  await requireProjectsEnabled(db)
-  const current = await ciSourceForMember(db, source.id, actor)
-  if (current.project !== source.project || current.repo !== source.repo ||
-      (await previewTargets(db, current, [head])).get(head) !== target)
-    throw new Problem(404, 'preview is not open')
+      !Number.isSafeInteger(Number(match[1])) || !Number.isSafeInteger(Number(match[2]))) {
+    if (actor === null) throw new Problem(400, 'invalid standalone target')
+    return null
+  }
+  const id = match[1], pr = Number(match[2])
+  const binding = async (): Promise<Source | undefined> => {
+    if (actor !== null) return ciSourceForMember(db, id, actor)
+    const { rows } = await db.query('SELECT project_id AS project, repo FROM project_repos WHERE upstream_id=$1', [id])
+    return rows[0] && { id, project: rows[0].project, repo: rows[0].repo }
+  }
+  const source = await binding()
+  if (!source) return null
+  const configured = sources.get(id)
+  if (!configured?.ci || configured.repo !== source.repo) {
+    if (actor === null) throw new Problem(503, 'preview source unavailable')
+    return null
+  }
+  const head = await readPreviewHead(client, source.repo, id, pr, h => targetFor(source, h) === target)
+  if (head === 'unknown') {
+    if (actor === null) throw new Problem(503, 'preview status unavailable')
+    return null
+  }
+  if (!head) return null
+  if (actor !== null) await requireProjectsEnabled(db)
+  const current = await binding()
+  if (!current || current.project !== source.project || current.repo !== source.repo ||
+      (await previewTargets(db, current, [head])).get(head) !== target) return null
   return { project_id: source.project, repo: source.repo, pr: head.pr, sha: head.sha }
 }

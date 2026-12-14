@@ -396,6 +396,15 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(201).send(result)
   })
 
+  app.post('/internal/v1/project/preview/validate', async (req, reply) => {
+    serviceAuth(req)
+    reply.header('cache-control', 'no-store')
+    const target = field(obj(req.body).target, 'target', 60)
+    if (!ciPreviews.resolve) throw new Problem(503, 'preview validation unavailable')
+    const preview = await ciPreviews.resolve(target, null)
+    return { target_id: target, valid: preview !== null }
+  })
+
   // Internal preview gateway authorization: verifies the caller's web session cookie
   // and target visibility (PR preview: project member + ready gate; cloud session preview:
   // exclusively the owning member of that active session).
@@ -444,8 +453,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     if (target.startsWith('pr-')) {
       await requireProjectsEnabled(db)
       if (target.startsWith('pr-ci-')) {
-        if (!ciPreviews.authorize) throw new Problem(404, 'preview is not open')
-        const preview = await ciPreviews.authorize(target, sessionUser.org_user_id)
+        const preview = await ciPreviews.resolve?.(target, sessionUser.org_user_id)
+        if (!preview) throw new Problem(404, 'preview is not open')
         const current = await webMember(db, cookie)
         if (current?.org_user_id !== sessionUser.org_user_id) throw new Problem(401, 'web session expired or revoked')
         return {

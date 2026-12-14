@@ -3,7 +3,7 @@ import type { Db } from '@precinct/cloister-access/db'
 import { audit } from '@precinct/cloister-access/audit'
 import { Problem, obj } from './access.ts'
 import type { GiteaClient } from './gitea-client.ts'
-import { authorizeCiPreview, ciPreviewUrls, ciSourceForMember, type CiPreviews } from './ci-previews.ts'
+import { resolveCiPreview, ciPreviewUrls, ciSourceForMember, type CiPreviews } from './ci-previews.ts'
 import { readBuilds } from './ci-builds.ts'
 import { agentRequest, ciSources, operations } from './ci-operations.ts'
 
@@ -14,7 +14,7 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
   const sources = ciSources()
   const previews = app.hasDecorator('ciPreviews') ? app.getDecorator<CiPreviews>('ciPreviews') : undefined
   if (previews?.config)
-    previews.authorize = (target, actor) => authorizeCiPreview(db, client, sources, target, actor)
+    previews.resolve = (target, actor) => resolveCiPreview(db, client, sources, target, actor)
   // Concurrent board polls can share the same upstream reads. Each caller is still reauthorized.
   const pending = new Map<string, ReturnType<typeof readBuilds>>()
   function historyFor(repo: string, id: string, page: number) {
