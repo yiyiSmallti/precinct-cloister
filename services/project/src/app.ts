@@ -6,6 +6,7 @@ import { tx, type Db } from '@precinct/cloister-access/db'
 import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
 import type { Config } from './config.ts'
 import { assignmentScope, requireAssignment, device, field, member, obj, Problem, requireProjectsEnabled, sessionToken, webMember } from './access.ts'
+import type { CiPreviews } from './ci-previews.ts'
 import { revokeIssuePreviews } from './previews.ts'
 import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
@@ -15,6 +16,8 @@ import { registerReceiverRelease } from './receiver-release.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
   const app = Fastify({ bodyLimit: 256 * 1024 })
+  const ciPreviews: CiPreviews = { config: cfg.preview }
+  app.decorate('ciPreviews', ciPreviews)
   // A tab can outlive its login. Reject a changed browser session before any handler acts.
   app.addHook('onRequest', async (req, reply) => {
     const view = req.headers['x-cloister-view']
@@ -393,6 +396,15 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     return reply.code(201).send(result)
   })
 
+  app.post('/internal/v1/project/preview/validate', async (req, reply) => {
+    serviceAuth(req)
+    reply.header('cache-control', 'no-store')
+    const target = field(obj(req.body).target, 'target', 60)
+    if (!ciPreviews.resolve) throw new Problem(503, 'preview validation unavailable')
+    const preview = await ciPreviews.resolve(target, null)
+    return { target_id: target, valid: preview !== null }
+  })
+
   // Internal preview gateway authorization: verifies the caller's web session cookie
   // and target visibility (PR preview: project member + ready gate; cloud session preview:
   // exclusively the owning member of that active session).
@@ -440,6 +452,16 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
 
     if (target.startsWith('pr-')) {
       await requireProjectsEnabled(db)
+      if (target.startsWith('pr-ci-')) {
+        const preview = await ciPreviews.resolve?.(target, sessionUser.org_user_id)
+        if (!preview) throw new Problem(404, 'preview is not open')
+        const current = await webMember(db, cookie)
+        if (current?.org_user_id !== sessionUser.org_user_id) throw new Problem(401, 'web session expired or revoked')
+        return {
+          allowed: true, kind: 'pr', member: current.org_user_id, display_name: current.display_name,
+          target_id: target, ...preview, label: `PR #${preview.pr} · ${preview.sha.slice(0, 7)}`
+        }
+      }
       const preview = (
         await db.query(
           `SELECT p.target_id, p.project_id, p.issue_id, p.delivery_id, p.repo, p.pr, p.sha, p.state,
@@ -457,7 +479,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         preview.state !== 'ready' ||
         ['closed', 'completed'].includes(preview.issue_state) ||
         preview.delivery_generation !== preview.issue_generation ||
-        preview.delivery_state !== 'approved' ||
+        !['open', 'approved'].includes(preview.delivery_state) ||
         preview.delivery_ci !== 'success'
       ) {
         throw new Problem(404, 'preview is not open')

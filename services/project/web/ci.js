@@ -40,7 +40,9 @@ function commitGroups(builds) {
   for (const build of builds) {
     const key = JSON.stringify([build.sha, build.ref, build.pr])
     if (!groups.has(key)) groups.set(key, { ...build, key, checks: [] })
-    groups.get(key).checks.push(build)
+    const group = groups.get(key)
+    group.checks.push(build)
+    if (build.pr != null && build.preview_url) group.preview ??= httpUrl(build.preview_url)
   }
   return [...groups.values()]
 }
@@ -133,7 +135,8 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
   const refresh = button('刷新', () => current ? readPage(current.page) : loadSources())
   const feedback = h('div', { class: 'ci-feedback', role: 'status', hidden: true })
   const facts = h('dl', { class: 'ci-facts' })
-  const scope = select('ci-scope', [['all', '全部来源'], ['pr', '仅 PR'], ['default', '仅默认分支']], () => renderHistory())
+  const scope = select('ci-scope', [['all', '全部来源'], ['pr', '仅 PR'], ['preview', '待合并预览'],
+    ['default', '仅默认分支']], () => renderHistory())
   const status = select('ci-status', [['all', '全部状态'], ['done', '通过'], ['danger', '失败'], ['running', '执行中或待执行'],
     ['waiting', '有警告'], ['idle', '其他状态']], () => renderHistory())
   const history = h('div', { class: 'ci-history' })
@@ -304,11 +307,15 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
     if (!current?.data) return
     const data = current.data
     const rows = commitGroups(data.builds)
-    const visible = rows.filter((build) =>
-      (scope.value === 'all' || (scope.value === 'pr' ? build.pr != null : defaultBuild(build, data.default_branch))) &&
-      (status.value === 'all' || buildStatus(build.checks)[1] === status.value))
+    const visible = rows.filter((build) => {
+      if (scope.value === 'preview' && !build.preview) return false
+      if (scope.value === 'pr' && build.pr == null) return false
+      if (scope.value === 'default' && !defaultBuild(build, data.default_branch)) return false
+      return status.value === 'all' || buildStatus(build.checks)[1] === status.value
+    })
     history.replaceChildren(visible.length
       ? h('ul', { class: 'ci-builds' }, visible.map((build) => renderBuild(build, data, details.open.has(build.key))))
+      : scope.value === 'preview' && status.value === 'all' ? note('当前页暂无可打开的待合并预览。')
       : note(rows.length ? '当前页没有符合筛选条件的构建。' : '本页暂无构建记录。'))
     const focused = details.focus && [...history.querySelectorAll('[data-ci-focus]')]
       .find((el) => el.dataset.ciFocus === details.focus)
@@ -343,10 +350,12 @@ export function showCI(main, { h, api, icon, toast, unauthorized, projectId }) {
             commitLink ? h('a', { class: 'ci-link', href: commitLink, target: '_blank', rel: 'noopener noreferrer',
               'aria-label': '查看提交 ' + shortSha(build.sha) }, sha) : sha)),
         h('div', { class: 'ci-build-state' }, badge(buildStatus(build.checks)), time(latest)),
-        (data.operations?.logs === true || data.operations?.can_retry === true) &&
+        (build.preview || data.operations?.logs === true || data.operations?.can_retry === true) &&
           h('div', { class: 'ci-build-actions' },
-            data.operations.logs === true && control('查看日志', () => showLog(build)),
-            data.operations.can_retry === true && control('重跑', () => confirmRetry(build)))),
+            build.preview && h('a', { class: 'btn primary ci-preview', href: build.preview.href, target: '_blank',
+              rel: 'noopener noreferrer', text: '打开预览', ...focus('preview') }),
+            data.operations?.logs === true && control('查看日志', () => showLog(build)),
+            data.operations?.can_retry === true && control('重跑', () => confirmRetry(build)))),
       checks || null)
   }
 

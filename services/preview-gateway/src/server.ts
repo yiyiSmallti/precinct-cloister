@@ -166,7 +166,23 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
   const runtime = new PreviewRuntimeManager({
     runnerUrl: cfg.runnerUrl,
     serviceToken: cfg.serviceToken,
-    idleTimeoutMs: cfg.idleTimeoutMs
+    idleTimeoutMs: cfg.idleTimeoutMs,
+    invalidateCache: invalidateTargetCache,
+    validate: async target => {
+      const response = await fetch(`${cfg.projectUrl}/internal/v1/project/preview/validate`, {
+        method: 'POST', redirect: 'error',
+        headers: { authorization: 'Bearer ' + cfg.serviceToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ target }), signal: AbortSignal.timeout(10_000)
+      })
+      if (response.status !== 200) {
+        await response.body?.cancel()
+        throw new Error('preview validation unavailable')
+      }
+      const result = await response.json() as { target_id?: string; valid?: boolean }
+      if (result?.target_id !== target || typeof result.valid !== 'boolean')
+        throw new Error('invalid preview validation response')
+      return result.valid
+    }
   })
   runtime.startReaper()
 
@@ -396,15 +412,14 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
       if (url.pathname === '/internal/v1/previews/open' && method === 'POST') {
         if (!isService(req)) return writeJson(res, 401, { error: 'unauthorized' })
         const spec = JSON.parse((await readBody(req)).toString('utf8')) as PreviewTargetSpec
-        if (!spec?.target_id) return writeJson(res, 400, { error: 'target_id required' })
+        if (typeof spec?.target_id !== 'string' || !spec.target_id) return writeJson(res, 400, { error: 'target_id required' })
         const entry = await runtime.open(spec)
         return writeJson(res, 200, { target_id: entry.spec.target_id, state: entry.state })
       }
       if (url.pathname === '/internal/v1/previews/revoke' && method === 'POST') {
         if (!isService(req)) return writeJson(res, 401, { error: 'unauthorized' })
         const body = JSON.parse((await readBody(req)).toString('utf8')) as { target_id: string; repo?: string; pr?: number; sha?: string }
-        if (!body?.target_id) return writeJson(res, 400, { error: 'target_id required' })
-        invalidateTargetCache(body.target_id)
+        if (typeof body?.target_id !== 'string' || !body.target_id) return writeJson(res, 400, { error: 'target_id required' })
         await runtime.revoke(body)
         return writeJson(res, 200, { target_id: body.target_id, state: 'revoked' })
       }
@@ -610,7 +625,7 @@ export function createPreviewGateway(cfg: PreviewGatewayConfig) {
     server,
     runtime,
     async close() {
-      runtime.stopReaper()
+      await runtime.stopReaper()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   }

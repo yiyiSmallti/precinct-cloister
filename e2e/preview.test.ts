@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net'
 import { after, before, test } from 'node:test'
 import { freshDb, orgSigner, skipWithoutPg, type TestDb } from '../services/access/test/pg-harness.ts'
 import { sha256 } from '../services/access/src/crypto.ts'
+import { until } from './instance-forge/runtime.mjs'
 import { createPreviewGateway } from '../services/preview-gateway/src/server.ts'
 
 const ORG = 'org_preview_e2e'
@@ -171,7 +172,7 @@ after(async () => {
   await t?.drop()
 })
 
-test('PR preview opens only when both CI and review approve, switches via cookie, idles, and revokes on new commit/merge', { skip: skipWithoutPg }, async () => {
+test('PR preview opens on successful CI before review, switches via cookie, idles, and revokes on new commit/merge', { skip: skipWithoutPg }, async () => {
   const { Flow } = await import('../services/project/src/flow.ts')
   const { EventHub } = await import('../services/access/src/events.ts')
   const { applyGiteaEvent } = await import('../services/project/src/code-deliveries.ts')
@@ -205,7 +206,7 @@ test('PR preview opens only when both CI and review approve, switches via cookie
   const sha1 = 'a1b2c3d4e5f60011223344556677889900aabbcc'
   const baseEv = { project_id: projectId, issue_id: issueId, generation: 1, ticket_id: ticketId, repo: REPO, branch: 'feat/x', pr: 12, sha: sha1, actor: 'alice' }
 
-  // 1) PR opened + CI success only -> NOT eligible for preview
+  // 1) PR opened + CI success -> available before review
   await tx(t.db, async (c) => {
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e1', type: 'opened' } as any, 'https://git.local', previewCfg)
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e2', type: 'ci', ci: 'success' } as any, 'https://git.local', previewCfg)
@@ -217,9 +218,10 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     headers: { cookie: `cloister_board=${aliceCookie}` },
     redirect: 'manual'
   })
-  assert.equal(enter.status, 404, 'CI-only PR must not open preview')
+  assert.equal(enter.status, 302, 'a successful build is previewable without approving the PR')
+  assert.equal((await t.db.query('SELECT state FROM deliveries WHERE id=$1', [d1.id])).rows[0].state, 'open')
 
-  // 2) Review approved on same SHA -> preview becomes ready
+  // 2) Review approved on same SHA -> same preview stays ready
   await tx(t.db, async (c) => {
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e3', type: 'approved', actor: 'bob' } as any, 'https://git.local', previewCfg)
   })
@@ -372,4 +374,63 @@ test('cloud session preview is strictly restricted to the owning member and stop
     headers: { cookie: `cloister_board=${ownerCookie}; preview_target=${target}`, accept: 'text/html' }
   })
   assert.equal(afterPause.status, 404)
+})
+
+test('gateway requires an explicit matching invalidation and retries failed standalone destruction', async () => {
+  const token = randomBytes(32).toString('hex')
+  const target = 'pr-ci-2-41-'.padEnd(60, 'a')
+  const delivery = 'pr-41-r1-12345678-aaaaaaaa'
+  const checks: string[] = [], destroyed: string[] = []
+  let confirmed = false
+  const control = createServer(async (req, res) => {
+    if (req.headers.authorization !== 'Bearer ' + token) return res.writeHead(401).end()
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    const send = (code: number, value: unknown) =>
+      res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+    if (req.url === '/prepare') return send(200, {})
+    if (req.url === '/destroy') {
+      destroyed.push(body.target_id)
+      return send(destroyed.length === 1 ? 503 : 200, {})
+    }
+    if (req.url !== '/internal/v1/project/preview/validate' || Object.keys(body).join() !== 'target')
+      return send(400, {})
+    checks.push(body.target)
+    if (checks.length === 1) return res.destroy()
+    if (checks.length === 2) return send(404, { target_id: target, valid: false })
+    if (checks.length === 3) return send(200, { target_id: delivery, valid: false })
+    if (checks.length === 4) return send(200, { target_id: target, valid: 'false' })
+    if (checks.length === 5) return res.writeHead(200).end('{')
+    return send(200, { target_id: target, valid: !confirmed })
+  })
+  const url = await listen(control)
+  const gateway = createPreviewGateway({
+    host: '127.0.0.1', port: 0, mode: 'cookie-switch', projectUrl: url, runnerUrl: url,
+    serviceToken: token, idleTimeoutMs: 60_000, authCacheTtlMs: 0,
+    clearCookies: [], loginUrl: '/board/', injectBanner: false, secureCookie: false
+  })
+  try {
+    const endpoint = await listen(gateway.server)
+    for (const target_id of [delivery, target]) {
+      const response = await fetch(endpoint + '/internal/v1/previews/open', {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify({ target_id, repo: REPO, pr: 41, sha: 'a'.repeat(40) })
+      })
+      assert.equal(response.status, 200)
+      await response.body?.cancel()
+    }
+    await gateway.runtime.stopReaper()
+    gateway.runtime.startReaper(40)
+    await until('gateway kept target after uncertain validation', () => checks.length >= 7, 5000)
+    assert.deepEqual(destroyed, [])
+    confirmed = true
+    await until('retry after runner failure', () => !gateway.runtime.get(target), 5000)
+    assert.ok(checks.every(id => id === target))
+    assert.deepEqual(destroyed, [target, target])
+    assert.ok(gateway.runtime.get(delivery))
+  } finally {
+    await gateway.close()
+    await new Promise<void>(resolve => control.close(() => resolve()))
+  }
 })

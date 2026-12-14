@@ -3,6 +3,7 @@ import type { Db } from '@precinct/cloister-access/db'
 import { audit } from '@precinct/cloister-access/audit'
 import { Problem, obj } from './access.ts'
 import type { GiteaClient } from './gitea-client.ts'
+import { resolveCiPreview, ciPreviewUrls, ciSourceForMember, type CiPreviews } from './ci-previews.ts'
 import { readBuilds } from './ci-builds.ts'
 import { agentRequest, ciSources, operations } from './ci-operations.ts'
 
@@ -11,13 +12,17 @@ const route = '/v1/project/release-sources/:id/ci'
 export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
   authenticate: (req: FastifyRequest) => Promise<string>) {
   const sources = ciSources()
+  const previews = app.hasDecorator('ciPreviews') ? app.getDecorator<CiPreviews>('ciPreviews') : undefined
+  if (previews?.config)
+    previews.resolve = (target, actor) => resolveCiPreview(db, client, sources, target, actor)
   // Concurrent board polls can share the same upstream reads. Each caller is still reauthorized.
   const pending = new Map<string, ReturnType<typeof readBuilds>>()
   function historyFor(repo: string, id: string, page: number) {
     const key = JSON.stringify([id, repo, page])
     const active = pending.get(key)
     if (active) return active
-    const task = readBuilds(client, repo, id, page).finally(() => pending.delete(key))
+    const enabled = !!previews?.config && !!sources.get(id)?.ci
+    const task = readBuilds(client, repo, id, page, enabled).finally(() => pending.delete(key))
     pending.set(key, task)
     return task
   }
@@ -27,13 +32,7 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
     const { id, sha } = req.params as { id: string; sha?: string }
     if (!/^[1-9]\d{0,18}$/.test(id) || (sha !== undefined && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)))
       throw new Problem(400, '仓库或提交标识无效')
-    const { rows } = await db.query(
-      `SELECT r.repo, r.project_id, m.role FROM project_repos r
-       JOIN project_members m ON r.project_id=m.project_id
-       JOIN users u ON m.user_id=u.org_user_id AND u.left_at IS NULL
-       WHERE r.upstream_id::text=$1 AND m.user_id=$2`, [id, actor])
-    if (!rows.length) throw new Problem(404, '未找到仓库')
-    const { repo, project_id: project, role } = rows[0]
+    const { repo, project, role } = await ciSourceForMember(db, id, actor)
     if (owner && role !== 'owner') throw new Problem(403, '仅项目负责人可以重跑构建')
     const source = sources.get(id)
     if (source && source.repo !== repo) throw new Problem(409, '构建服务绑定已变更')
@@ -52,12 +51,17 @@ export function registerCi(app: FastifyInstance, db: Db, client: GiteaClient,
     const page = String((req.query as {page?: string}).page ?? '1')
     if (!/^[1-9]\d{0,5}$/.test(page)) throw new Problem(400, '页码无效')
     const ctx = await access(req)
-    const [history, status] = await Promise.all([
+    const [{ previewHeads, ...history }, status] = await Promise.all([
       historyFor(ctx.repo, ctx.id, Number(page)),
       ctx.source ? operations(ctx.source, ctx.role === 'owner') : null
     ])
+    const urls = await ciPreviewUrls(db, ctx.source?.ci ? previews?.config : undefined, ctx, previewHeads)
+    const builds = history.builds.map(build => {
+      const preview = build.pr === null ? undefined : urls.get(build.pr)
+      return { ...build, preview_url: preview?.sha === build.sha ? preview.url : null }
+    })
     await recheck(req, ctx)
-    return { ...history, operations: status }
+    return { ...history, builds, operations: status }
   })
 
   async function build(req: FastifyRequest, retry: boolean) {

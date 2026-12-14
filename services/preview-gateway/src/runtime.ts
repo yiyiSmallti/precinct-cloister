@@ -15,7 +15,9 @@ export interface PreviewRuntimeEntry {
   prepared: boolean
   upstreamUrl?: string
   lastActiveAt: number
+  inflightPrepare?: Promise<void>
   inflightStart?: Promise<string>
+  inflightDestroy?: Promise<void>
   inflightStop?: Promise<void>
 }
 
@@ -26,7 +28,17 @@ export class PreviewRuntimeManager {
   private readonly serviceToken: string
   private readonly idleTimeoutMs: number
 
-  constructor(opts: { runnerUrl?: string; serviceToken: string; idleTimeoutMs: number }) {
+  private readonly validate?: (target: string) => Promise<boolean>
+  private readonly invalidateCache?: (target: string) => void
+  private sweep?: Promise<void>
+
+  constructor(opts: {
+    runnerUrl?: string; serviceToken: string; idleTimeoutMs: number
+    validate?: (target: string) => Promise<boolean>
+    invalidateCache?: (target: string) => void
+  }) {
+    this.validate = opts.validate
+    this.invalidateCache = opts.invalidateCache
     this.runnerUrl = opts.runnerUrl
     this.serviceToken = opts.serviceToken
     this.idleTimeoutMs = opts.idleTimeoutMs
@@ -36,13 +48,38 @@ export class PreviewRuntimeManager {
     if (this.timer) return
     this.timer = setInterval(() => {
       void this.reapIdle()
+      if (!this.sweep && this.validate) {
+        this.sweep = this.reapStandalone(this.validate).finally(() => { this.sweep = undefined })
+      }
     }, intervalMs)
     this.timer.unref?.()
   }
 
-  stopReaper() {
+  async stopReaper() {
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
+    await this.sweep
+  }
+
+  private async reapStandalone(validate: (target: string) => Promise<boolean>) {
+    // A fixed snapshot and a small worker pool keep slow upstream calls from stacking across ticks.
+    const pending = [...this.entries.values()].filter(e => e.spec.target_id.startsWith('pr-ci-'))
+    const worker = async () => {
+      while (this.timer && pending.length) {
+        const entry = pending.pop()!
+        const id = entry.spec.target_id
+        if (this.entries.get(id) !== entry || entry.state === 'starting' || entry.inflightPrepare) continue
+        try {
+          // A failed destroy leaves a confirmed revocation pending until the runner acknowledges it.
+          if (entry.state !== 'revoked' && await validate(id) !== false) continue
+          if (this.timer && this.entries.get(id) === entry) await this.revoke(entry.spec)
+        } catch {
+          // No browser credentials or upstream response bodies in gateway logs.
+          console.warn('standalone preview ' + (entry.state === 'revoked' ? 'destroy' : 'validation') + ' deferred')
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker))
   }
 
   get(targetId: string) {
@@ -70,11 +107,12 @@ export class PreviewRuntimeManager {
 
   async open(spec: PreviewTargetSpec) {
     let entry = this.entries.get(spec.target_id)
-    if (entry && entry.state !== 'revoked' && entry.prepared) {
+    if (entry?.state === 'revoked') throw new Error('preview target is being destroyed')
+    if (entry?.prepared) {
       entry.spec = spec
       return entry
     }
-    if (!entry || entry.state === 'revoked') {
+    if (!entry) {
       entry = {
         spec,
         state: 'registered',
@@ -86,7 +124,10 @@ export class PreviewRuntimeManager {
       entry.spec = spec
     }
     if (this.runnerUrl) {
-      await this.callRunner('prepare', spec)
+      entry.inflightPrepare ??= this.callRunner('prepare', spec).then(() => {}).finally(() => {
+        entry!.inflightPrepare = undefined
+      })
+      await entry.inflightPrepare
     }
     entry.prepared = true
     return entry
@@ -94,16 +135,15 @@ export class PreviewRuntimeManager {
 
   async ensureStarted(spec: PreviewTargetSpec): Promise<string> {
     let entry = this.entries.get(spec.target_id)
-    if (!entry || entry.state === 'revoked') {
+    if (!entry) {
       entry = { spec, state: 'registered', prepared: false, lastActiveAt: Date.now() }
       this.entries.set(spec.target_id, entry)
     }
     entry.lastActiveAt = Date.now()
 
     // Wait for any in-flight idle stop to complete before starting again.
-    if (entry.inflightStop) {
-      await entry.inflightStop
-    }
+    if (entry.inflightStop) await entry.inflightStop
+    if (entry.inflightPrepare) await entry.inflightPrepare
     if (entry.state === 'revoked') {
       throw new Error('preview target was revoked')
     }
@@ -123,7 +163,6 @@ export class PreviewRuntimeManager {
         const res = (await this.callRunner('start', entry!.spec)) as { upstream_url?: string }
         if (!res?.upstream_url) throw new Error('runner start response missing upstream_url')
         if (entry!.state === 'revoked') {
-          await this.callRunner('destroy', entry!.spec).catch(() => {})
           throw new Error('preview target was revoked during startup')
         }
         entry!.upstreamUrl = res.upstream_url.replace(/\/$/, '')
@@ -143,16 +182,22 @@ export class PreviewRuntimeManager {
 
   async revoke(spec: { target_id: string; repo?: string; pr?: number; sha?: string }) {
     const existing = this.entries.get(spec.target_id)
+    if (existing?.inflightDestroy) return existing.inflightDestroy
+    this.invalidateCache?.(spec.target_id)
     if (existing) {
       existing.state = 'revoked'
       existing.upstreamUrl = undefined
-      if (existing.inflightStop) await existing.inflightStop
     }
-    if (this.runnerUrl) {
-      // Propagate failure so the Project outbox retries destruction rather than leaking a live runtime.
-      await this.callRunner('destroy', existing?.spec ?? spec)
+    const destroy = async () => {
+      // Let an overlapping wake-up or idle stop finish before the single final destroy.
+      if (existing) await Promise.allSettled([existing.inflightPrepare, existing.inflightStart, existing.inflightStop])
+      if (this.runnerUrl) await this.callRunner('destroy', existing?.spec ?? spec)
+      if (this.entries.get(spec.target_id) === existing) this.entries.delete(spec.target_id)
+      this.invalidateCache?.(spec.target_id)
     }
-    this.entries.delete(spec.target_id)
+    if (!existing) return destroy()
+    existing.inflightDestroy = destroy().finally(() => { existing.inflightDestroy = undefined })
+    return existing.inflightDestroy
   }
 
   async reapIdle(now = Date.now()) {
