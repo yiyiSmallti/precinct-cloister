@@ -171,7 +171,7 @@ after(async () => {
   await t?.drop()
 })
 
-test('PR preview opens only when both CI and review approve, switches via cookie, idles, and revokes on new commit/merge', { skip: skipWithoutPg }, async () => {
+test('PR preview opens on successful CI before review, switches via cookie, idles, and revokes on new commit/merge', { skip: skipWithoutPg }, async () => {
   const { Flow } = await import('../services/project/src/flow.ts')
   const { EventHub } = await import('../services/access/src/events.ts')
   const { applyGiteaEvent } = await import('../services/project/src/code-deliveries.ts')
@@ -205,7 +205,7 @@ test('PR preview opens only when both CI and review approve, switches via cookie
   const sha1 = 'a1b2c3d4e5f60011223344556677889900aabbcc'
   const baseEv = { project_id: projectId, issue_id: issueId, generation: 1, ticket_id: ticketId, repo: REPO, branch: 'feat/x', pr: 12, sha: sha1, actor: 'alice' }
 
-  // 1) PR opened + CI success only -> NOT eligible for preview
+  // 1) PR opened + CI success -> available before review
   await tx(t.db, async (c) => {
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e1', type: 'opened' } as any, 'https://git.local', previewCfg)
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e2', type: 'ci', ci: 'success' } as any, 'https://git.local', previewCfg)
@@ -217,9 +217,10 @@ test('PR preview opens only when both CI and review approve, switches via cookie
     headers: { cookie: `cloister_board=${aliceCookie}` },
     redirect: 'manual'
   })
-  assert.equal(enter.status, 404, 'CI-only PR must not open preview')
+  assert.equal(enter.status, 302, 'a successful build is previewable without approving the PR')
+  assert.equal((await t.db.query('SELECT state FROM deliveries WHERE id=$1', [d1.id])).rows[0].state, 'open')
 
-  // 2) Review approved on same SHA -> preview becomes ready
+  // 2) Review approved on same SHA -> same preview stays ready
   await tx(t.db, async (c) => {
     await applyGiteaEvent(c, flow, { ...baseEv, id: 'e3', type: 'approved', actor: 'bob' } as any, 'https://git.local', previewCfg)
   })

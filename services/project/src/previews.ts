@@ -43,7 +43,7 @@ async function enqueuePreviewEvent(c: Client, issueId: string, payload: Record<s
  * A PR delivery is eligible for preview ONLY when:
  *   1. kind === 'code'
  *   2. ci === 'success'
- *   3. state === 'approved'
+ *   3. still awaiting review or approved (merge policy is independent)
  *   4. its parent Issue is still open (not closed / completed)
  *
  * Any transition out of this state (new commit SHA, CI failure, review rejection,
@@ -64,7 +64,7 @@ export async function reconcileDeliveryPreview(
 
   const eligible =
     delivery.ci === 'success' &&
-    delivery.state === 'approved' &&
+    ['open', 'approved'].includes(delivery.state) &&
     !['closed', 'completed'].includes(issue.state)
 
   if (eligible) {

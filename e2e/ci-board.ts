@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
 import { boardSignIn, startChrome } from './board-browser.ts'
+import { listen, until } from './instance-forge/runtime.mjs'
 import { call, startCloud, type CloudEnv } from './cloud-env.ts'
 import { logText, operationRows, publicForge, repositories, startCiFixture } from './ci-board-fixture.ts'
 
@@ -24,7 +26,9 @@ const members = [
 ]
 const [owner, member, outsider] = members
 const [active, unconfigured] = repositories
-const build = active.pages[0]
+const [build, ready] = active.pages
+const previewRequests: string[] = []
+const cleanups: (() => Promise<void>)[] = []
 const sourcesPath = '/v1/project/release-sources'
 const ci = (repo: { id: string }) => sourcesPath + '/' + repo.id + '/ci'
 const buildPath = (repo: { id: string }, sha: string) => ci(repo) + '/main/' + sha
@@ -48,7 +52,8 @@ async function check(name: string, run: () => Promise<void>) {
   }
 }
 
-async function verifyChrome(env: CloudEnv, board: string, projectId: string, fixture: Awaited<ReturnType<typeof startCiFixture>>) {
+async function verifyChrome(env: CloudEnv, board: string, projectId: string, previewUrl: string,
+  fixture: Awaited<ReturnType<typeof startCiFixture>>) {
   const browser = await startChrome(report)
   const q = JSON.stringify
   const query = (selector: string) => 'document.querySelector(' + q(selector) + ')'
@@ -104,6 +109,30 @@ async function verifyChrome(env: CloudEnv, board: string, projectId: string, fix
     assert.equal(operationRequests('log').length, before + 1)
     assert.ok(operationRequests('log').at(-1)?.authorized)
   }
+  const preview = query(history + ' .ci-preview')
+  const filter = (id: string, value: string) => browser.evaluate(`(() => {
+    const picker = ${query('#ci-' + id)}
+    picker.value = ${q(value)}
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  const previewPage = async () => {
+    assert.equal(await browser.evaluate('Boolean(' + preview + ')'), false, 'failed build offers a preview')
+    await click(button('.ci-pager', '下一页'))
+    await browser.until(text(history, ready.title))
+    assert.equal(await browser.evaluate(text(history, build.title)), false, 'page one remains after paging forward')
+    assert.equal(await browser.evaluate('document.querySelectorAll(".ci-build .ci-preview").length'), 1)
+    assert.ok(await browser.evaluate(text('.ci-preview', '打开预览')))
+    assert.equal(await browser.evaluate(preview + '.href'), previewUrl)
+    assert.equal(await browser.evaluate(preview + '.target'), '_blank')
+    assert.equal(await browser.evaluate(preview + '.rel'), 'noopener noreferrer')
+    assert.ok(await browser.evaluate(text(history, '默认分支')))
+    await filter('scope', 'preview')
+    assert.equal(await browser.evaluate(query('#ci-scope') + '.selectedOptions[0].text'), '待合并预览')
+    assert.equal(await browser.evaluate('document.querySelectorAll(".ci-build").length'), 1)
+    assert.ok(await browser.evaluate(text(history, 'PR #' + ready.pr)))
+    assert.equal(await browser.evaluate(text(history, '默认分支')), false)
+    assert.ok(await browser.evaluate(text('.ci-facts', active.approvals + ' 人')))
+  }
 
   try {
     await open(owner)
@@ -151,10 +180,28 @@ async function verifyChrome(env: CloudEnv, board: string, projectId: string, fix
     assert.equal(submitted.actor, owner.userid)
     assert.match(submitted.request_id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i)
 
-    await click(button('.ci-pager', '下一页'))
-    await browser.until(text(history, active.pages[1].title))
-    assert.equal(await browser.evaluate(text(history, build.title)), false, 'page one remains after paging forward')
+    await previewPage()
+    assert.ok(await browser.evaluate('Boolean(' + retry + ')'))
+    await screenshot('ci-owner-preview.png')
+    await filter('status', 'danger')
+    assert.ok(await browser.evaluate(text(history, '当前页没有符合筛选条件的构建')))
+    await filter('status', 'all')
+    // A new tab needs a user gesture, unlike the in-page controls exercised with HTMLElement.click().
+    const point = await browser.evaluate(`(() => {
+      const { left, top, width, height } = ${preview}.getBoundingClientRect()
+      return { x: left + width / 2, y: top + height / 2 }
+    })()`)
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await browser.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+    const tab = await until('Chrome opened the CI preview in a new tab', async () => {
+      const { targetInfos } = await browser.send('Target.getTargets')
+      return targetInfos.find((target: { url: string }) => target.url === previewUrl)
+    }, 5000)
+    assert.ok(previewRequests.includes(previewUrl), 'the loopback destination received the preview request')
+    await browser.send('Target.closeTarget', { targetId: tab.targetId })
     await click(button('.ci-pager', '上一页'))
+    await browser.until(text(history, '当前页暂无可打开的待合并预览'))
+    await filter('scope', 'all')
     await browser.until(text(history, build.title))
     await choose(unconfigured, active)
     assert.equal(await browser.evaluate('Boolean(' + button(history, '查看日志') + ' || ' + retry + ')'), false,
@@ -198,6 +245,11 @@ async function verifyChrome(env: CloudEnv, board: string, projectId: string, fix
     assert.equal(await browser.evaluate('Boolean(' + retry + ')'), false, 'non-owner sees the retry control')
     await screenshot('ci-member-no-retry.png')
     await showLog()
+    await click(button('dialog[open].ci-log', '关闭'))
+    await previewPage()
+    assert.equal(await browser.evaluate('Boolean(' + retry + ')'), false)
+    assert.ok(await browser.evaluate('Boolean(' + button(history, '查看日志') + ')'))
+    await screenshot('ci-member-preview.png')
     await recordCiResponses()
   } finally {
     await browser.close()
@@ -208,7 +260,15 @@ let fixture: Awaited<ReturnType<typeof startCiFixture>> | undefined
 let env: CloudEnv | undefined
 try {
   fixture = await startCiFixture()
-  env = await startCloud('ci-board', { project: true, sandbox: false, fakeOrch: true, members, projectEnv: fixture.projectEnv })
+  // Only the preview destination is a loopback listener. The project service decides eligibility and builds the URL.
+  const destination = createServer((req, res) => {
+    previewRequests.push(new URL(req.url!, previewOrigin).href)
+    res.writeHead(200, { 'content-type': 'text/plain' }).end('CI preview destination')
+  })
+  const previewOrigin = 'http://127.0.0.1:' + await listen(destination, cleanups)
+  const projectEnv = { ...fixture.projectEnv, CLOISTER_PREVIEW_CONTROLLER_URL: previewOrigin,
+    CLOISTER_PREVIEW_PUBLIC_ORIGIN: previewOrigin, CLOISTER_PREVIEW_MODE: 'cookie-switch' }
+  env = await startCloud('ci-board', { project: true, sandbox: false, fakeOrch: true, members, projectEnv })
   const board = env.project!
   const sessions = new Map<string, string>()
   for (const user of members) {
@@ -252,6 +312,7 @@ try {
     assert.deepEqual(versions, { versions: [], next_page: null })
   })
 
+  let previewUrl = ''
   await check('CI page maps repository, pull and check status fields and paginates', async () => {
     for (const [index, entry] of active.pages.entries()) {
       const page = index + 1
@@ -273,6 +334,14 @@ try {
       const branch = data.builds.find((row: any) => row.sha === entry.sha && row.pr === null)
       assert.ok(branch, 'default branch commit is displayed independently of the pull request')
       assert.equal(branch.ref, active.branch)
+      assert.equal(branch.preview_url ?? null, null, 'the default branch shares the PR SHA but has no preview')
+      if (entry === ready) {
+        const preview = new URL(row.preview_url)
+        assert.equal(preview.origin, previewOrigin)
+        assert.equal(preview.pathname, '/__preview/enter')
+        assert.ok(preview.searchParams.get('target'))
+        previewUrl = preview.href
+      } else assert.equal(row.preview_url ?? null, null, 'failed PR must not be previewable')
       assert.equal(branch.url, publicForge + '/' + active.repo + '/commit/' + entry.sha)
     }
     const unknown = await as(member, 'GET', ci({ id: '99999' }) + '?page=1')
@@ -358,13 +427,14 @@ try {
     assert.equal(fixture!.operationRequests.length, before, 'unconfigured repository used another repository’s operations')
   })
 
-  if (chrome) await check('Chrome verifies repository switching, navigation, logs, retry confirmation and member controls', async () => {
-    await verifyChrome(env!, board, project.id, fixture!)
+  if (chrome) await check('Chrome verifies repository switching, PR previews, navigation, logs, retry confirmation and member controls', async () => {
+    await verifyChrome(env!, board, project.id, previewUrl, fixture!)
   })
 } catch (error) {
   await check('fixture and real board login', async () => { throw error })
 } finally {
   if (env) await check('dispose of the local services and PostgreSQL database', () => env!.stop())
+  for (const close of cleanups) await check('dispose of the local preview destination', close)
   if (fixture) await check('dispose of upstream fixtures and their local credentials', () => fixture!.close())
   const passed = results.length > 0 && results.every(result => result.passed)
   writeFileSync(join(report, 'result.json'), JSON.stringify({

@@ -651,7 +651,7 @@ dialog hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; width: 
 .ci-page time { color: var(--ink2); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ci-status { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 1px 7px; border-radius: 20px; background: color-mix(in srgb, var(--tone) 10%, var(--paper)); color: var(--tone); font-size: 11.5px; font-weight: 600; overflow-wrap: anywhere; }
 .ci-status::before { content: ""; width: 5px; height: 5px; flex: none; border-radius: 50%; background: currentColor; }
-.ci-build-actions { gap: 5px; }
+.ci-build-actions { flex-wrap: wrap; gap: 5px; }
 .ci-build-actions .btn, .ci-pager .btn { height: 28px; padding-inline: 9px; font-size: 12px; }
 .ci-checks { margin-top: 4px; }
 .ci-checks summary { width: fit-content; padding: 2px 4px; margin-inline-start: -4px; color: var(--ink2); font-size: 12px; cursor: pointer; }

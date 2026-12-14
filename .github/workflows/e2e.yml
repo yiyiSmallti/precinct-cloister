@@ -184,6 +184,8 @@ jobs:
         if: always()
         run: |
           node e2e/ci-board.ts --chrome
+          node e2e/ci-previews.ts
+          node --test e2e/preview.test.ts
           node e2e/releases-board.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
