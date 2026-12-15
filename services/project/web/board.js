@@ -97,7 +97,8 @@ const S = { me: null, projects: [], project: null, board: null, issue: null, dif
 // Pages beside the board, by their hash.
 const PAGES = { '#/ci': 'ci', '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/members': 'members' }
 /** The page beside the board a hash names, if any: one of PAGES, or one session (#/s/<id>). */
-const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session' : undefined)
+const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session'
+  : /^#\/index-action\/[0-9a-f-]{36}$/.test(hash) ? 'index-action' : undefined)
 const route = () => {
   const m = /^#\/p\/([^/]+)(?:\/i\/([^/]+))?/.exec(location.hash)
   return { project: m && decodeURIComponent(m[1]), issue: m && m[2] && decodeURIComponent(m[2]) }
@@ -116,6 +117,29 @@ class Unauthorized extends Error {
     this.wecomBotLogin = wecomBotLogin
     this.wecomBotName = wecomBotName || '连廊'
   }
+}
+async function showIndexAction(id, signal) {
+  const path='/v1/project/index-actions/'+id
+  const details=await api('GET',path,undefined,{signal})
+  if (signal.aborted) return
+  const status=h('p',{text:details.state==='pending'?'这项操作不会自动执行。请核对后再确认。':({
+    applied:'已执行',failed:'未通过现有权限或状态检查',executing:'正在执行，请勿重复提交',
+    unknown:'结果不确定，请到原页面核对',expired:'提议已过期',
+  }[details.state] || '此提议不可执行')})
+  const button=h('button',{class:'btn primary',type:'button',text:'确认执行',onclick:async()=>{
+    button.disabled=true
+    try {
+      const result=await api('POST',path+'/confirm',{})
+      status.textContent=result.state==='applied'?'已执行。':'未确认结果，请勿重复提交。'
+      if (result.url && new URL(result.url,location.origin).origin===location.origin) status.append(h('a',{href:result.url,text:' 打开项目'}))
+    } catch(e) {
+      status.textContent=e.message || '未确认结果，请勿重复提交。'
+    }
+  }})
+  const target=[details.target?.project,details.target?.issue].filter(Boolean).join(' / ')
+  $('main').replaceChildren(h('section',{class:'card'},h('h1',{text:details.label}),status,
+    ...(target?[h('p',{text:'目标：'+target})]:[]),h('pre',{text:JSON.stringify(details.before ? {参数:details.parameters,原状态:details.before} : details.parameters,null,2)}),
+    ...(details.state==='pending'?[button]:[]),h('a',{href:'/board/#',text:' 返回看板'})))
 }
 let view
 async function api(method, path, body, { signal } = {}) {
@@ -255,6 +279,7 @@ async function openPage(mine, api, signal) {
       }).catch((e) => { if (!signal.aborted && pageOf(location.hash) === 'ci') fail(e) })
       return
     }
+    if (aside === 'index-action') return showIndexAction(location.hash.split('/').at(-1), signal)
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
     if (aside === 'members') return showMembers($('main'), { h, api, toast, unauthorized })
@@ -1005,9 +1030,11 @@ function dock(issue, latest, reviewable, post) {
   S.board.members.map((m) => h('option', { value: m.user_id, selected: m.user_id === issue.assignee, text: '负责人：' + (m.display_name || m.user_id) })))
   const close = () => dialog('关闭这条 Issue', field('关闭原因', h('textarea', { name: 'reason', required: true, rows: 3, placeholder: '比如：需求取消' }),
     '关闭后负责人的 bot 会停下，这条 Issue 不再继续。'), (f) => post('close', { reason: value(f, 'reason') }, 'Issue 已关闭'), '关闭 Issue')
+  const authorMustConfirm = !issue.parent && issue.proposed_by === 'bot:' + issue.creator && issue.creator !== S.me.user_id
   return h('div', { class: 'dock' }, review, comment,
     h('div', { class: 'row split' },
-      h('div', { class: 'row' }, who, issue.state === 'proposed' && h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') }),
+      h('div', { class: 'row' }, who, issue.state === 'proposed' && (authorMustConfirm ? h('small', { text: '等提出需求的成员确认' })
+        : h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') })),
         // A bot that failed or declined returns the Issue to 待分派 with the same assignee: give it another go.
         issue.state === 'pending' && issue.assignee && h('button', { class: 'btn', text: '重新派给' + name(issue.assignee), onclick: () => post('assign', { assignee: issue.assignee }, '已重新分派') }),
         // 待确认: the assignee starts or returns the dispatch here; the same choice exists on the chat card.

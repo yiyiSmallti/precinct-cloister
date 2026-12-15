@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
@@ -58,7 +59,25 @@ export async function webMemberBySessionHash(q: Queryable, sessionHash: string) 
 
 /** The caller: an approved device's org_token, or the web board's session. A browser request that changes anything
  * must carry X-Cloister-Web, which no other site can add without CORS (the services allow none). */
+/** One-use, process-local authentication for the exact GET constructed by the capability broker. */
+const indexReads = new Map<string,{actor:string;path:string}>()
+export async function withIndexRead<T>(actor:string,path:string,inject:(token:string)=>Promise<T>): Promise<T> {
+  const token=randomBytes(32).toString('base64url')
+  indexReads.set(token,{actor,path})
+  try { return await inject(token) } finally { indexReads.delete(token) }
+}
+
 export async function device(q: Queryable, req: FastifyRequest, key: KeyObject, org: string, web = false) {
+  const internal = req.headers['x-cloister-index-read']
+  if (typeof internal === 'string') {
+    const scoped = indexReads.get(internal)
+    if (!scoped || req.method !== 'GET' || req.url !== scoped.path) throw new Problem(401,'invalid internal read')
+    indexReads.delete(internal)
+    if (!(await q.query('SELECT 1 FROM users WHERE org_user_id=$1 AND left_at IS NULL',[scoped.actor])).rowCount)
+      throw new Problem(403,'active member required')
+    await requireProjectsEnabled(q)
+    return scoped.actor
+  }
   const match = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')
   // Without the web board configured, no cookie authenticates, however recently it was issued.
   const session = web && !match && sessionToken(req)

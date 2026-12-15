@@ -81,6 +81,7 @@ const syncDefault = async (): Promise<any> => ({ changes: [], last_seq: 0, event
 let sync: (user: string, method: string, path: string, body?: any) => Promise<any> = syncDefault
 let lease: (user: string, renew: boolean) => Promise<string | undefined> = async () => undefined
 const logs: string[] = []
+const projectDraftCalls: { method: string; path: string; body: unknown }[] = []
 before(async () => {
   if (skipWithoutPg) return
   t = await freshDb(['sync', 'orchestrator', 'bothost'])
@@ -99,7 +100,10 @@ before(async () => {
     deviceAuth: (() => { throw new Error('unused') }) as any, serviceAuth: () => {}, validateTask: () => ({ ok: true }) } as any)
   const mk = (extra: object = {}) => new DailyHost({ ...extra, cfg: { serviceToken: KEY, orgId: 'org1', localTasks: 'off', presenceWindowS: 90, dailyIdleS: 600, localTaskAnswerS: 600, databaseUrl: t.url } as any,
     db: t.db, bot: bot as any, orch: (m: string, path: string) => orch(m, path), syncAs: (u: string, m: string, path: string, b?: unknown) => sync(u, m, path, b), log: m => logs.push(m) } as any)
-  hosts = [mk(), mk(), mk({ project })]
+  hosts = [mk(), mk(), mk({ project }), mk({ projectAs: async (method: string, path: string, body: unknown) => {
+    projectDraftCalls.push({ method, path, body })
+    return { id: 'proposal-1', project_id: 'p1', state: 'proposed', created: true }
+  } })]
 })
 after(async () => { if (!skipWithoutPg) await t?.drop() })
 
@@ -547,4 +551,30 @@ test('a queued project plan.update reaches the cloud engine as { id, change } of
       assert.equal(done, controls.length, `${what}: an answer, applied or not, settles the control`)
     } finally { await hangUpAll([e.sock]) }
   }), { numRuns: 25 })
+})
+
+test('Index draft RPC forwards only the active cloud member identity and stops after device handover', { skip: skipWithoutPg }, async () => {
+  const u = await member()
+  const e = engine(3, u)
+  try {
+    assert.ok((await e.answer)?.result?.capabilities.includes('issues.draft'))
+    const draft = { trigger_id: 'chat-1', project: 'p1', title: 'Plan a mock feature', body: 'Plan only.', assignee: 'receiver', kind: 'answer' }
+    assert.ok((await call(e, 'issue.draft', draft)).error)
+    assert.deepEqual(projectDraftCalls, [])
+    await t.db.query("INSERT INTO bot_instances(instance_id, org_user_id, kind, state) VALUES ($1, $2, 'cloud', 'active')", [`draft_${u}`, u])
+    assert.ok((await call(e, 'issue.draft', draft)).error, 'a made-up message ID cannot draft')
+    await t.db.query('INSERT INTO bot_triggers(org_user_id,trigger_id,trigger,done) VALUES ($1,$2,$3,true)',
+      [u, draft.trigger_id, { source: 'client', actor: { source: 'client', id: u }, human: true, addressed: 'direct' }])
+    const wrapped = await call(e, 'issue.draft', { ...draft, org_user_id: 'forged', state: 'running' })
+    assert.equal(wrapped.result?.state, 'proposed')
+    assert.deepEqual(projectDraftCalls, [{ method: 'POST', path: '/internal/v1/project/index-drafts',
+      body: { ...draft, repo: undefined, org_user_id: u } }])
+    assert.equal((await call(e, 'project.capability', { operation:'catalog', trigger_id:draft.trigger_id, org_user_id:'forged' })).result?.state,'proposed')
+    assert.deepEqual(projectDraftCalls[1], { method:'POST', path:'/internal/v1/project/index-capabilities',
+      body:{ operation:'catalog', arguments:undefined, trigger_id:draft.trigger_id, org_user_id:u } })
+    await t.db.query("UPDATE bot_instances SET state='standby' WHERE org_user_id=$1", [u])
+    assert.ok((await call(e, 'issue.draft', draft)).error)
+    assert.ok((await call(e, 'project.capability', { operation:'catalog', trigger_id:draft.trigger_id })).error)
+    assert.equal(projectDraftCalls.length, 2)
+  } finally { await hangUpAll([e.sock]) }
 })
