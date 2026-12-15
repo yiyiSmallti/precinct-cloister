@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
-import Fastify, { type FastifyRequest } from 'fastify'
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import { orgTokenPublicKey, sha256 } from '@precinct/cloister-access/crypto'
 import { audit } from '@precinct/cloister-access/audit'
 import { tx, type Db } from '@precinct/cloister-access/db'
@@ -711,6 +711,60 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       return { issue, deliveries, events }
     })
   })
+  // Index only saves a proposal. The normal, user-authenticated confirm action is the sole dispatch path.
+  async function draftIndexIssue(actor: string, input: unknown, reply: FastifyReply) {
+    const b = obj(input)
+    const trigger = field(b.trigger_id, 'trigger_id', 128)
+    const title = field(b.title, 'title', 200)
+    const body = field(b.body, 'body', 12000)
+    const assignee = field(b.assignee, 'assignee', 128)
+    const selector = b.project == null ? null : field(b.project, 'project', 200)
+    const kind = b.kind == null ? 'answer' : field(b.kind, 'kind', 10)
+    if (!['answer', 'file', 'code'].includes(kind)) throw new Problem(400, 'invalid deliverable')
+    const repo = kind === 'code' ? field(b.repo, 'repo', 256) : null
+    if (kind !== 'code' && b.repo != null) throw new Problem(400, 'a repository is only valid for a code proposal')
+    // A replay of the same owner message must not create another proposal, even after confirmation.
+    const d = sha256(JSON.stringify(['index-issue-draft', actor, trigger]))
+    const id = `${d.slice(0,8)}-${d.slice(8,12)}-5${d.slice(13,16)}-8${d.slice(17,20)}-${d.slice(20,32)}`
+    const result = await tx(db, async c => {
+      await requireProjectsEnabled(c)
+      const matches = (await c.query<{ id: string }>(
+        `SELECT p.id FROM projects p JOIN project_members m ON m.project_id=p.id
+         JOIN users u ON u.org_user_id=m.user_id AND u.left_at IS NULL
+         WHERE m.user_id=$1 AND ($2::text IS NULL OR p.id=$2 OR lower(p.name)=lower($2))
+         ORDER BY (p.id=$2) DESC NULLS LAST, p.id LIMIT 2 FOR SHARE OF p,m,u`, [actor, selector])).rows
+      if (!matches.length) throw new Problem(404, 'no accessible project matched')
+      if (matches.length > 1 && matches[0]!.id !== selector) throw new Problem(409, 'specify the project by its exact name or ID')
+      const project = matches[0]!.id
+      await requireAssignment(c, project, actor, assignee)
+      if (repo) await requireRepo(c, project, repo)
+      const proposer = 'bot:' + actor
+      const inserted = (await c.query(
+        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,proposed_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,'proposed',$9) ON CONFLICT(id) DO NOTHING RETURNING *`,
+        [id, project, actor, assignee, title, body, kind, repo, proposer])).rows[0]
+      if (inserted) {
+        await flow.record(c, inserted, 'proposed', 'proposed', proposer, { source: 'index_chat' })
+        return { id, project_id: project, state: 'proposed', created: true }
+      }
+      const old = (await c.query('SELECT project_id,assignee,title,body,kind,repo,state,proposed_by FROM issues WHERE id=$1', [id])).rows[0]
+      if (!old || old.proposed_by !== proposer || old.project_id !== project || old.assignee !== assignee ||
+          old.title !== title || old.body !== body || old.kind !== kind || old.repo !== repo)
+        throw new Problem(409, 'this message already has an Issue proposal; review it on the board')
+      return { id, project_id: project, state: old.state as string, created: false }
+    })
+    return reply.code(result.created ? 201 : 200).send(result)
+  }
+  app.post('/v1/projects/index-drafts', async (req, reply) => {
+    const actor = await user(req)
+    return draftIndexIssue(actor, req.body, reply)
+  })
+  app.post('/internal/v1/project/index-drafts', async (req, reply) => {
+    serviceAuth(req)
+    const actor = field(obj(req.body).org_user_id, 'org_user_id', 128)
+    if (actor === 'org:bot') throw new Problem(403, 'member identity required')
+    return draftIndexIssue(actor, req.body, reply)
+  })
   app.post('/v1/projects/:project/issues', async (req, reply) => {
     const actor = await user(req),
       { project } = params(req),
@@ -807,6 +861,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
         case 'confirm':
           if (i.state !== 'proposed') throw new Problem(409, 'issue is not a proposal')
           if (!i.assignee) throw new Problem(409, 'proposal has no assignee')
+          if (!i.parent && i.proposed_by === 'bot:' + i.creator && i.creator !== actor)
+            throw new Problem(403, 'only the author can confirm this Index proposal')
           await requireAssignment(c, project, actor, i.assignee)
           // An engine proposal keeps the engine in proposed_by; the confirming member owns it from here.
           if ((i as any).proposed_by) {

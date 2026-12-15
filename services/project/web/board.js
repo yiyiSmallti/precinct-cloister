@@ -1005,9 +1005,11 @@ function dock(issue, latest, reviewable, post) {
   S.board.members.map((m) => h('option', { value: m.user_id, selected: m.user_id === issue.assignee, text: '负责人：' + (m.display_name || m.user_id) })))
   const close = () => dialog('关闭这条 Issue', field('关闭原因', h('textarea', { name: 'reason', required: true, rows: 3, placeholder: '比如：需求取消' }),
     '关闭后负责人的 bot 会停下，这条 Issue 不再继续。'), (f) => post('close', { reason: value(f, 'reason') }, 'Issue 已关闭'), '关闭 Issue')
+  const authorMustConfirm = !issue.parent && issue.proposed_by === 'bot:' + issue.creator && issue.creator !== S.me.user_id
   return h('div', { class: 'dock' }, review, comment,
     h('div', { class: 'row split' },
-      h('div', { class: 'row' }, who, issue.state === 'proposed' && h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') }),
+      h('div', { class: 'row' }, who, issue.state === 'proposed' && (authorMustConfirm ? h('small', { text: '等提出需求的成员确认' })
+        : h('button', { class: 'btn primary', text: '确认并分派', onclick: () => post('confirm', {}, '提议已确认') })),
         // A bot that failed or declined returns the Issue to 待分派 with the same assignee: give it another go.
         issue.state === 'pending' && issue.assignee && h('button', { class: 'btn', text: '重新派给' + name(issue.assignee), onclick: () => post('assign', { assignee: issue.assignee }, '已重新分派') }),
         // 待确认: the assignee starts or returns the dispatch here; the same choice exists on the chat card.

@@ -158,3 +158,57 @@ test('confirming or reassigning an Issue whose blockers are unfinished keeps it 
     assert.equal((await offers(id)).length, open.length ? 0 : 1, 'offered only once nothing blocks it')
   }), { numRuns: 30 })
 })
+
+test('Index drafts a standalone Issue exactly once, only its author can dispatch it, and ordinary assignment checks still apply', { skip: skipWithoutPg }, async () => {
+  const draft = { trigger_id: 'index-' + randomUUID(), project: 'p1', title: 'Propose a health endpoint', body: 'Return HTTP 200.', assignee: 'dev' }
+  const send = (payload: any, who = 'owner') => app.inject({
+    method: 'POST', url: '/v1/projects/index-drafts', headers: { authorization: as(who) }, payload,
+  })
+  const unauth = await app.inject({ method: 'POST', url: '/internal/v1/project/index-drafts', payload: { ...draft, org_user_id: 'owner' } })
+  assert.equal(unauth.statusCode, 401)
+  const ambiguous = await send({ ...draft, project: null })
+  assert.equal(ambiguous.statusCode, 409)
+  assert.equal((await send({ ...draft, project: 'missing' })).statusCode, 404)
+  assert.equal((await send({ ...draft, assignee: 'not-a-member' })).statusCode, 403)
+  assert.equal((await send({ ...draft, kind: 'code' })).statusCode, 400)
+
+  const [a, b] = await Promise.all([send({ ...draft, org_user_id: 'qa', review: false, state: 'running' }), send(draft)])
+  assert.deepEqual([a.statusCode, b.statusCode].sort(), [200, 201], a.body + b.body)
+  const id = a.json().id
+  assert.equal(b.json().id, id)
+  assert.equal(a.json().state, 'proposed')
+  const stored = await row(id)
+  assert.equal(stored.creator, 'owner')
+  assert.equal(stored.proposed_by, 'bot:owner')
+  assert.equal(stored.assignee, 'dev')
+  assert.equal(stored.review, true)
+  assert.equal(stored.parent, null)
+  assert.deepEqual(await offers(id), [])
+  assert.equal((await t.db.query('SELECT 1 FROM project_outbox WHERE issue_id=$1', [id])).rowCount, 0)
+  assert.equal((await send({ ...draft, title: 'different draft on replay' })).statusCode, 409)
+
+  const confirm = (who: string) => app.inject({ method: 'POST', url: `/v1/projects/p1/issues/${id}/confirm`,
+    headers: { authorization: as(who) }, payload: {} })
+  assert.equal((await confirm('qa')).statusCode, 403)
+  assert.equal((await row(id)).state, 'proposed')
+  const approved = await confirm('owner')
+  assert.equal(approved.statusCode, 200, approved.body)
+  assert.notEqual((await row(id)).state, 'proposed')
+  assert.equal((await offers(id)).length, 1)
+  const replay = await send(draft)
+  assert.equal(replay.json().id, id)
+  assert.equal(replay.json().created, false)
+  assert.equal((await offers(id)).length, 1)
+})
+
+test('cloud Index can create a draft with the verified member identity but organization bot cannot', { skip: skipWithoutPg }, async () => {
+  const payload = { trigger_id: 'cloud-index-' + randomUUID(), title: 'Plan a mock feature', body: 'Write a plan only.',
+    assignee: 'dev', project: 'p2', org_user_id: 'owner', kind: 'answer' }
+  const call = (input: any) => app.inject({ method: 'POST', url: '/internal/v1/project/index-drafts',
+    headers: { authorization: 'Bearer ' + SVC, 'x-cloister-on-behalf-of': 'org:bot' }, payload: input })
+  assert.equal((await call({ ...payload, org_user_id: 'org:bot' })).statusCode, 403)
+  const result = await call(payload)
+  assert.equal(result.statusCode, 201, result.body)
+  assert.equal((await row(result.json().id)).state, 'proposed')
+  assert.deepEqual(await offers(result.json().id), [])
+})

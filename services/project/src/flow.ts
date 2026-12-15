@@ -10,6 +10,8 @@ export interface Issue {
   project_id: string
   creator: string
   assignee: string | null
+  parent?: string | null
+  proposed_by?: string | null
   title: string
   body: string
   kind: 'file' | 'code' | 'answer'
