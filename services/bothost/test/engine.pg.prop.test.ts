@@ -569,8 +569,12 @@ test('Index draft RPC forwards only the active cloud member identity and stops a
     assert.equal(wrapped.result?.state, 'proposed')
     assert.deepEqual(projectDraftCalls, [{ method: 'POST', path: '/internal/v1/project/index-drafts',
       body: { ...draft, repo: undefined, org_user_id: u } }])
+    assert.equal((await call(e, 'project.capability', { operation:'catalog', trigger_id:draft.trigger_id, org_user_id:'forged' })).result?.state,'proposed')
+    assert.deepEqual(projectDraftCalls[1], { method:'POST', path:'/internal/v1/project/index-capabilities',
+      body:{ operation:'catalog', arguments:undefined, trigger_id:draft.trigger_id, org_user_id:u } })
     await t.db.query("UPDATE bot_instances SET state='standby' WHERE org_user_id=$1", [u])
     assert.ok((await call(e, 'issue.draft', draft)).error)
-    assert.equal(projectDraftCalls.length, 1)
+    assert.ok((await call(e, 'project.capability', { operation:'catalog', trigger_id:draft.trigger_id })).error)
+    assert.equal(projectDraftCalls.length, 2)
   } finally { await hangUpAll([e.sock]) }
 })

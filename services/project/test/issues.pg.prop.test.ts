@@ -26,7 +26,7 @@ before(async () => {
   const { Flow } = await import('../src/flow.ts')
   await ensureEdition(t.db)
   const cfg = { orgId: ORG, tokenKeyPem: org.publicPem, serviceToken: SVC, bothostUrl: 'http://127.0.0.1:1', syncUrl: 'http://127.0.0.1:1',
-    orchestratorUrl: 'http://127.0.0.1:1', cloudDispatchEnabled: false, accessPublicUrl: '' }
+    orchestratorUrl: 'http://127.0.0.1:1', cloudDispatchEnabled: false, accessPublicUrl: '', webBoardUrl: 'https://board.example.test' }
   app = buildApp(t.db, cfg as any, new Flow(new EventHub(t.db, t.url)))
   await app.ready()
   await t.db.query("INSERT INTO users(org_user_id, display_name) VALUES ('owner', 'owner'), ('dev', 'dev'), ('qa', 'qa')")
@@ -211,4 +211,85 @@ test('cloud Index can create a draft with the verified member identity but organ
   assert.equal(result.statusCode, 201, result.body)
   assert.equal((await row(result.json().id)).state, 'proposed')
   assert.deepEqual(await offers(result.json().id), [])
+})
+
+test('capability discovery and reads reuse the caller scope, never accept a raw method or URL', { skip: skipWithoutPg }, async () => {
+  await t.db.query("INSERT INTO users(org_user_id,display_name) VALUES ('outsider','outsider')")
+  const request=(actor: string,operation: string,args: object={})=>app.inject({
+    method:'POST',url:'/internal/v1/project/index-capabilities',headers:{authorization:'Bearer '+SVC},
+    payload:{org_user_id:actor,operation,arguments:args},
+  })
+  const cat=await request('owner','catalog')
+  assert.equal(cat.statusCode,200,cat.body)
+  assert.ok(cat.json().capabilities.some((x:any)=>x.id==='create_project'&&x.mode==='confirm'))
+  assert.ok(cat.json().capabilities.some((x:any)=>x.id==='directory'&&x.mode==='board'))
+  const read=await request('owner','board',{project_id:'p1'})
+  assert.equal(read.statusCode,200,read.body)
+  assert.equal((await request('outsider','board',{project_id:'p1'})).statusCode,404)
+  assert.equal((await request('owner','DELETE /v1/admin')).statusCode,400)
+  assert.equal((await request('owner','board',{project_id:'../p1'})).statusCode,400)
+  assert.equal((await request('owner','projects',{url:'https://example.test'})).statusCode,400)
+  assert.equal((await app.inject({method:'GET',url:'/v1/projects',headers:{'x-cloister-index-read':'forged'}})).statusCode,401)
+  assert.equal((await request('org:bot','projects')).statusCode,403)
+})
+
+test('an Index project proposal requires owner’s browser confirmation and cannot execute twice', { skip: skipWithoutPg }, async () => {
+  const prepare=(more:object={})=>app.inject({method:'POST',url:'/v1/project/index-capabilities',
+    headers:{authorization:as('owner')},payload:{operation:'create_project',arguments:{name:'Index demo'}, ...more}})
+  assert.equal((await prepare()).statusCode,400,'writes need a direct request ID')
+  const trigger_id='proposal-'+randomUUID()
+  const a=await prepare({trigger_id}), dup=await prepare({trigger_id})
+  assert.equal(a.statusCode,200,a.body)
+  assert.equal(a.json().url,dup.json().url)
+  assert.match(a.json().url,/^https:\/\/board\.example\.test\/board\/#\/index-action\//)
+  const id=a.json().url.split('/').at(-1), route='/v1/project/index-actions/'+id
+  const count=async()=>Number((await t.db.query("SELECT count(*) FROM projects WHERE name='Index demo'")).rows[0].count)
+  assert.equal(await count(),0)
+  async function session(actor:string) {
+    const login=await app.inject({method:'POST',url:'/v1/project/web/device-session',headers:{authorization:as(actor)}})
+    assert.equal(login.statusCode,204,login.body)
+    return String(login.headers['set-cookie']).split(';')[0]!
+  }
+  const owner=await session('owner'), dev=await session('dev')
+  assert.equal((await app.inject({method:'GET',url:route,headers:{cookie:dev}})).statusCode,404)
+  const browser={cookie:owner,'x-cloister-web':'1'}
+  const details=await app.inject({method:'GET',url:route,headers:browser})
+  assert.deepEqual(details.json().parameters,{name:'Index demo'})
+  const confirm=(headers:object)=>app.inject({method:'POST',url:route+'/confirm',headers,payload:{}})
+  assert.equal((await confirm({authorization:as('owner')})).statusCode,401)
+  assert.equal((await confirm({cookie:owner})).statusCode,403)
+  const outcomes=await Promise.all([confirm(browser),confirm(browser)])
+  assert.deepEqual(outcomes.map(r=>r.statusCode).sort(),[200,409],outcomes.map(r=>r.body).join(' '))
+  assert.equal(await count(),1)
+})
+
+test('Index confirmation rechecks roles and refuses expired proposals', { skip: skipWithoutPg }, async () => {
+  const request=(trigger_id:string)=>app.inject({method:'POST',url:'/v1/project/index-capabilities',
+    headers:{authorization:as('owner')},payload:{trigger_id,operation:'add_member',arguments:{project_id:'p1',user_id:'outsider'}}})
+  const proposed=await request('add-later-'+randomUUID())
+  assert.equal(proposed.statusCode,200,proposed.body)
+  const confirmUrl=(r:any)=>'/v1/project/index-actions/'+r.json().url.split('/').at(-1)+'/confirm'
+  const login=await app.inject({method:'POST',url:'/v1/project/web/device-session',headers:{authorization:as('owner')}})
+  const headers={cookie:String(login.headers['set-cookie']).split(';')[0],'x-cloister-web':'1'}
+  const expires=await request('expired-'+randomUUID())
+  await t.db.query("UPDATE index_actions SET expires_at=now()-interval '1 minute' WHERE id=$1",[expires.json().url.split('/').at(-1)])
+  assert.equal((await app.inject({method:'POST',url:confirmUrl(expires),headers,payload:{}})).statusCode,409)
+  await t.db.query("UPDATE project_members SET role='member' WHERE project_id='p1' AND user_id='owner'")
+  try {
+    assert.equal((await app.inject({method:'POST',url:confirmUrl(proposed),headers,payload:{}})).statusCode,403)
+    assert.equal((await t.db.query("SELECT 1 FROM project_members WHERE project_id='p1' AND user_id='outsider'")).rowCount,0)
+  } finally { await t.db.query("UPDATE project_members SET role='owner' WHERE project_id='p1' AND user_id='owner'") }
+})
+
+test('a delayed Issue action cannot affect a changed generation', { skip: skipWithoutPg }, async () => {
+  const id=await issue({kind:'answer',state:'pending'})
+  const draft=await app.inject({method:'POST',url:'/v1/project/index-capabilities',
+    headers:{authorization:as('owner')},payload:{trigger_id:'stale-'+randomUUID(),operation:'close_issue',arguments:{project_id:'p1',issue_id:id,reason:'cancel test'}}})
+  assert.equal(draft.statusCode,200,draft.body)
+  await t.db.query('UPDATE issues SET generation=2 WHERE id=$1',[id])
+  const login=await app.inject({method:'POST',url:'/v1/project/web/device-session',headers:{authorization:as('owner')}})
+  const headers={cookie:String(login.headers['set-cookie']).split(';')[0],'x-cloister-web':'1'}
+  const res=await app.inject({method:'POST',url:'/v1/project/index-actions/'+draft.json().url.split('/').at(-1)+'/confirm',headers,payload:{}})
+  assert.equal(res.statusCode,409,res.body)
+  assert.equal((await row(id)).state,'pending')
 })

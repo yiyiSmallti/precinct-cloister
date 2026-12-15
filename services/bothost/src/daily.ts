@@ -679,7 +679,7 @@ export class DailyHost {
     }
     // A member's engine here is the bot's cloud instance: its primary form is the cloud, so the engine holds every project
     // dispatch at the start gate and sends the start card to the Outbox (ADR 0008 决定 3).
-    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : []), ...(this.d.projectAs ? ['issues.propose', 'issues.draft'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, primary: 'cloud', now: new Date().toISOString(),
+    return { host: HOST, mode: 'org', capabilities: ['schedule', ...(this.d.project ? ['task.project'] : []), ...(local ? ['task.local'] : []), ...(this.d.projectAs ? ['issues.propose', 'issues.draft', 'cloister.capabilities'] : [])], trustedSources: TRUSTED_SOURCES, confirmSources: CONFIRM_SOURCES, acceptMode, primary: 'cloud', now: new Date().toISOString(),
       replica: { origin: cloudId(c.user) } }
   }
 
@@ -743,6 +743,7 @@ export class DailyHost {
         if (this.d.project && await this.d.project.findTask(c.user, p.taskId)) return this.d.project.stop(c.user, p)
         return this.taskStop(c.user, p)
       }
+      case 'project.capability':
       case 'issue.draft': {
         if (!this.d.projectAs || c.user === ORG_BOT) throw new RpcError(E.unsupported, 'Index drafts are unavailable')
         const post = this.d.projectAs
@@ -756,10 +757,12 @@ export class DailyHost {
           if (typeof trigger_id !== 'string' || trigger_id.length > 128)
             throw new RpcError(E.params, 'a direct Alcove message is required')
           const origin = (await q.query(
-            `SELECT 1 FROM bot_triggers WHERE org_user_id=$1 AND trigger_id=$2
-             AND trigger @> $3::jsonb`,
+            `SELECT 1 FROM bot_triggers WHERE org_user_id=$1 AND trigger_id=$2 AND trigger @> $3::jsonb`,
             [c.user, trigger_id, JSON.stringify({ source: 'client', actor: { source: 'client', id: c.user }, human: true, addressed: 'direct' })])).rowCount
           if (!origin) throw new RpcError(E.params, 'a direct Alcove message is required')
+          if (method === 'project.capability')
+            return post('POST', '/internal/v1/project/index-capabilities',
+              { operation:p?.operation, arguments:p?.arguments, trigger_id, org_user_id:c.user })
           return post('POST', '/internal/v1/project/index-drafts',
             { trigger_id, project, title, body, assignee, kind, repo, org_user_id: c.user })
         })

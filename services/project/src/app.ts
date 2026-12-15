@@ -12,6 +12,7 @@ import { registerAssignments, boardIssues } from './assignments.ts'
 import { Flow, lockIssue } from './flow.ts'
 import { reviewDelivery, registerFileReads } from './deliveries.ts'
 import { registerWeb } from './web.ts'
+import { registerIndexCapabilities } from './index-capabilities.ts'
 import { registerReceiverRelease } from './receiver-release.ts'
 
 export function buildApp(db: Db, cfg: Config, flow: Flow) {
@@ -856,6 +857,9 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       await c.query('SELECT id FROM projects WHERE id=$1 FOR SHARE', [project])
       await member(c, project, actor)
       const i = await lockIssue(c, project, id)
+      const indexSnapshot = b.index_snapshot
+      if (indexSnapshot && (indexSnapshot.generation !== i.generation || indexSnapshot.state !== i.state ||
+          indexSnapshot.assignee !== i.assignee)) throw new Problem(409, 'the Issue changed since the proposed action')
       if (['closed', 'completed'].includes(i.state)) throw new Problem(409, 'issue is settled')
       switch (action) {
         case 'confirm':
@@ -962,6 +966,7 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
     const closed = (await db.query('SELECT * FROM issues WHERE id=$1', [id])).rows[0]
     return reply.code(closed.anomaly === 'gitea_retirement_pending' ? 202 : 200).send(closed)
   })
+  registerIndexCapabilities(app, db, user, serviceAuth, cfg.webBoardUrl)
   registerFileReads(app, db, cfg, user)
   registerAssignments(app, db, flow, user, key, cfg.webBoardUrl)
   registerWeb(app, db, cfg, flow, key, receiverAgentInstall)
