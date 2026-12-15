@@ -741,8 +741,8 @@ export function buildApp(db: Db, cfg: Config, flow: Flow) {
       if (repo) await requireRepo(c, project, repo)
       const proposer = 'bot:' + actor
       const inserted = (await c.query(
-        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,proposed_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,'proposed',$9) ON CONFLICT(id) DO NOTHING RETURNING *`,
+        `INSERT INTO issues(id,project_id,creator,assignee,title,body,kind,review,repo,state,proposed_by,index_origin)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,'proposed',$9,true) ON CONFLICT(id) DO NOTHING RETURNING *`,
         [id, project, actor, assignee, title, body, kind, repo, proposer])).rows[0]
       if (inserted) {
         await flow.record(c, inserted, 'proposed', 'proposed', proposer, { source: 'index_chat' })

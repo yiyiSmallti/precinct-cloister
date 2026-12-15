@@ -159,6 +159,18 @@ test('confirming or reassigning an Issue whose blockers are unfinished keeps it 
   }), { numRuns: 30 })
 })
 
+test('database preserves Index proposal ownership even with legacy confirm SQL', { skip: skipWithoutPg }, async () => {
+  const id = await issue({ state: 'proposed' })
+  await t.db.query("UPDATE issues SET index_origin=true, proposed_by='bot:owner' WHERE id=$1", [id])
+  await assert.rejects(t.db.query("UPDATE issues SET creator='qa' WHERE id=$1", [id]),
+    (err: any) => err.code === '23514' && err.constraint === 'issues_index_origin_creator')
+  await t.db.query("UPDATE issues SET creator='owner' WHERE id=$1", [id])
+  assert.equal((await row(id)).creator, 'owner')
+  const legacy = await issue({ state: 'proposed' })
+  await t.db.query("UPDATE issues SET creator='qa' WHERE id=$1", [legacy])
+  assert.equal((await row(legacy)).creator, 'qa')
+})
+
 test('Index drafts a standalone Issue exactly once, only its author can dispatch it, and ordinary assignment checks still apply', { skip: skipWithoutPg }, async () => {
   const draft = { trigger_id: 'index-' + randomUUID(), project: 'p1', title: 'Propose a health endpoint', body: 'Return HTTP 200.', assignee: 'dev' }
   const send = (payload: any, who = 'owner') => app.inject({
