@@ -92,7 +92,7 @@ test('forge-credential: one token per device, named after it, replaced on each c
   const c1 = await credential(a.token)
   assert.equal(c1.statusCode, 200, c1.body)
   const out = json(c1)
-  assert.deepEqual(Object.keys(out).sort(), ['base_url', 'login', 'token'])
+  assert.deepEqual(Object.keys(out).sort(), ['base_url', 'kind', 'login', 'token'])
   assert.equal(out.base_url, 'https://git.example.test')
   const tokens = g.users.get('tok_user')!.tokens
   assert.equal(tokens.get(`alcove-${a.device_id}`)!.sha1, out.token)
@@ -102,18 +102,20 @@ test('forge-credential: one token per device, named after it, replaced on each c
   const stored = JSON.stringify((await t.db.query('SELECT * FROM forge_device_tokens WHERE device_id = $1', [a.device_id])).rows)
   assert.ok(!stored.includes(json(c2).token), 'the token itself is not stored')
   await app.inject({ method: 'POST', url: `/v1/admin/devices/${a.device_id}/revoke`, headers: admin })
-  await forgeMod.revokeForgeTokens(t.db, { apiUrl: g.url, publicUrl: 'x', adminToken: g.adminToken, emailDomain: 'x', autoProvision: true }, kek)
+  await forgeMod.revokeForgeTokens({ db: t.db, cfg: { apiUrl: g.url, publicUrl: 'x', adminToken: g.adminToken, emailDomain: 'x', autoProvision: true }, kek, events })
   assert.equal(tokens.size, 0)
   assert.equal((await t.db.query('SELECT 1 FROM forge_device_tokens WHERE device_id = $1', [a.device_id])).rowCount, 0)
 })
 
-test('a member with no Gitea account mapped and none queued gets 409 forge_not_ready', { skip: skipWithoutPg }, async () => {
+test('a member with no Gitea account mapped and none queued chooses: 409 forge_binding_required (unbound)', { skip: skipWithoutPg }, async () => {
   const a = await invitedMember('nomap')
   await until(async () => (await t.db.query("SELECT 1 FROM forge_member_mappings WHERE org_user_id = 'nomap'")).rowCount === 1)
   await t.db.query("DELETE FROM forge_member_mappings WHERE org_user_id = 'nomap'")
   const c = await credential(a.token)
   assert.equal(c.statusCode, 409)
-  assert.equal(json(c).error, 'forge_not_ready')
+  assert.equal(json(c).error, 'forge_binding_required')
+  assert.equal(json(c).reason, 'unbound')
+  assert.equal(json(c).can_create, true)
 })
 
 test('device enrollment: the code joins only the bound Alcove, once, approved by the vouching device; nothing but a hash is kept', { skip: skipWithoutPg }, async () => {

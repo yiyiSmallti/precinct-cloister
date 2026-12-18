@@ -28,7 +28,7 @@ Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件�
 
 ## 成员推送前的 Gitea 写名单
 
-本站 Gitea 带「真人写操作」补丁：只有 `/srv/gitea/config/app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS` 里的账号能写，其余账号推送、建删自己的访问令牌都返回 403 `Site policy: read-only identity`。成员加入后，连廊给 TA 开的 Gitea 账号（或 TA 自己原有的账号）要能推送，由 Gitea 管理员把该账号的数字 UID 加进这一行并重启 Gitea；同时仍要在 Gitea 给 TA 仓库写权限。连廊不改 Gitea 配置。站点前置条件的通用说明见[连接自己的 Gitea](../../docs/instance-configuration.md#站点前置条件成员要能写-gitea)。
+本站 Gitea 带「真人写操作」补丁：只有 `/srv/gitea/config/app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS` 里的账号能写，其余账号推送、建删自己的访问令牌都返回 403 `Site policy: read-only identity`。成员加入后，连廊给 TA 开的 Gitea 账号（或 TA 绑定的自己原有的账号）要能推送，由 Gitea 管理员把该账号的数字 UID 加进这一行并重启 Gitea；不在名单里时，Alcove 的设置页会写明是哪个账号和 UID。同时仍要有仓库写权限：由人在 Gitea 里给，或站点打开连廊的 `CLOISTER_GITEA_GRANT_PROJECT_WRITE`。连廊不改 Gitea 配置。站点前置条件的通用说明见[连接自己的 Gitea](../../docs/instance-configuration.md#站点前置条件成员要能写-gitea)。
 
 ## Gitea 成员审核开关
 

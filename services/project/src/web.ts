@@ -516,7 +516,20 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     })
   }
 
+  // Members binding a Gitea account they already have (access, API 1.16.0) come back through this same registered
+  // callback, so the OAuth app needs no second redirect URI: their states (gfb_…) go on to access as they came.
+  const bindingCallback = (req: FastifyRequest, reply: FastifyReply) => {
+    const q = req.query as Record<string, unknown>
+    if (typeof q.state !== 'string' || !q.state.startsWith('gfb_') || !cfg.accessPublicUrl) return undefined
+    const to = new URL(cfg.accessPublicUrl + '/v1/access/forge/callback')
+    for (const k of ['code', 'state', 'error']) if (typeof q[k] === 'string') to.searchParams.set(k, q[k] as string)
+    return reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store').redirect(to.toString(), 302)
+  }
+  if (!cfg.forgeLogin) app.get(forgeCallback, async (req, reply) =>
+    bindingCallback(req, reply) ?? reply.code(404).send({ error: 'not_found', message: 'board sign-in with Gitea is not set up' }))
   if (cfg.forgeLogin) app.get(forgeCallback, async (req, reply) => {
+    const forwarded = bindingCallback(req, reply)
+    if (forwarded) return forwarded
     reply.header('referrer-policy', 'no-referrer').header('cache-control', 'no-store')
     await requireMemberAdmissionActive(db)
     const {state, code, error} = req.query as Record<string, string>

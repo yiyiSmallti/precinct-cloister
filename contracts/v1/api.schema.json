@@ -34,6 +34,18 @@
           "description": "With a conflict: the current server-side object.",
           "type": "object",
           "additionalProperties": true
+        },
+        "reason": {
+          "description": "With error forge_binding_required (1.16.0): why the member has to bind a Gitea account. name_taken: Gitea already has an account by the member's name (or its e-mail address), which may be theirs; unbound: none is bound and Cloister makes none here; expired: the OAuth authorization ended (revoked in Gitea, or unused for too long); password_changed: the password of the account Cloister made was changed in Gitea, and Cloister never resets passwords; no_secret: a mapping from before 1.16.0 that Cloister holds no credential for.",
+          "type": "string"
+        },
+        "can_bind": {
+          "description": "With error forge_binding_required: POST /v1/access/forge-binding is set up (a Gitea OAuth app).",
+          "type": "boolean"
+        },
+        "can_create": {
+          "description": "With error forge_binding_required: POST /v1/access/forge-account makes the member a new account (with a suffixed name).",
+          "type": "boolean"
         }
       }
     },
@@ -293,7 +305,8 @@
             "outbox.settled",
             "bot.handover",
             "bot.project.command",
-            "project.changed"
+            "project.changed",
+            "forge.updated"
           ]
         },
         "project_id": {
@@ -2002,13 +2015,24 @@
       }
     },
     "forge_credential": {
-      "description": "Response of POST /v1/access/forge-credential (1.15.0, no body): a Gitea access token for the member, minted for this device (scopes write:repository, read:user). A new call replaces this device's earlier token; it is revoked when the device is revoked or the member leaves.",
+      "description": "Response of POST /v1/access/forge-credential (1.15.0, no body): a Gitea access token for the member, minted for this device (scopes write:repository, read:user). A new call replaces this device's earlier token; it is revoked when the device is revoked or the member leaves. For an account the member bound (1.16.0, kind oauth) it is a short-lived OAuth access token; once the member leaves, no new one is issued.",
       "type": "object",
       "required": ["base_url", "login", "token"],
       "properties": {
         "base_url": { "description": "Gitea's web origin (git over HTTPS: <base_url>/<owner>/<repo>.git).", "type": "string", "format": "uri" },
         "login": { "description": "The member's Gitea login.", "type": "string", "minLength": 1 },
-        "token": { "description": "Gitea access token; HTTP basic auth as login:token.", "type": "string", "minLength": 1 }
+        "token": { "description": "Gitea access token; HTTP basic auth as login:token.", "type": "string", "minLength": 1 },
+        "kind": { "description": "1.16.0. provisioned: the account Cloister made for the member, and a token of this device's own; oauth: an account the member had and bound (POST /v1/access/forge-binding), and a short-lived OAuth access token.", "enum": ["provisioned", "oauth"] },
+        "expires_at": { "description": "1.16.0, with kind oauth: when token stops working; ask again before then.", "$ref": "common.schema.json#/$defs/timestamp" }
+      }
+    },
+    "forge_binding": {
+      "description": "Response of POST /v1/access/forge-binding (1.16.0, no body): the Gitea OAuth page that binds an account the member already has. The device opens url in the member's browser; after Gitea, Cloister asks there to confirm the account and the member, then tells the member's devices forge.updated.",
+      "type": "object",
+      "required": ["url", "expires_at"],
+      "properties": {
+        "url": { "type": "string", "format": "uri" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" }
       }
     },
     "member_claim_grant": {

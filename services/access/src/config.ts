@@ -66,18 +66,26 @@ function origin(raw: string, name: string): string {
   return u.href.replace(/\/$/, '')
 }
 
-/** GITEA_ADMIN_TOKEN(_FILE) plus a Gitea API origin turn on Gitea administration in access. */
+/** GITEA_ADMIN_TOKEN(_FILE) plus a Gitea API origin turn on Gitea administration in access; an OAuth app, binding. */
 function forgeConfig(env: NodeJS.ProcessEnv, publicUrl: string, boardUrl?: string): ForgeConfig | undefined {
   const token = (env.GITEA_ADMIN_TOKEN_FILE ? readFileSync(env.GITEA_ADMIN_TOKEN_FILE, 'utf8') : env.GITEA_ADMIN_TOKEN)?.trim()
   const api = env.CLOISTER_GITEA_ADMIN_URL || env.CLOISTER_WEB_GITEA_API_URL || env.GITEA_URL
   if (!token || !api) return undefined
   const apiUrl = origin(api, 'CLOISTER_GITEA_ADMIN_URL')
+  // Members bind an account they already have through a Gitea OAuth app: by default the board's sign-in app, whose
+  // registered callback (the board's) passes this flow on to access, so the app needs no second redirect URI.
+  const setting = (name: string) => (env[name + '_FILE'] ? readFileSync(env[name + '_FILE']!, 'utf8') : env[name])?.trim() || undefined
+  const clientId = setting('CLOISTER_GITEA_OAUTH_CLIENT_ID') ?? setting('CLOISTER_WEB_GITEA_CLIENT_ID')
+  const clientSecret = setting('CLOISTER_GITEA_OAUTH_CLIENT_SECRET') ?? setting('CLOISTER_WEB_GITEA_CLIENT_SECRET')
+  const redirectUri = env.CLOISTER_GITEA_OAUTH_REDIRECT_URL || `${new URL(boardUrl ?? publicUrl).origin}/v1/project/web/gitea/callback`
   return {
     apiUrl,
     publicUrl: origin(env.CLOISTER_GITEA_PUBLIC_URL || env.CLOISTER_WEB_GITEA_URL || env.GITEA_PUBLIC_URL || apiUrl, 'CLOISTER_GITEA_PUBLIC_URL'),
     adminToken: token,
     emailDomain: (env.GITEA_PROVISION_EMAIL_DOMAIN || new URL(boardUrl ?? publicUrl).hostname).trim(),
-    autoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true'
+    autoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true',
+    grantProjectWrite: env.CLOISTER_GITEA_GRANT_PROJECT_WRITE === 'true',
+    ...clientId && clientSecret ? { oauth: { clientId, clientSecret, redirectUri: new URL(redirectUri).toString() } } : {}
   }
 }
 

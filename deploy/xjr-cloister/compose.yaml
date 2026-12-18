@@ -54,6 +54,8 @@ services:
       # API 1.15.0 Gitea for invited members (accounts, per-device tokens). Inert until a Gitea admin token is
       # mounted: put it at /srv/cloister/forge/admin-token, then add GITEA_ADMIN_TOKEN_FILE: /run/cloister/forge/admin-token
       # with the matching bind below, and CLOISTER_WECOM_AUTO_PROVISION: "true" to create accounts on invite joins.
+      # API 1.16.0: members who already have a Gitea account bind it through the board's OAuth app; give access the
+      # same files project reads (CLOISTER_WEB_GITEA_CLIENT_ID_FILE / _SECRET_FILE under /run/cloister/forge/).
       CLOISTER_GITEA_ADMIN_URL: https://xjrckj.com:18081/gitea
       CLOISTER_GITEA_PUBLIC_URL: https://xjrckj.com:18081/gitea
     ports: ["127.0.0.1:18086:8080"]

@@ -34,10 +34,39 @@
 //        HTTP status; requests are every request other than /_e2e/ (method, path, status, auth: whether it bore the
 //        reader's token, user: the member whose Basic credentials it bore, "" for none), i.e. what the project
 //        service and git clients asked.
-//   GET  /_e2e/credentials {alice, bob}: each member's git password for pushing.
+//   GET  /_e2e/credentials {alice, bob, …}: each account's git password for pushing.
 // `routes` adds more control endpoints by 'METHOD /path' (serve.ts hands out a fresh creator token this way).
+//
+// Accounts (API 1.15.0/1.16.0 of access: forge.ts, forge-bind.ts), as Gitea keeps them:
+//   POST   /api/v1/admin/users                     with `authorization: token <adminToken>`: a new account (422 when
+//          the name or e-mail address is taken, case-insensitive); PATCH /api/v1/admin/users/{login} is recorded in
+//          password_resets (Cloister must never call it) and changes the password as Gitea would
+//   POST   /api/v1/users/{login}/tokens, DELETE …/tokens/{name}: personal access tokens, Basic with the account's own
+//          password only (as Gitea requires)
+//   GET    /api/v1/user                            the account an OAuth access token (Bearer) or a personal token is for
+//   GET/PUT/DELETE /api/v1/repos/acme/app/collaborators/{login}  with the admin token: whether the account may write
+//          (204/404), give it write permission ({permission: 'write'}), take it away; each PUT and DELETE is
+//          recorded in collaborator_changes (access's CLOISTER_GITEA_GRANT_PROJECT_WRITE, forge-grants.ts)
+//   GET    /login/oauth/authorize                  the OAuth app (opts.oauth): PKCE S256 only; the browser's signed-in
+//          account (POST /_e2e/browser) authorizes at once (or denies), back to the redirect_uri with code and state
+//   POST   /login/oauth/access_token               authorization_code (client secret, code, verifier, same redirect_uri)
+//          and refresh_token (each refresh token works once; the answer carries the next); access tokens last
+//          oauthTtlS (default 3600) by the fake's clock
+// A push (git-receive-pack) takes Basic <login>:<password | personal token | OAuth access token> of an active account
+// (401 otherwise) and needs write permission on acme/app (403 "User permission denied for writing." otherwise): alice
+// and bob have it; anyone else only once a person grants it (POST /_e2e/collaborators), as the site's policy says
+// people do (docs/instance-configuration.md).
+// More control:
+//   POST /_e2e/accounts {login, password?, email?, admin?, active?}   an account made in Gitea before (→ {id, login, password})
+//   GET  /_e2e/accounts  {accounts: [{id, login, email, password, admin, active, write, tokens: [names], oauth: {access, refresh}}],
+//                         password_resets, authorizations, collaborator_changes}
+//   POST /_e2e/collaborators {login, write}         grants or takes away write permission on acme/app
+//   POST /_e2e/browser {login | null, deny?}        who is signed in to Gitea in the member's browser; deny: they refuse
+//   POST /_e2e/oauth/revoke {login}                 the account revokes the app in its Gitea settings (its tokens go)
+//   POST /_e2e/password {login, password}           the account's owner changes its password in Gitea
+//   POST /_e2e/clock {advance_s}                    moves the fake's clock on (OAuth tokens expire by it)
 import { execFile, spawn } from 'node:child_process'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -65,7 +94,17 @@ export interface FakeGiteaOptions {
   /** The project reader's GITEA_READONLY_PAT. */
   pat: string
   routes?: Record<string, (body: any) => Promise<unknown>>
+  /** Gitea's admin token for access (`authorization: token …`); unset, the admin API answers 401. */
+  adminToken?: string
+  /** The OAuth app members bind their account through; redirectUri may also be set later (setRedirect). */
+  oauth?: { clientId: string; clientSecret: string; redirectUri?: string }
+  /** How long an OAuth access token lasts, seconds (Gitea's ACCESS_TOKEN_EXPIRATION_TIME, default 3600). */
+  oauthTtlS?: number
 }
+
+interface Account { id: number; login: string; email: string; password: string; admin: boolean; active: boolean
+  /** Personal access tokens: name → token. */
+  tokens: Map<string, string> }
 
 export async function startFakeGitea(opts: FakeGiteaOptions) {
   const root = mkdtempSync(join(tmpdir(), 'fake-gitea-'))
@@ -90,15 +129,148 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   const reviews: Review[] = []
   const webhooks: { delivery: string; event: string; action?: string; pr?: number; status: number; error?: string; at: string }[] = []
   const requests: { method: string; path: string; status: number; auth: boolean; user: string }[] = []
-  // Each member's git password, fresh each run: a push is the member's own (ADR 0011 C5).
-  const passwords: Record<string, string> = Object.fromEntries(Object.keys(GITEA_USERS).map(login => [login, randomUUID()]))
-  const basicUser = (header: string | undefined) => {
+  // The accounts, by lower-case login; alice's and bob's git passwords are fresh each run: a push is the member's own
+  // (ADR 0011 C5). They may push to acme/app; an account made later may once a person grants it.
+  const accounts = new Map<string, Account>()
+  for (const u of Object.values(GITEA_USERS))
+    accounts.set(u.login, { id: u.id, login: u.login, email: `${u.login}@example.invalid`, password: randomUUID(), admin: false, active: true, tokens: new Map() })
+  const writers = new Set(Object.keys(GITEA_USERS))
+  const collaboratorChanges: { login: string; op: 'add' | 'remove'; at: string }[] = []
+  let nextUid = 200
+  const passwordResets: { login: string; at: string }[] = []
+  const authorizations: { login: string; denied: boolean; redirect_uri: string; at: string }[] = []
+  let skew = 0
+  const clock = () => Date.now() + skew
+  let browser: { login: string; deny: boolean } | undefined
+  let redirectUri = opts.oauth?.redirectUri
+  const oauthTtl = opts.oauthTtlS ?? 3600
+  const codes = new Map<string, { login: string; challenge: string; redirect: string; expires: number }>()
+  const oauthAccess = new Map<string, { login: string; expires: number }>()
+  const oauthRefresh = new Map<string, string>()
+  const accountJson = (a: Account) => ({ id: a.id, login: a.login, username: a.login, full_name: a.login, email: a.email,
+    is_admin: a.admin, active: a.active, prohibit_login: false })
+  /** Who a request is, and how it proved it: Basic with a password or a token, or a token on its own. */
+  const who = (header: string | undefined): { account: Account; by: 'password' | 'token' | 'oauth' } | undefined => {
+    const live = (a: Account | undefined) => a && a.active ? a : undefined
+    const byToken = (t: string, login?: string) => {
+      for (const a of accounts.values()) if ((!login || a.login === login) && [...a.tokens.values()].includes(t)) return { account: a, by: 'token' as const }
+      const o = oauthAccess.get(t)
+      if (o && o.expires > clock() && (!login || o.login === login)) return { account: accounts.get(o.login)!, by: 'oauth' as const }
+    }
     const m = /^Basic (.+)$/i.exec(header ?? '')
-    if (!m) return ''
-    const plain = Buffer.from(m[1], 'base64').toString()
-    const i = plain.indexOf(':')
-    const login = plain.slice(0, i), pw = plain.slice(i + 1)
-    return i > 0 && passwords[login] !== undefined && passwords[login] === pw ? login : ''
+    if (m) {
+      const plain = Buffer.from(m[1], 'base64').toString(), i = plain.indexOf(':')
+      const a = live(accounts.get(plain.slice(0, i).toLowerCase())), secret = plain.slice(i + 1)
+      if (i <= 0 || !a) return undefined
+      if (secret === a.password) return { account: a, by: 'password' }
+      const t = byToken(secret, a.login)
+      return t && live(t.account) ? t : undefined
+    }
+    const t = /^(?:token|bearer) (.+)$/i.exec(header ?? '')
+    const found = t ? byToken(t[1]) : undefined
+    return found && live(found.account) ? found : undefined
+  }
+  const pkce = (verifier: string) => createHash('sha256').update(verifier).digest('base64url')
+  const issue = (login: string) => {
+    const access = 'gto_' + randomBytes(20).toString('hex'), refresh = 'gtr_' + randomBytes(20).toString('hex')
+    oauthAccess.set(access, { login, expires: clock() + oauthTtl * 1000 })
+    oauthRefresh.set(refresh, login)
+    return { access_token: access, token_type: 'bearer', expires_in: oauthTtl, refresh_token: refresh }
+  }
+
+  /** Gitea's own side for accounts: the admin API, personal tokens, who a token is, and the OAuth app. */
+  const accountRoutes = (method: string, url: URL, headers: IncomingMessage['headers'], body: Buffer): [number, unknown, Record<string, string>?] | undefined => {
+    const path = url.pathname
+    const json = () => { try { return body.length ? JSON.parse(body.toString()) : {} } catch { return {} } }
+    let m
+    if (path === '/api/v1/admin/users' && method === 'POST') {
+      if (!opts.adminToken || headers.authorization !== 'token ' + opts.adminToken) return [401, { message: 'admin token required' }]
+      const b = json(), login = String(b.username ?? ''), email = String(b.email ?? '')
+      if (!login || !email || !b.password) return [422, { message: 'username, email and password are required' }]
+      if (accounts.has(login.toLowerCase())) return [422, { message: `user already exists [name: ${login}]` }]
+      if ([...accounts.values()].some(a => a.email.toLowerCase() === email.toLowerCase())) return [422, { message: `e-mail already in use [email: ${email}]` }]
+      const a: Account = { id: nextUid++, login, email, password: String(b.password), admin: false, active: true, tokens: new Map() }
+      accounts.set(login.toLowerCase(), a)
+      return [201, accountJson(a)]
+    }
+    if ((m = /^\/api\/v1\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)$/.exec(path)) && ['GET', 'PUT', 'DELETE'].includes(method)) {
+      if (!opts.adminToken || headers.authorization !== 'token ' + opts.adminToken) return [401, { message: 'admin token required' }]
+      if (`${m[1]}/${m[2]}`.toLowerCase() !== REPO) return [404, { message: 'repository not found' }]
+      const a = accounts.get(decodeURIComponent(m[3]).toLowerCase())
+      if (!a) return [404, { message: 'user not found' }]
+      const login = a.login.toLowerCase()
+      if (method === 'GET') return [writers.has(login) ? 204 : 404, undefined]
+      if (method === 'PUT') {
+        if (json().permission !== 'write') return [422, { message: 'only write permission in this fake' }]
+        writers.add(login)
+      } else writers.delete(login)
+      collaboratorChanges.push({ login: a.login, op: method === 'PUT' ? 'add' : 'remove', at: now() })
+      return [204, undefined]
+    }
+    if ((m = /^\/api\/v1\/admin\/users\/([^/]+)$/.exec(path)) && method === 'PATCH') {
+      if (!opts.adminToken || headers.authorization !== 'token ' + opts.adminToken) return [401, { message: 'admin token required' }]
+      const a = accounts.get(decodeURIComponent(m[1]).toLowerCase())
+      if (!a) return [404, { message: 'user not found' }]
+      const b = json()
+      passwordResets.push({ login: a.login, at: now() })
+      if (b.password) a.password = String(b.password)
+      return [200, accountJson(a)]
+    }
+    if ((m = /^\/api\/v1\/users\/([^/]+)\/tokens(?:\/([^/]+))?$/.exec(path))) {
+      const w = who(headers.authorization)
+      const a = accounts.get(decodeURIComponent(m[1]).toLowerCase())
+      // Gitea makes and deletes tokens only for Basic with the account's own password.
+      if (!a || w?.account !== a || w.by !== 'password' || !/^Basic /i.test(headers.authorization ?? '')) return [401, { message: 'unauthorized' }]
+      if (method === 'POST' && !m[2]) {
+        const b = json()
+        if (a.tokens.has(b.name)) return [422, { message: 'access token name has been used already' }]
+        const sha1 = randomBytes(20).toString('hex')
+        a.tokens.set(String(b.name), sha1)
+        return [201, { id: a.tokens.size, name: b.name, sha1, scopes: b.scopes }]
+      }
+      if (method === 'DELETE' && m[2]) return a.tokens.delete(decodeURIComponent(m[2])) ? [204, undefined] : [404, { message: 'token not found' }]
+      return [405, { message: 'method not allowed' }]
+    }
+    if (path === '/api/v1/user' && method === 'GET' && headers.authorization !== 'token ' + opts.pat) {
+      const w = who(headers.authorization)
+      return w && w.by !== 'password' ? [200, accountJson(w.account)] : [401, { message: 'token is required' }]
+    }
+    if (path === '/login/oauth/authorize' && method === 'GET') {
+      const q = url.searchParams, back = q.get('redirect_uri') ?? ''
+      if (!opts.oauth || q.get('client_id') !== opts.oauth.clientId) return [400, { message: 'unknown client_id' }]
+      if (!back || (redirectUri && back !== redirectUri)) return [400, { message: `redirect_uri ${back} is not registered (${redirectUri})` }]
+      if (q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge')) return [400, { message: 'code with PKCE S256 only' }]
+      if (!browser) return [401, { message: 'nobody is signed in to Gitea in this browser (POST /_e2e/browser)' }]
+      const to = new URL(back)
+      authorizations.push({ login: browser.login, denied: browser.deny, redirect_uri: back, at: now() })
+      if (browser.deny) to.searchParams.set('error', 'access_denied')
+      else {
+        const code = randomBytes(16).toString('hex')
+        codes.set(code, { login: browser.login, challenge: q.get('code_challenge')!, redirect: back, expires: clock() + 600e3 })
+        to.searchParams.set('code', code)
+      }
+      if (q.get('state')) to.searchParams.set('state', q.get('state')!)
+      return [302, undefined, { location: to.toString() }]
+    }
+    if (path === '/login/oauth/access_token' && method === 'POST') {
+      const ct = String(headers['content-type'] ?? '')
+      const f: Record<string, string> = ct.includes('json') ? json() : Object.fromEntries(new URLSearchParams(body.toString()))
+      if (!opts.oauth || f.client_id !== opts.oauth.clientId || f.client_secret !== opts.oauth.clientSecret) return [401, { error: 'unauthorized_client' }]
+      let login: string | undefined
+      if (f.grant_type === 'authorization_code') {
+        const c = codes.get(f.code ?? '')
+        codes.delete(f.code ?? '')
+        if (!c || c.expires < clock() || c.redirect !== f.redirect_uri || pkce(f.code_verifier ?? '') !== c.challenge) return [400, { error: 'invalid_grant' }]
+        login = c.login
+      } else if (f.grant_type === 'refresh_token') {
+        login = oauthRefresh.get(f.refresh_token ?? '')
+        oauthRefresh.delete(f.refresh_token ?? '')
+        if (!login) return [400, { error: 'invalid_grant' }]
+      } else return [400, { error: 'unsupported_grant_type' }]
+      if (!accounts.get(login)?.active) return [400, { error: 'invalid_grant' }]
+      return [200, issue(login)]
+    }
+    return undefined
   }
   let nextNumber = 1, nextReview = 1
   const now = () => new Date().toISOString()
@@ -199,7 +371,48 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     if (method === 'GET' && path === '/_e2e/state')
       return [200, { repo: { ...repoJson(), dir }, branches: await heads(), pulls: [...pulls.values()].map(prJson),
         reviews: reviews.map(reviewJson), webhooks, requests }]
-    if (method === 'GET' && path === '/_e2e/credentials') return [200, passwords]
+    if (method === 'GET' && path === '/_e2e/credentials') return [200, Object.fromEntries([...accounts.values()].map(a => [a.login, a.password]))]
+    if (method === 'POST' && path === '/_e2e/accounts') {
+      const login = String(b.login ?? '')
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(login)) return [422, { message: 'login is required' }]
+      if (accounts.has(login.toLowerCase())) return [422, { message: 'user already exists' }]
+      const a: Account = { id: nextUid++, login, email: b.email ?? `${login}@example.invalid`, password: b.password ?? randomUUID(),
+        admin: b.admin === true, active: b.active !== false, tokens: new Map() }
+      accounts.set(login.toLowerCase(), a)
+      return [201, { id: a.id, login: a.login, password: a.password }]
+    }
+    if (method === 'GET' && path === '/_e2e/accounts') {
+      const held = (login: string) => ({ access: [...oauthAccess.values()].filter(o => o.login === login && o.expires > clock()).length,
+        refresh: [...oauthRefresh.values()].filter(l => l === login).length })
+      return [200, { accounts: [...accounts.values()].map(a => ({ id: a.id, login: a.login, email: a.email, password: a.password, admin: a.admin, active: a.active,
+        write: writers.has(a.login.toLowerCase()), tokens: [...a.tokens.keys()], oauth: held(a.login.toLowerCase()) })), password_resets: passwordResets, authorizations, collaborator_changes: collaboratorChanges }]
+    }
+    if (method === 'POST' && path === '/_e2e/collaborators') {
+      const a = accounts.get(String(b.login ?? '').toLowerCase())
+      if (!a) return [404, { message: 'no such account' }]
+      if (b.write) writers.add(a.login.toLowerCase()); else writers.delete(a.login.toLowerCase())
+      return [200, { login: a.login, write: writers.has(a.login.toLowerCase()) }]
+    }
+    if (method === 'POST' && path === '/_e2e/browser') {
+      if (b.login == null) { browser = undefined; return [200, {}] }
+      const a = accounts.get(String(b.login).toLowerCase())
+      if (!a) return [404, { message: 'no such account' }]
+      browser = { login: a.login.toLowerCase(), deny: b.deny === true }
+      return [200, { login: a.login }]
+    }
+    if (method === 'POST' && path === '/_e2e/oauth/revoke') {
+      const login = String(b.login ?? '').toLowerCase()
+      for (const [t, o] of oauthAccess) if (o.login === login) oauthAccess.delete(t)
+      for (const [t, l] of oauthRefresh) if (l === login) oauthRefresh.delete(t)
+      return [200, {}]
+    }
+    if (method === 'POST' && path === '/_e2e/password') {
+      const a = accounts.get(String(b.login ?? '').toLowerCase())
+      if (!a || !b.password) return [404, { message: 'no such account, or no password' }]
+      a.password = String(b.password)
+      return [200, {}]
+    }
+    if (method === 'POST' && path === '/_e2e/clock') { skew += Number(b.advance_s ?? 0) * 1000; return [200, { now: new Date(clock()).toISOString() }] }
     if (method === 'POST' && path === '/_e2e/sync') return [200, { synced: await scan() }]
     if (method === 'POST' && path === '/_e2e/pulls') {
       const user = userOf(b.user), head = b.head, baseRef = b.base ?? 'main'
@@ -292,17 +505,25 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
         return send(code, v)
       }
       const auth = req.headers.authorization === 'token ' + opts.pat
-      const user = basicUser(req.headers.authorization)
-      const rec = { method: req.method ?? 'GET', path: url.pathname + url.search, status: 0, auth, user }
+      const w = auth ? undefined : who(req.headers.authorization)
+      const rec = { method: req.method ?? 'GET', path: url.pathname + url.search, status: 0, auth, user: w?.account.login ?? '', by: w?.by ?? '' }
       requests.push(rec)
       if (url.pathname.startsWith(`/${REPO}.git/`)) {
         const pushing = url.searchParams.get('service') === 'git-receive-pack' || url.pathname.endsWith('/git-receive-pack')
-        if (pushing && !user) {
+        if (pushing && !w) {
           res.setHeader('www-authenticate', 'Basic realm="Gitea"')
           return rec.status = send(401, { message: 'pushing needs a member\'s credentials' })
         }
+        if (pushing && !writers.has(w!.account.login.toLowerCase())) return rec.status = send(403, { message: 'User permission denied for writing.' })
         rec.status = await backend(req, res, url, body)
         return
+      }
+      const own = accountRoutes(req.method ?? 'GET', url, req.headers, body)
+      if (own) {
+        const [code, v, extra] = own
+        for (const [k, val] of Object.entries(extra ?? {})) res.setHeader(k, val)
+        if (code === 204 || code === 302) { res.statusCode = code; res.end(); return rec.status = code }
+        return rec.status = send(code, v)
       }
       if (url.pathname.startsWith('/api/v1/')) {
         if (!auth) return rec.status = send(401, { message: 'token is required' })
@@ -320,6 +541,8 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     url: base, dir, repo: REPO, repoId: REPO_ID,
     /** Where webhooks go: the project service's /v1/project/gitea/webhook. */
     setHook(url: string) { target = url },
+    /** The OAuth app's registered redirect URI (the board's Gitea callback), once its address is known. */
+    setRedirect(url: string) { redirectUri = url },
     async close() {
       clearInterval(watch)
       await scanning?.catch(() => {})

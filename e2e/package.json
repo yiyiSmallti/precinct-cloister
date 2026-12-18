@@ -40,7 +40,9 @@
     "web-board": "node web-board.ts",
     "bound-agents": "node bound-agents.ts",
     "c11": "node c11.ts",
-    "c12": "node c12.ts"
+    "c12": "node c12.ts",
+    "forge-binding": "node forge-binding.ts",
+    "forge-repo-write": "node forge-repo-write.ts"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.7",

@@ -11,21 +11,21 @@
 ## 第一次接入
 
 1. 在 Gitea 准备：
-   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用），权限范围要有 `write:admin`。
+   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用），权限范围要有 `write:admin`；要连廊按项目给仓库写权限（第 4 步），还要 `write:repository`。
    - 一个给项目服务读仓库的普通账号（不能是管理员，UID 大于 1）及其个人访问令牌 → `GITEA_BOT`、`GITEA_READONLY_PAT`。
    - 加密已存令牌的密钥：`openssl rand -base64 32` → `GITEA_TOKEN_KEY`。
 2. 按下面的表注册 OAuth 应用。
 3. 填 `deploy/compose/.env` 的 Gitea 一节：`GITEA_URL`、`GITEA_PUBLIC_URL` 以及上面几项；要用 Gitea 登录看板，再把 `CLOISTER_WEB_LOGIN_PROVIDER` 改成 `gitea`。`docker compose up -d` 生效。
-4. 在 Gitea 里给成员分配仓库权限；在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。
+4. 在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。成员的仓库写权限缺省由人在 Gitea 里给、成员离开后由人收回；要连廊代管，设 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true`：项目成员自动得到项目已绑定仓库的写权限，退出组织、设备全部被撤销或离开项目时收回，人在 Gitea 里原本给过的权限连廊不碰（[access 的说明](../services/access/README.md)）。站点自己另有写限制的（例如定制 Gitea 的 `XJR_HUMAN_WRITE_UIDS` 名单），成员还要由人加进去，开关管不到。
 5. 用到实例配置（成员 MCP、独立 Gitea MCP、仓库目录）时，用 `scripts/gitea-lookup` 查要填的数字 ID，见下文。
 
 ## 站点前置条件：成员要能写 Gitea
 
-连廊给成员的设备发 Gitea 凭据，但能不能写由 Gitea 决定。下面几条是站点自己的设置，连廊不改，也查不到，成员推送失败时先对照：
+连廊给成员的设备发 Gitea 凭据，但能不能写由 Gitea 决定。下面几条是站点自己的设置，连廊不改，成员推送失败时先对照：
 
-- **账号本身能写。** 有的站点改过 Gitea，只让名单里的账号做写操作。例如 xjrckj 的 Gitea 带「真人写操作」补丁，名单在 `app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS`（数字 UID，逗号分隔）。名单外的账号做任何写操作都是 403 `Site policy: read-only identity`：推送，也包括在自己名下建、删访问令牌，所以连廊给设备签令牌也会失败。连廊开的账号、成员自己的账号要推送，都要由站点管理员把它的 UID 加进名单，改完重启 Gitea。UID 在 Gitea 网页的账号页，或用 `scripts/gitea-lookup` 查。
-- **对仓库有写权限。** 仓库权限由人在 Gitea 里给（把成员加为协作者或加进有写权限的团队），成员离开后也由人收回。
-- **管理员令牌的权限范围。** `GITEA_ADMIN_TOKEN` 要有 `write:admin` 才能开户；只读的令牌开户会被拒。
+- **账号本身能写。** 有的站点改过 Gitea，只让名单里的账号做写操作。例如 xjrckj 的 Gitea 带「真人写操作」补丁，名单在 `app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS`（数字 UID，逗号分隔）。名单外的账号做任何写操作都是 403 `Site policy: read-only identity`：推送，也包括在自己名下建、删访问令牌，所以连廊给设备签令牌也会失败（连廊回 403 `forge_write_denied`，写明账号和 UID）。连廊开的账号、成员绑定的自己原有的账号要推送，都要由站点管理员把它的 UID 加进名单，改完重启 Gitea。UID 在 Gitea 网页的账号页，或用 `scripts/gitea-lookup` 查。
+- **对仓库有写权限。** 缺省由人在 Gitea 里给（把成员加为协作者或加进有写权限的团队），成员离开后也由人收回；站点打开 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true` 后由连廊按项目成员给和收回（见第 4 步）。
+- **管理员令牌的权限范围。** `GITEA_ADMIN_TOKEN` 要有 `write:admin` 才能开户；打开上面的开关还要 `write:repository`，否则加协作者会被拒。
 
 ## 要注册的 OAuth 应用
 
@@ -33,13 +33,14 @@
 
 | 应用 | 什么时候要 | 回调地址 | 填到哪里 |
 | --- | --- | --- | --- |
-| 看板登录 | 成员用 Gitea 账号登录网页看板（`CLOISTER_WEB_LOGIN_PROVIDER=gitea`） | `<入口>/v1/project/web/gitea/callback` | `CLOISTER_WEB_GITEA_CLIENT_ID`、`CLOISTER_WEB_GITEA_CLIENT_SECRET`（也可以用同名加 `_FILE` 指向文件） |
+| 看板登录 | 成员用 Gitea 账号登录网页看板（`CLOISTER_WEB_LOGIN_PROVIDER=gitea`）；成员在 Alcove 里绑定自己已有的 Gitea 账号也用它 | `<入口>/v1/project/web/gitea/callback` | `CLOISTER_WEB_GITEA_CLIENT_ID`、`CLOISTER_WEB_GITEA_CLIENT_SECRET`（也可以用同名加 `_FILE` 指向文件），project 和 access 都要 |
 | 独立 Gitea MCP | 部署了 `services/gitea-mcp`，让成员的 Agent 以本人身份读写 Gitea | `<入口>/gitea-mcp/oauth/callback` | 该服务 `/secret` 目录下的 `oauth-client-id`、`oauth-client-secret`，见[它的说明](../services/gitea-mcp/README.md) |
 
 不需要另注册的：
 
 - 成员 MCP（`services/cloister-mcp`）走看板的登录，没有自己的 Gitea 应用。
-- 成员设备拿 Gitea 令牌由 access 用管理员令牌直接签发，不走 OAuth。
+- 成员设备的 Gitea 账号绑定：access 复用看板登录那个应用，看板回调把绑定流程的 state（`gfb_` 开头）转给 access，所以不用在 Gitea 里再登记回调；只要把看板应用的 client id 和 secret 也交给 access（同名变量，或 `CLOISTER_GITEA_OAUTH_CLIENT_ID/_SECRET`）。没开看板 Gitea 登录的站点也一样注册这个应用，回调照填，看板只转交绑定。
+- 连廊给成员开的账号，设备令牌由 access 用该账号的密码签发，不走 OAuth；连廊不重设任何人的密码，也不按登录名认领已有账号（[access 的说明](../services/access/README.md)）。
 - 旧版本的「代码集成」应用（回调 `/v1/project/gitea/oauth/callback`）已经不用了，现在这两个接口只会提示要在 Gitea 网页里由本人操作。
 
 ## Gitea 地址的 8 个设置
