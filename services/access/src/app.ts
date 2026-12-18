@@ -379,14 +379,15 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       if (enrollment) {
         // The member exists already; an enrollment never creates or renames one.
       } else if (directoryInvite) {
-        // A delegated invite registers a new account, or joins an existing active account that already existed before
-        // the invite was created and has no approved device yet (never allowing a case-collision or race takeover).
-        const existing = (await c.query(`SELECT u.org_user_id, u.left_at,
+        // A delegated invite registers a new account, or joins an existing account (active, or one that has left and
+        // rejoins below) that already existed before the invite was created and has no approved device yet (never
+        // allowing a case-collision or race takeover).
+        const existing = (await c.query(`SELECT u.org_user_id,
             u.created_at < $2::timestamptz AS existed_before,
             EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved') AS has_device
           FROM users u WHERE lower(u.org_user_id) = lower($1) LIMIT 1`, [member.userid, inviteCreatedAt])).rows[0]
         if (existing) {
-          const ok = existing.org_user_id === member.userid && existing.left_at === null && !existing.has_device && existing.existed_before
+          const ok = existing.org_user_id === member.userid && !existing.has_device && existing.existed_before
           if (!ok) throw new HttpError(401, 'unauthorized', INVITE_REFUSED)
         } else {
           const created = await c.query(`INSERT INTO users(org_user_id, display_name, department)

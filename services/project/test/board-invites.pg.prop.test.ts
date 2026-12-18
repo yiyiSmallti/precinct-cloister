@@ -78,7 +78,7 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
   const cand1 = await call('GET', '/v1/project/web/directory/members?invitable=1', boss)
   assert.equal(cand1.statusCode, 200, cand1.body)
   const members1 = JSON.parse(cand1.body).members
-  assert.deepEqual(members1, [{ org_user_id: 'webonly', display_name: '网页成员', department: '产品', has_open_invite: false }])
+  assert.deepEqual(members1, [{ org_user_id: 'webonly', display_name: '网页成员', department: '产品', has_open_invite: false, has_left: false }])
   assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'WEBONLY', display_name: '大小写冲突' })).statusCode, 409)
   assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'plain', display_name: '已有设备' })).statusCode, 409)
   const existingInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'webonly', display_name: '网页成员', department: '产品' })
@@ -146,4 +146,33 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
     payload: new URLSearchParams({ invite: raceId, csrf: raceCsrf! }).toString()
   })
   assert.equal(racePick.statusCode, 409)
+
+  // A removed member (every device revoked with the departure) is listed again and can be invited back under the same
+  // account: the join waits for the earlier membership's cleanup, then reactivates the account with a pending device.
+  const removed = await access.inject({ method: 'POST', url: '/v1/admin/users/plain/remove', headers: { authorization: 'Bearer adm' } })
+  assert.equal(removed.statusCode, 200, removed.body)
+  const left = (await call('GET', '/v1/project/web/directory/members?invitable=1', boss)).json().members
+    .find((m: any) => m.org_user_id === 'plain')
+  assert.deepEqual(left, { org_user_id: 'plain', display_name: 'plain', department: '', has_open_invite: false, has_left: true })
+  const backInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'plain', display_name: 'plain' })
+  assert.equal(backInv.statusCode, 201, backInv.body)
+  const backId = backInv.json().invite_id
+  const backPage = await access.inject({ method: 'GET', url: `/v1/access/directory/pickup?invite=${backId}`, headers: boss })
+  const backPick = await access.inject({
+    method: 'POST', url: '/v1/access/directory/pickup',
+    headers: { ...boss, origin: BOARD, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ invite: backId, csrf: /name="csrf" value="([^"]+)"/.exec(backPage.body)![1] }).toString()
+  })
+  assert.equal(backPick.statusCode, 200, backPick.body)
+  const backCode = /<code>([A-Z0-9]{4}(?:-[A-Z0-9]{4}){4})<\/code>/.exec(backPick.body)![1]
+  const rejoin = () => access.inject({ method: 'POST', url: '/v1/access/join', payload: { invite_code: backCode, device: { name: 'plain-mac', platform: 'macos' } } })
+  assert.equal((await rejoin()).statusCode, 409, 'the join waits until the earlier membership is cleared')
+  await t.db.query("UPDATE leave_jobs SET state = 'done', done_at = now() WHERE org_user_id = 'plain'")
+  const back = await rejoin()
+  assert.equal(back.statusCode, 200, back.body)
+  assert.equal(back.json().org_user_id, 'plain')
+  assert.equal((await t.db.query("SELECT left_at FROM users WHERE org_user_id = 'plain'")).rows[0].left_at, null)
+  const backApprove = await call('POST', `/v1/project/web/directory/invites/${backId}/approve`, boss)
+  assert.equal(backApprove.statusCode, 200, backApprove.body)
+  assert.equal((await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'plain', display_name: 'plain' })).statusCode, 409)
 })
