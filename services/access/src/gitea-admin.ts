@@ -1,5 +1,6 @@
 // Gitea administration through the admin API: creating a member's account, and the per-device access tokens Alcove
-// uses for git (API 1.15.0). Shared by access (invite joins, forge credentials) and project (WeCom web sign-in).
+// uses for git (API 1.15.0); Cloister never resets a member's Gitea password. Shared by access (invite joins, forge
+// credentials) and project (WeCom web sign-in).
 import { randomBytes } from 'node:crypto'
 import { sha256 } from './crypto.ts'
 
@@ -70,18 +71,23 @@ async function createOne(cfg: GiteaProvisionConfig, username: string, fullName: 
   return { status: res.status, text: await res.text().catch(() => '') }
 }
 
+/** Gitea already has an account by this name or e-mail address, and no suffixed name was allowed. */
+export class GiteaNameTaken extends Error {}
+
 /**
  * Creates a brand-new Gitea account for a member.
- * Never adopts a pre-existing Gitea account on username/email collision; retries once with a deterministic suffix.
+ * Never adopts a pre-existing Gitea account on username/email collision: with `suffix` (the default) it retries once
+ * with a deterministic suffix, without it the collision is a GiteaNameTaken (the account may be the member's own).
  */
 export async function provisionGiteaAccount(
   cfg: GiteaProvisionConfig,
-  input: { wecomUserId: string; name: string; email?: string }
+  input: { wecomUserId: string; name: string; email?: string; suffix?: boolean }
 ): Promise<ProvisionedGiteaUser> {
   const baseUsername = normalizeGiteaUsername(input.wecomUserId)
   const primaryEmail = input.email && VALID_EMAIL.test(input.email) ? input.email : `${baseUsername}@${cfg.emailDomain}`
   const first = await createOne(cfg, baseUsername, input.name, primaryEmail)
   if (first.user) return first.user
+  if (first.status === 422 && input.suffix === false) throw new GiteaNameTaken(`Gitea has an account named ${baseUsername} (or with its e-mail address): ${first.text ?? ''}`)
   if (first.status === 422) {
     const altUsername = suffixedUsername(baseUsername, input.wecomUserId)
     const altEmail = `${altUsername}@${cfg.emailDomain}`
@@ -90,17 +96,6 @@ export async function provisionGiteaAccount(
     throw new Error(`Gitea admin user creation failed (${second.status}): ${second.text ?? ''}`)
   }
   throw new Error(`Gitea admin user creation failed (${first.status}): ${first.text ?? ''}`)
-}
-
-/** Sets a new random password on an account Cloister created (one whose password was not kept). */
-export async function resetGiteaPassword(cfg: Pick<GiteaProvisionConfig, 'apiUrl' | 'adminToken'>, login: string): Promise<string> {
-  const password = newGiteaPassword()
-  const res = await fetch(`${cfg.apiUrl}/api/v1/admin/users/${encodeURIComponent(login)}`, {
-    method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(12000), headers: admin(cfg),
-    body: JSON.stringify({ login_name: login, source_id: 0, password, must_change_password: false })
-  })
-  if (!res.ok) throw new Error(`Gitea password reset failed (${res.status}): ${await res.text().catch(() => '')}`)
-  return password
 }
 
 export class GiteaAuthError extends Error {}

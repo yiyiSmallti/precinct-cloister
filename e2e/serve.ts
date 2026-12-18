@@ -46,6 +46,13 @@
 //   CLOISTER_E2E_DATABASE_URL    this run's database, for drivers that assert on state no API shows (project_outbox)
 // B is a project member before B ever joins (their users row is made here; joining fills in the rest). Gitea logins:
 // GITEA_USER_MAP {lisi: alice, <B>: bob}, so a review by alice on the PR's head counts as A's.
+// CLOISTER_E2E_FORGE=1 gives members Gitea accounts through access (API 1.15.0/1.16.0; forge-binding.ts): the fake
+// Gitea (started for this if CLOISTER_E2E_GITEA is not set) keeps accounts, personal tokens and an OAuth app, and
+// access makes accounts (CLOISTER_WECOM_AUTO_PROVISION) and binds the ones members have through that app, whose
+// callback is the board's (the project service hands binding states on to access). Then the variables file also has
+// CLOISTER_E2E_FORGE=1, CLOISTER_E2E_GITEA and CLOISTER_E2E_REPO; a driver makes accounts, signs the member's browser
+// in and grants write permission on acme/app with the fake's control endpoints (fake-gitea.ts: /_e2e/accounts,
+// /_e2e/browser, /_e2e/collaborators).
 // Once every service is healthy it writes the variables those tests read to <env-file> as `export NAME='value'`
 // lines (written to a temporary name and renamed, so a driver waiting for the file never reads half of it), then
 // waits for SIGTERM or SIGINT, stops the services and drops its database.
@@ -160,10 +167,20 @@ if (process.env.CLOISTER_E2E_ENGINE === '1') {
 
 const sandbox = process.env.CLOISTER_E2E_SANDBOX === '1'
 // The project service reads the integration at start, so the fake Gitea comes first; webhooks go to it once it is up.
-let projectEnv: Record<string, string> | undefined
-if (process.env.CLOISTER_E2E_GITEA === '1') {
-  const tokenKey = randomBytes(32).toString('base64'), pat = 'e2e-reader-' + randomBytes(16).toString('hex')
-  gitea = await startFakeGitea({ tokenKey, pat, routes: { 'POST /_e2e/creator-token': async () => ({ token: await creatorToken() }) } })
+let projectEnv: Record<string, string> | undefined, accessEnv: Record<string, string> | undefined
+const forge = process.env.CLOISTER_E2E_FORGE === '1'
+const forgeAdmin = 'e2e-gitea-admin-' + randomBytes(12).toString('hex')
+const forgeApp = { clientId: 'e2e-board-' + randomBytes(6).toString('hex'), clientSecret: randomBytes(24).toString('hex') }
+const tokenKey = randomBytes(32).toString('base64'), pat = 'e2e-reader-' + randomBytes(16).toString('hex')
+if (process.env.CLOISTER_E2E_GITEA === '1' || forge) {
+  gitea = await startFakeGitea({ tokenKey, pat, routes: { 'POST /_e2e/creator-token': async () => ({ token: await creatorToken() }) },
+    ...forge ? { adminToken: forgeAdmin, oauth: forgeApp } : {} })
+}
+if (gitea && forge) accessEnv = {
+  GITEA_ADMIN_TOKEN: forgeAdmin, CLOISTER_GITEA_ADMIN_URL: gitea.url, CLOISTER_GITEA_PUBLIC_URL: gitea.url, CLOISTER_WECOM_AUTO_PROVISION: 'true',
+  CLOISTER_GITEA_OAUTH_CLIENT_ID: forgeApp.clientId, CLOISTER_GITEA_OAUTH_CLIENT_SECRET: forgeApp.clientSecret
+}
+if (gitea && process.env.CLOISTER_E2E_GITEA === '1') {
   projectEnv = {
     GITEA_URL: gitea.url, GITEA_PUBLIC_URL: gitea.url, GITEA_BOT: 'cloister-bot', GITEA_BOT_UID: '7', GITEA_READONLY_PAT: pat, GITEA_TOKEN_KEY: tokenKey,
     GITEA_USER_MAP: JSON.stringify({ [CREATOR]: GITEA_USERS.alice.login, [USER]: GITEA_USERS.bob.login })
@@ -180,8 +197,9 @@ const creatorToken = () => refreshing = refreshing.catch(() => '').then(async ()
 try {
   env = await startCloud('serve', {
     bothost: true, project: true, sandbox, fakeOrch: true, fastPresence: true,
-    members: [{ userid: USER, name: '张三', department: [2] }, ...gitea ? [{ userid: CREATOR, name: '李四', department: [2] }] : []],
+    members: [{ userid: USER, name: '张三', department: [2] }, ...projectEnv ? [{ userid: CREATOR, name: '李四', department: [2] }] : []],
     ...projectEnv ? { projectEnv } : {},
+    ...accessEnv ? { accessEnv } : {},
     gatewayUrl: process.env.CLOISTER_E2E_GATEWAY_URL || undefined,
     // A caller that needs the member's cloud engine gone between turns (CLOISTER_DAILY_IDLE_S, default 300).
     ...process.env.CLOISTER_E2E_DAILY_IDLE_S ? { bothostEnv: { CLOISTER_DAILY_IDLE_S: process.env.CLOISTER_E2E_DAILY_IDLE_S } } : {}
@@ -196,7 +214,11 @@ if (asked) await stop(0)
 // written (a folder that is not there, no permission) would otherwise leave the services and the database behind.
 try {
   let app: Record<string, string> = {}
-  if (gitea) {
+  if (gitea && forge) {
+    gitea.setRedirect(`${env.project}/v1/project/web/gitea/callback`)
+    app = { CLOISTER_E2E_FORGE: '1', CLOISTER_E2E_GITEA: gitea.url, CLOISTER_E2E_REPO: gitea.repo }
+  }
+  if (gitea && projectEnv) {
     gitea.setHook(`${env.project}/v1/project/gitea/webhook`)
     // A joins with a device of their own (the WeCom sign-in below is B's from then on), creates the project, makes B a
     // member and the operator binds acme/app to it, as Gitea knows it (upstream id), with A as its reviewer.
@@ -212,7 +234,7 @@ try {
       if (added.status !== 200) throw new Error(`adding ${USER} to project app: ${added.status} ${added.bytes}`)
       await db.query('INSERT INTO project_repos(project_id, repo, upstream_id, reviewer) VALUES ($1, $2, $3, $4)', [created.json.id, gitea.repo, gitea.repoId, CREATOR])
     } finally { await db.end() }
-    app = { CLOISTER_E2E_GITEA: gitea.url, CLOISTER_E2E_REPO: gitea.repo, CLOISTER_E2E_REPO_DIR: gitea.dir, CLOISTER_E2E_APP_PROJECT: created.json.id,
+    app = { ...app, CLOISTER_E2E_GITEA: gitea.url, CLOISTER_E2E_REPO: gitea.repo, CLOISTER_E2E_REPO_DIR: gitea.dir, CLOISTER_E2E_APP_PROJECT: created.json.id,
       CLOISTER_E2E_CREATOR_ID: CREATOR, CLOISTER_E2E_CREATOR_TOKEN: a.token, CLOISTER_E2E_MEMBER_ID: USER, CLOISTER_E2E_DATABASE_URL: env.databaseUrl }
   }
   // The fake WeCom signs in this member for every authorize round trip the driver makes.
