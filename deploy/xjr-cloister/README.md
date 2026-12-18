@@ -55,9 +55,13 @@ Nginx 部署使用 `/srv/cloister/install-nginx.sh < cloister.conf`。脚本先�
 
 公网验收运行 `python3 -B verify.py`。从 SSH 以 root 运行 `verify.py --loopback` 可验证四个健康端点及带令牌的 Access 管理读操作，脚本仅打印状态。网页登录、Gitea 仓库绑定及 MCP 派工由主会话验证。
 
+## 实例配置升级
+
+站点使用现有成员映射文件、现有 Gitea 权限库、原收件端签名公钥和发布来源。站点配置保留原有真人、CI、审查和 Project 只读账号。仓库目录字段在该站点省略，以沿用已安装的仓库委派。WireGuard、备用 SSH 和代理地址仍由站点维护。首次发布实例配置改动前，先从已审查的版本运行[受信更新器安装流程](update/README.md)，以便站点构建启用指定的实例配置并在客户端包中生成公开的实例信息。实例配置各字段见[连接自己的 Gitea、配置成员和仓库权限](../../docs/instance-configuration.md)。
+
 ## 云执行状态
 
-当前上线五个基础服务。Bothost 跑真实服务，Orchestrator 和 worker 保持停用。此版本 worker 收到业务签名的短期 JWT，而现有 Gatehouse Cloister 适配器调用的 Access resolver 只接受已登记的设备网关令牌。这套部署还需要可以核验 worker JWT 并实施租户模型策略的真实 Gatehouse，以及经过 containerd 实测的 worker rootfs。启动环境没有加入 fake，不使用宿主进程执行 agent 任务。
+当前上线五个基础服务。Bothost 跑真实服务，Orchestrator 和 worker 保持停用。Access 的 `/v1/gateway/resolve` 先用业务签名公钥核验云端令牌（worker 和云端日常 bot 拿到的 `gateway.token`，业务签名的短期 JWT），核验不通过再按已登记的设备网关令牌查找；本部署已给 Access 挂了业务公钥，所以 resolver 这一侧已经能解析 worker 的令牌。启用云执行还缺：接入组织鉴权与审计、能实施租户模型策略的真实 Gatehouse，以及经过 containerd 实测的 worker rootfs。启动环境没有加入 fake，不使用宿主进程执行 agent 任务。
 
 ## 成员桌面收件端
 

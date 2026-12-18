@@ -10,7 +10,7 @@ DATABASE_URL=postgres://... CLOISTER_BLOB_DIR=/var/lib/cloister/blobs \
 CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 ```
 
-与 access 共用一个 Postgres 库：启动时先执行 access 的迁移（幂等，两个服务谁先起谁执行），再执行本服务的 `migrations/`。单机部署见 [`deploy/compose`](../../deploy/compose/docker-compose.yml)。
+与 access 共用一个 Postgres 库：启动时先执行 access 的迁移（幂等，两个服务谁先起谁执行），再执行本服务的 `migrations/`。单机部署见 [`deploy/compose`](../../deploy/compose/README.md)。
 
 | 变量 | 说明 |
 | --- | --- |

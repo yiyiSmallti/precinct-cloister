@@ -11,7 +11,7 @@ SANDBOX_ROOTFS=/var/lib/cloister/rootfs CLOISTER_SYNC_URL=http://sync:8081 \
 GATEHOUSE_URL=http://gatehouse:8787 CLOISTER_API_URL=http://access:8080 ./orchestrator
 ```
 
-需要 root（创建容器、chown 工作区）和一个 containerd。与 access、sync 共用 Postgres，迁移文件以 `200_` 开头。
+需要 root（创建容器、chown 工作区）和一个 containerd。与 access、sync 共用 Postgres，迁移文件以 `200_` 开头。单机部署里它是可选的，用 `docker compose --profile cloud` 启动，见 [`deploy/compose`](../../deploy/compose/README.md#云端沙盒可选)；没开它时，compose 也会先执行这些迁移，因为 bothost、project、watchdog 要读任务表。
 
 | 变量 | 说明 |
 | --- | --- |

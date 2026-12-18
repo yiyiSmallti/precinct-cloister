@@ -10,7 +10,7 @@ DATABASE_URL=postgres://... CLOISTER_SERVICE_TOKEN=... \
 CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_BOTHOST_URL=http://bothost:8083 npm run watchdog
 ```
 
-与其它服务共用一个 Postgres 库，迁移文件以 `400_` 开头。只读 orchestrator 的 `tasks` 与 `task_events`、sync 的 `bot_changes`、bothost 的 `bot_instances` 与 `device_presence`，写 `audit` 和自己的表。可以起多个副本。
+单机部署见 [`deploy/compose`](../../deploy/compose/README.md)（不开云端沙盒时，对 orchestrator 的健康探测一直是 down）。与其它服务共用一个 Postgres 库，迁移文件以 `400_` 开头。只读 orchestrator 的 `tasks` 与 `task_events`、sync 的 `bot_changes`、bothost 的 `bot_instances` 与 `device_presence`，写 `audit` 和自己的表。可以起多个副本。
 
 | 变量 | 说明 |
 | --- | --- |

@@ -1,6 +1,68 @@
-# 部署到另一套 Gitea
+# 连接自己的 Gitea、配置成员和仓库权限
 
-为每个站点准备一份版本为 1 的 JSON。Project、成员 MCP 和独立 Gitea MCP 可以只读挂载同一份文件到 `/etc/cloister/instance.json`。直接运行源码时设置 `CLOISTER_INSTANCE_FILE` 为绝对路径。配置在启动时读取。可参考[另一套账号和仓库的示例](../services/gitea-mcp/test/second-instance.json)与[xjrckj 实例配置](../deploy/xjr-cloister/instance.json)。
+本页说明怎样把组织服务端接到自己的 Gitea：成员的 Gitea 账号怎么来、看板怎么用 Gitea 登录、项目怎么绑定仓库，以及成员 MCP、独立 Gitea MCP 用的实例配置。部署本身见[单机部署](../deploy/compose/README.md)。
+
+## 成员和 Gitea 账号怎么对上
+
+主路径是**数据库映射 + 自动开户**：配了 Gitea 管理员令牌（`GITEA_ADMIN_TOKEN`）并打开 `CLOISTER_WECOM_AUTO_PROVISION=true` 后，成员加入组织时服务端自动给他开一个 Gitea 账号，把「Gitea UID ↔ 成员」记在数据库里。看板的 Gitea 登录、项目里认领 PR 作者、给成员设备发 Gitea 令牌，都按这份映射找人。开户失败不影响加入，后台会退避重试。
+
+静态 JSON（`CLOISTER_WEB_GITEA_MEMBERS` / `CLOISTER_WEB_GITEA_MEMBERS_FILE`，或实例配置里的 `boardMembers`）只做**覆盖**：成员已有 Gitea 账号、不想自动开户，或要纠正某个映射时才写。同一个 UID 或同一个成员两边都有时，以静态 JSON 为准。没有要覆盖的就填 `{}`。
+
+## 第一次接入
+
+1. 在 Gitea 准备：
+   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用）。
+   - 一个给项目服务读仓库的普通账号（不能是管理员，UID 大于 1）及其个人访问令牌 → `GITEA_BOT`、`GITEA_READONLY_PAT`。
+   - 加密已存令牌的密钥：`openssl rand -base64 32` → `GITEA_TOKEN_KEY`。
+2. 按下面的表注册 OAuth 应用。
+3. 填 `deploy/compose/.env` 的 Gitea 一节：`GITEA_URL`、`GITEA_PUBLIC_URL` 以及上面几项；要用 Gitea 登录看板，再把 `CLOISTER_WEB_LOGIN_PROVIDER` 改成 `gitea`。`docker compose up -d` 生效。
+4. 在 Gitea 里给成员分配仓库权限；在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。
+5. 用到实例配置（成员 MCP、独立 Gitea MCP、仓库目录）时，用 `scripts/gitea-lookup` 查要填的数字 ID，见下文。
+
+## 要注册的 OAuth 应用
+
+在 Gitea「站点管理 → 应用」或某个管理账号的「设置 → 应用 → OAuth2 应用」里注册。`<入口>` 是 `CLOISTER_PUBLIC_URL`（实例配置里的 `publicOrigin`）。
+
+| 应用 | 什么时候要 | 回调地址 | 填到哪里 |
+| --- | --- | --- | --- |
+| 看板登录 | 成员用 Gitea 账号登录网页看板（`CLOISTER_WEB_LOGIN_PROVIDER=gitea`） | `<入口>/v1/project/web/gitea/callback` | `CLOISTER_WEB_GITEA_CLIENT_ID`、`CLOISTER_WEB_GITEA_CLIENT_SECRET`（也可以用同名加 `_FILE` 指向文件） |
+| 独立 Gitea MCP | 部署了 `services/gitea-mcp`，让成员的 Agent 以本人身份读写 Gitea | `<入口>/gitea-mcp/oauth/callback` | 该服务 `/secret` 目录下的 `oauth-client-id`、`oauth-client-secret`，见[它的说明](../services/gitea-mcp/README.md) |
+
+不需要另注册的：
+
+- 成员 MCP（`services/cloister-mcp`）走看板的登录，没有自己的 Gitea 应用。
+- 成员设备拿 Gitea 令牌由 access 用管理员令牌直接签发，不走 OAuth。
+- 旧版本的「代码集成」应用（回调 `/v1/project/gitea/oauth/callback`）已经不用了，现在这两个接口只会提示要在 Gitea 网页里由本人操作。
+
+## Gitea 地址的 8 个设置
+
+一套 Gitea 通常只有两个地址：服务端访问的（可以是内网）和成员浏览器访问的（可以带 `/gitea` 这样的路径）。**推荐只填 `GITEA_URL` 和 `GITEA_PUBLIC_URL` 两项**：单机部署的 compose 会把它们交给 access 和 project，其余几项按下表的缺省顺序自动取到。用实例配置时，`gitea.apiUrl`、`gitea.webUrl` 填同样的两个值。只有某个服务要走不同的路由时，才单独设别的项。
+
+| 设置 | 谁读 | 用途 | 不设时取 |
+| --- | --- | --- | --- |
+| `GITEA_URL` | project；access 兜底 | 服务端调 Gitea API（项目只读集成、同步 PR 和评审）。设了它就打开项目的 Gitea 集成，同时必须配 `GITEA_BOT`、`GITEA_READONLY_PAT`、`GITEA_TOKEN_KEY` | 实例配置的 `gitea.apiUrl` |
+| `GITEA_PUBLIC_URL` | project；access 兜底 | 给浏览器的 Gitea 地址：项目「接入仓库」里的地址、交付里的链接 | 实例配置的 `gitea.webUrl` |
+| `CLOISTER_WEB_GITEA_URL` | project（看板 Gitea 登录）；access 兜底 | 看板登录时浏览器跳去授权的地址 | 实例配置的 `gitea.webUrl` |
+| `CLOISTER_WEB_GITEA_API_URL` | project（看板 Gitea 登录、登录时开户）；access 兜底 | 看板登录时服务端换令牌、查身份 | `gitea.apiUrl`，再取 `CLOISTER_WEB_GITEA_URL` |
+| `CLOISTER_GITEA_ADMIN_URL` | access | 开户、给设备发令牌时调的 API | `CLOISTER_WEB_GITEA_API_URL`，再取 `GITEA_URL` |
+| `CLOISTER_GITEA_PUBLIC_URL` | access | 发给成员设备的 git 地址 | `CLOISTER_WEB_GITEA_URL`、`GITEA_PUBLIC_URL`，最后取上一项 |
+| `gitea.apiUrl` | 实例配置：project、成员 MCP、独立 Gitea MCP | 服务端调 Gitea API，填根地址，代码自己加 `/api/v1` | — |
+| `gitea.webUrl` | 实例配置：同上 | 浏览器和本机 tea 访问 Gitea 的地址；两个 MCP 的状态库按它和 `publicOrigin` 绑定本站 | — |
+
+## 查 UID 和仓库 ID：scripts/gitea-lookup
+
+实例配置和协作者设置要填 Gitea 的数字 ID。仓库根目录下的 `scripts/gitea-lookup`（需要 `sh` 和 `curl`）：
+
+```sh
+GITEA_URL=https://git.example.com scripts/gitea-lookup user member-a     # uid=…
+GITEA_URL=https://git.example.com scripts/gitea-lookup repo team/app     # id=…  owner_uid=…
+```
+
+私有仓库或对匿名隐藏的用户，再设 `GITEA_TOKEN`（任意能读到它的令牌），令牌经标准输入交给 curl，不出现在命令行里。
+
+## 实例配置（成员 MCP、独立 Gitea MCP、仓库目录）
+
+为每个站点准备一份版本为 1 的 JSON。Project、成员 MCP 和独立 Gitea MCP 可以只读挂载同一份文件到 `/etc/cloister/instance.json`。直接运行源码时设置 `CLOISTER_INSTANCE_FILE` 为绝对路径。配置在启动时读取。可参考[另一套账号和仓库的示例](../services/gitea-mcp/test/second-instance.json)。
 
 | 配置 | 如何填写 |
 | --- | --- |
@@ -8,25 +70,20 @@
 | `projectUrl`、`accessUrl`、`gitea.apiUrl` | 从 MCP 进程可达的后端地址。Gitea 填服务根路径，代码会追加 `/api/v1`。容器部署时使用容器能访问的地址。 |
 | `trustedHttpOrigins` | 后端地址默认使用 HTTPS 或回环 HTTP。若上游在受信任的容器网络或加密隧道内使用 HTTP，逐一填写允许携带凭据的源，如 `["http://project:8085"]`。 |
 | `gitea.webUrl` | 用户用浏览器和本机 tea 访问 Gitea 的地址，可包含 `/gitea` 等前缀。 |
-| `boardMembers` | Gitea 数字 UID 到连廊成员 ID 的映射，例如 `{"101":"member-a","110":"member-b","111":"member-c"}`。已有部署可以继续用 `CLOISTER_WEB_GITEA_MEMBERS_FILE`。成员审批策略独立生效。 |
-| `gitea.humans` | 允许以真人身份操作 Git 的成员，逐项填写连廊成员 ID、Gitea 登录名和数字 UID。拥有看板账号的成员可只使用看板和派单。仅在明确准许站点管理员用本人 OAuth 授权时设置 `allowAdminOAuth: true`。 |
+| `boardMembers` | Gitea 数字 UID 到成员 ID 的静态覆盖，例如 `{"101":"member-a","110":"member-b"}`。和 `CLOISTER_WEB_GITEA_MEMBERS_FILE` 作用相同，只在要覆盖数据库映射时写。成员审批策略独立生效。 |
+| `gitea.humans` | 允许以真人身份操作 Git 的成员，逐项填写成员 ID、Gitea 登录名和数字 UID。拥有看板账号的成员可只使用看板和派单。仅在明确准许站点管理员用本人 OAuth 授权时设置 `allowAdminOAuth: true`。 |
 | `gitea.readerIds`、`reviewer`、`ci`、`projectReader` | 读取身份的 UID 列表、审查和 CI 账号的登录名与 UID。启用 Project 的 Gitea 只读集成时配置 `projectReader` 并提供该账号的只读凭据。 |
-| `gitea.repositories` | 新实例填写仓库全名、仓库 ID、所有者 UID 和可写的连廊成员 `writers`。配置此列表后以该目录为准。空列表拒绝所有仓库，即使旧授权表里有记录。 |
+| `gitea.repositories` | 新实例填写仓库全名、仓库 ID、所有者 UID 和可写的成员 `writers`（ID 用 `scripts/gitea-lookup repo` 查）。配置此列表后以该目录为准。空列表拒绝所有仓库，即使旧授权表里有记录。 |
 | `gitea.botRepositories` | 为指定仓库启用审查评论 `review` 或特定 CI 状态名 `ciContext`。目录项也要匹配仓库和所有者 ID。 |
 | `receiver` | 提供桌面自动更新时，填写发布仓库 `repo` 及 Ed25519 验签公钥 `publicKey`。客户端安装包只携带本站公开地址和更新信任信息。 |
 
-1. 在自己的 Gitea 注册看板 OAuth 应用，回调填 `<publicOrigin>/v1/project/web/gitea/callback`。设置 `CLOISTER_WEB_LOGIN_PROVIDER=gitea`，用 `CLOISTER_WEB_GITEA_CLIENT_ID_FILE` 和 `CLOISTER_WEB_GITEA_CLIENT_SECRET_FILE` 提供应用凭据。独立 Gitea MCP 有自己的 OAuth 应用和状态存储，见[该服务说明](../services/gitea-mcp/README.md)。
-2. 在 Gitea 分配实际仓库权限，在连廊将仓库绑定到项目，并为需要 Git 工具的项目负责人配置 `CLOISTER_MCP_FORGE_GRANTS_FILE` 中的只读委派。成员 MCP 在每次请求时核对项目角色、委派和仓库。写操作返回 `pending_user_write`，由成员本机已登录的 tea 以本人身份提交。[Git 委派和 MCP 部署](../services/cloister-mcp/README.md)
-3. 新站点优先用通用镜像和只读挂载。成员 MCP 的 [Compose 文件](../services/cloister-mcp/compose.yaml) 也会按本站资源地址执行健康检查。各站点独立提供数据库、OAuth 密钥、PAT 和签名私钥。实例 JSON 只存非机密配置。
-4. 发布本站桌面收件端时执行 `python3 deploy/xjr-cloister/package-receivers.py --instance-file /etc/cloister/instance.json cloister-agent-clients.tar.gz`，并使用与配置公钥配对的签名密钥发布。填好本站 MCP 地址、收件包与验签配置后，看板才提供让 Agent 自动下载的安装说明。只配置普通包时，已授权的下载 API 仍可用。现有绑定按原站点更新。[桌面收件端说明](../services/agent-inbox/README.md)
+1. 在 Gitea 分配实际仓库权限，在看板将仓库绑定到项目，并为需要 Git 工具的项目负责人配置 `CLOISTER_MCP_FORGE_GRANTS_FILE` 中的只读委派。成员 MCP 在每次请求时核对项目角色、委派和仓库。写操作返回 `pending_user_write`，由成员本机已登录的 tea 以本人身份提交。[Git 委派和 MCP 部署](../services/cloister-mcp/README.md)
+2. 新站点优先用通用镜像和只读挂载。成员 MCP 的 [Compose 文件](../services/cloister-mcp/compose.yaml) 也会按本站资源地址执行健康检查。各站点独立提供数据库、OAuth 密钥、PAT 和签名私钥。实例 JSON 只存非机密配置。
+3. 发布本站桌面收件端时执行 `python3 deploy/xjr-cloister/package-receivers.py --instance-file /etc/cloister/instance.json cloister-agent-clients.tar.gz`，并使用与配置公钥配对的签名密钥发布。填好本站 MCP 地址、收件包与验签配置后，看板才提供让 Agent 自动下载的安装说明。只配置普通包时，已授权的下载 API 仍可用。现有绑定按原站点更新。[桌面收件端说明](../services/agent-inbox/README.md)
 
 成员 MCP 和独立 Gitea MCP 在首次使用时分别将自己的状态库绑定到本站看板源和 Gitea 网页地址。新站点使用独立的状态目录、OAuth 应用和密钥。移动同一套部署时可保留原站点地址和状态目录，内部路由可单独调整。变更对外域名或 Gitea 公开路径时，使用新状态目录并让成员重新授权。
 
 Project 同步 PR 评论和审查时，先按 Gitea 数字 UID 查找作者，再核对登录名和当前项目成员资格。`gitea.humans` 为已配置的真人提供登录名。仅在看板 UID 映射中的成员也可被认领，登录名取自 `GITEA_USER_MAP` 或与成员 ID 同名的 Gitea 账号。Project 排除实例的服务账号；看板映射不授予 MCP 写权限。有实例配置时，Project 只读集成使用 `projectReader` 固定读取账号的登录名和 UID。纯环境变量部署可继续使用原 `GITEA_BOT` 和 `GITEA_USER_MAP`；读取账号必须为非管理员且 UID 大于 1，提供 `GITEA_BOT_UID` 时还会校验该 UID。旧部署继续排除原机器账号的审查意见。
-
-## xjrckj 升级
-
-站点使用现有成员映射文件、现有 Gitea 权限库、原收件端签名公钥和发布来源。站点配置保留原有真人、CI、审查和 Project 只读账号。仓库目录字段在该站点省略，以沿用已安装的仓库委派。WireGuard、备用 SSH 和代理地址仍由站点维护。首次发布此改动前，先从已审查的版本运行[受信更新器安装流程](../deploy/xjr-cloister/update/README.md)，以便站点构建启用指定的实例配置并在客户端包中生成公开的实例信息。
 
 ## 验收
 

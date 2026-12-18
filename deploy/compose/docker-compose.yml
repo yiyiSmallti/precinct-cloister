@@ -1,7 +1,26 @@
-# Single-machine deployment (PRD 5). This stack runs Postgres, Access and Sync.
-# When running Bothost and Orchestrator separately, pass the same CLOISTER_TIMEZONE to both.
-# Secrets come from .env next to this file (see .env.example). `--profile fake-wecom` adds the
-# fake WeCom for trials without a real self-built app.
+# Single-machine deployment (PRD 5): Postgres, Access, Sync, Project (board), Bothost and Watchdog behind one
+# Nginx entry (`gateway`). Members fill in the entry address (CLOISTER_PUBLIC_URL) in the client; Nginx sends each
+# path prefix to its service (see nginx.conf). The cloud sandbox Orchestrator needs root and the host's containerd,
+# so it only starts with `--profile cloud`.
+#
+# Setup, variables and upgrades: README.md next to this file. Secrets come from .env (copy .env.example) and
+# ./secrets (keys generated with openssl, see .env.example). `--profile fake-wecom` adds the fake WeCom for trials
+# without a real self-built app.
+
+x-node-service: &node-service
+  restart: unless-stopped
+  init: true
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+  healthcheck:
+    test: [CMD, node, -e, "fetch('http://127.0.0.1:'+process.env.PORT+'/v1/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+    interval: 5s
+    timeout: 4s
+    retries: 18
+    start_period: 10s
+
+x-database-url: &database-url postgres://cloister:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cloister
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -12,48 +31,209 @@ services:
       POSTGRES_DB: cloister
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cloister"]
+      test: ["CMD-SHELL", "pg_isready -U cloister -d cloister"]
       interval: 5s
       retries: 20
 
-  access:
+  # Applies the database migrations once before the services start: access's, then the orchestrator's (tasks,
+  # task_events, task_snapshots), which Bothost, Project and Watchdog read even when the Orchestrator is not running.
+  # Every service still runs its own migrations on start; all of them take the same advisory lock.
+  migrate:
     build: { context: ../.., dockerfile: services/access/Dockerfile }
     depends_on: { postgres: { condition: service_healthy } }
-    restart: unless-stopped
+    restart: "no"
     environment:
-      DATABASE_URL: postgres://cloister:${POSTGRES_PASSWORD}@postgres:5432/cloister
+      DATABASE_URL: *database-url
+    volumes: ["../../services/orchestrator/migrations:/app/services/orchestrator/migrations:ro"]
+    command:
+      - node
+      - --input-type=module
+      - -e
+      - >-
+        const { connect, migrate } = await import('/app/services/access/src/db.ts');
+        const db = connect(process.env.DATABASE_URL);
+        try { await migrate(db); await migrate(db, '/app/services/orchestrator/migrations') } finally { await db.end() }
+
+  access:
+    <<: *node-service
+    build: { context: ../.., dockerfile: services/access/Dockerfile }
+    environment:
+      PORT: "8080"
+      DATABASE_URL: *database-url
       CLOISTER_PUBLIC_URL: ${CLOISTER_PUBLIC_URL:?set CLOISTER_PUBLIC_URL in .env}
+      CLOISTER_WEB_BOARD_URL: ${CLOISTER_WEB_BOARD_URL:-${CLOISTER_PUBLIC_URL}}
       CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
       CLOISTER_SIGNING_KEY_FILE: /run/secrets/signing_key
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/secrets/biz_public
       CLOISTER_KEK: ${CLOISTER_KEK:?set CLOISTER_KEK in .env}
       CLOISTER_ADMIN_TOKEN: ${CLOISTER_ADMIN_TOKEN:?set CLOISTER_ADMIN_TOKEN in .env}
-      WECOM_CORP_ID: ${WECOM_CORP_ID:?set WECOM_CORP_ID in .env}
-      WECOM_AGENT_ID: ${WECOM_AGENT_ID:?set WECOM_AGENT_ID in .env}
-      WECOM_SECRET: ${WECOM_SECRET:?set WECOM_SECRET in .env}
+      CLOISTER_MCP_DIRECTORY_ADMINS: ${CLOISTER_MCP_DIRECTORY_ADMINS:-}
+      # Gatehouse: the same secret is GATEHOUSE_CLOISTER_SECRET on the Gatehouse side.
+      CLOISTER_GATEWAY_SECRET: ${CLOISTER_GATEWAY_SECRET:-}
+      CLOISTER_GATEWAY_URL: ${CLOISTER_GATEWAY_URL:-}
+      # WeCom self-built app (sign-in by scanning). Empty: members join with invite codes.
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
       WECOM_API_BASE: ${WECOM_API_BASE:-https://qyapi.weixin.qq.com}
       WECOM_OPEN_BASE: ${WECOM_OPEN_BASE:-https://open.weixin.qq.com}
       WECOM_LOGIN_BASE: ${WECOM_LOGIN_BASE:-https://login.work.weixin.qq.com}
-      # Optional (API 1.15.0): Gitea accounts for invited members and per-device Gitea tokens; off while the token is empty.
+      # Gitea accounts for members and per-device Gitea tokens; off while GITEA_ADMIN_TOKEN is empty.
+      GITEA_URL: ${GITEA_URL:-}
+      GITEA_PUBLIC_URL: ${GITEA_PUBLIC_URL:-}
       GITEA_ADMIN_TOKEN: ${GITEA_ADMIN_TOKEN:-}
-      CLOISTER_GITEA_ADMIN_URL: ${CLOISTER_GITEA_ADMIN_URL:-}
-      CLOISTER_GITEA_PUBLIC_URL: ${CLOISTER_GITEA_PUBLIC_URL:-}
       CLOISTER_WECOM_AUTO_PROVISION: ${CLOISTER_WECOM_AUTO_PROVISION:-false}
-    secrets: [signing_key]
-    ports: ["8080:8080"]
+    secrets: [signing_key, biz_public]
+    # The administrator API (/v1/admin/*) and the Gatehouse plugin's /v1/gateway/* are not on the public entry;
+    # reach them on this loopback port.
+    ports: ["127.0.0.1:${CLOISTER_ADMIN_PORT:-18086}:8080"]
 
   sync:
+    <<: *node-service
     build: { context: ../.., dockerfile: services/sync/Dockerfile }
-    depends_on: { postgres: { condition: service_healthy } }
-    restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://cloister:${POSTGRES_PASSWORD}@postgres:5432/cloister
+      PORT: "8081"
+      DATABASE_URL: *database-url
       CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
-      # Only the public half is used, to verify org_token.
-      CLOISTER_SIGNING_KEY_FILE: /run/secrets/signing_key
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/secrets/signing_public
       CLOISTER_BLOB_DIR: /data/blobs
-    secrets: [signing_key]
+      # Also the root of the session redaction key: changing it changes the key.
+      CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
+      CLOISTER_ADMIN_TOKEN: ${CLOISTER_ADMIN_TOKEN:?set CLOISTER_ADMIN_TOKEN in .env}
+    secrets: [signing_public]
     volumes: [blobs:/data/blobs]
-    ports: ["8081:8081"]
+
+  project:
+    <<: *node-service
+    build: { context: ../.., dockerfile: services/project/Dockerfile }
+    environment:
+      PORT: "8085"
+      DATABASE_URL: *database-url
+      CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/secrets/signing_public
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/secrets/biz_public
+      CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
+      CLOISTER_WEB_BOARD_URL: ${CLOISTER_WEB_BOARD_URL:-${CLOISTER_PUBLIC_URL}}
+      CLOISTER_ACCESS_PUBLIC_URL: ${CLOISTER_PUBLIC_URL}
+      CLOISTER_PROJECT_PUBLIC_URL: ${CLOISTER_PUBLIC_URL}
+      CLOISTER_ACCESS_URL: http://access:8080
+      CLOISTER_SYNC_URL: http://sync:8081
+      CLOISTER_BOTHOST_URL: http://bothost:8083
+      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      # true only with the Orchestrator running (--profile cloud).
+      CLOISTER_DISPATCH_CLOUD_ENABLED: ${CLOISTER_DISPATCH_CLOUD_ENABLED:-false}
+      CLOISTER_MCP_DIRECTORY_ADMINS: ${CLOISTER_MCP_DIRECTORY_ADMINS:-}
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_BOT_NAME: ${WECOM_BOT_NAME:-}
+      # Gitea: the project integration is on when GITEA_URL is set, and then needs GITEA_BOT, GITEA_READONLY_PAT
+      # and GITEA_TOKEN_KEY. Board sign-in with Gitea: CLOISTER_WEB_LOGIN_PROVIDER=gitea plus the OAuth app.
+      GITEA_URL: ${GITEA_URL:-}
+      GITEA_PUBLIC_URL: ${GITEA_PUBLIC_URL:-}
+      GITEA_ADMIN_TOKEN: ${GITEA_ADMIN_TOKEN:-}
+      GITEA_BOT: ${GITEA_BOT:-}
+      GITEA_READONLY_PAT: ${GITEA_READONLY_PAT:-}
+      GITEA_TOKEN_KEY: ${GITEA_TOKEN_KEY:-}
+      CLOISTER_WECOM_AUTO_PROVISION: ${CLOISTER_WECOM_AUTO_PROVISION:-false}
+      CLOISTER_WEB_LOGIN_PROVIDER: ${CLOISTER_WEB_LOGIN_PROVIDER:-wecom}
+      CLOISTER_WEB_GITEA_URL: ${GITEA_PUBLIC_URL:-}
+      CLOISTER_WEB_GITEA_API_URL: ${GITEA_URL:-}
+      CLOISTER_WEB_GITEA_CLIENT_ID: ${CLOISTER_WEB_GITEA_CLIENT_ID:-}
+      CLOISTER_WEB_GITEA_CLIENT_SECRET: ${CLOISTER_WEB_GITEA_CLIENT_SECRET:-}
+      # Static overrides of the Gitea UID → member mapping; must be a JSON object ({} when there are none).
+      CLOISTER_WEB_GITEA_MEMBERS: ${CLOISTER_WEB_GITEA_MEMBERS:?set CLOISTER_WEB_GITEA_MEMBERS in .env (use {} for none)}
+    secrets: [signing_public, biz_public]
+
+  bothost:
+    <<: *node-service
+    build: { context: ../.., dockerfile: services/bothost/Dockerfile }
+    environment:
+      PORT: "8083"
+      DATABASE_URL: *database-url
+      CLOISTER_ORG_ID: ${CLOISTER_ORG_ID:-org_default}
+      CLOISTER_SIGNING_PUBLIC_KEY_FILE: /run/secrets/signing_public
+      CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/secrets/biz_public
+      CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
+      CLOISTER_SYNC_URL: http://sync:8081
+      CLOISTER_PROJECT_URL: http://project:8085
+      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      # 8084: daily host endpoint for the Orchestrator's daily runners, internal network only.
+      CLOISTER_DAILY_HOST_PORT: "8084"
+      CLOISTER_TIMEZONE: ${CLOISTER_TIMEZONE:-Asia/Shanghai}
+      # WeCom channel, one of two: self-built app (callback token + AES key, plus the corp/app values above)
+      # or smart bot (bot id + secret). Neither: no WeCom channel.
+      WECOM_CORP_ID: ${WECOM_CORP_ID:-}
+      WECOM_AGENT_ID: ${WECOM_AGENT_ID:-}
+      WECOM_SECRET: ${WECOM_SECRET:-}
+      WECOM_API_BASE: ${WECOM_API_BASE:-https://qyapi.weixin.qq.com}
+      WECOM_CALLBACK_TOKEN: ${WECOM_CALLBACK_TOKEN:-}
+      WECOM_CALLBACK_AES_KEY: ${WECOM_CALLBACK_AES_KEY:-}
+      WECOM_BOT_ID: ${WECOM_BOT_ID:-}
+      WECOM_BOT_SECRET: ${WECOM_BOT_SECRET:-}
+      WECOM_BOT_NAME: ${WECOM_BOT_NAME:-}
+    secrets: [signing_public, biz_public]
+
+  watchdog:
+    restart: unless-stopped
+    init: true
+    build: { context: ../.., dockerfile: services/watchdog/Dockerfile }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: *database-url
+      CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
+      CLOISTER_BOTHOST_URL: http://bothost:8083
+      # Without --profile cloud the orchestrator probe reports down; that is expected.
+      CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
+      CLOISTER_ACCESS_URL: http://access:8080
+      CLOISTER_SYNC_URL: http://sync:8081
+      GATEHOUSE_HEALTH_URL: ${GATEHOUSE_HEALTH_URL:-}
+
+  # The one public entry. Members fill in its address (CLOISTER_PUBLIC_URL) in the client.
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      access: { condition: service_healthy }
+      sync: { condition: service_healthy }
+      project: { condition: service_healthy }
+      bothost: { condition: service_healthy }
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      # WeCom's WW_verify_*.txt for the trusted domain check (docs/wecom.md).
+      - ./wecom-verify:/etc/nginx/wecom-verify:ro
+    ports: ["${CLOISTER_HTTP_PORT:-8080}:80"]
+
+  # Cloud sandboxes: needs root, the host's containerd and a sandbox rootfs. The task, bot and secrets
+  # directories are mounted at the same path as on the host, because containerd mounts them into sandboxes
+  # by host path. Turn on with `docker compose --profile cloud up -d` and CLOISTER_DISPATCH_CLOUD_ENABLED=true.
+  orchestrator:
+    profiles: [cloud]
+    build: { context: ../.., dockerfile: services/orchestrator/Dockerfile }
+    restart: unless-stopped
+    user: "0:0"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      sync: { condition: service_healthy }
+    environment:
+      DATABASE_URL: *database-url
+      CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
+      CLOISTER_BIZ_SIGNING_KEY_FILE: /run/secrets/biz_key
+      CLOISTER_SYNC_URL: http://sync:8081
+      # Sandbox egress: /cloister/… goes to the entry (the same routes members use), /gatehouse/… to Gatehouse.
+      CLOISTER_API_URL: http://gateway
+      CLOISTER_PROJECT_URL: http://project:8085
+      GATEHOUSE_URL: ${GATEHOUSE_URL:-}
+      BOTHOST_DAILY_ADDR: bothost:8084
+      SANDBOX_ROOTFS: ${SANDBOX_ROOTFS:-/var/lib/cloister/rootfs}
+      CLOISTER_TIMEZONE: ${CLOISTER_TIMEZONE:-Asia/Shanghai}
+    secrets: [biz_key]
+    volumes:
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock
+      - ${SANDBOX_ROOTFS:-/var/lib/cloister/rootfs}:${SANDBOX_ROOTFS:-/var/lib/cloister/rootfs}:ro
+      - /var/lib/cloister/tasks:/var/lib/cloister/tasks
+      - /var/lib/cloister/bots:/var/lib/cloister/bots
+      - /run/cloister/daily:/run/cloister/daily
+      - /dev/shm/cloister:/dev/shm/cloister
 
   fake-wecom:
     profiles: [fake-wecom]
@@ -64,8 +244,16 @@ services:
     ports: ["8790:8790"]
 
 secrets:
+  # Organization signing key (Ed25519): access signs org_token with the private half; the others verify.
   signing_key:
     file: ./secrets/signing_key.pem
+  signing_public:
+    file: ./secrets/signing_public.pem
+  # Business token key (Ed25519): the Orchestrator signs; access, Project and Bothost verify.
+  biz_key:
+    file: ./secrets/business_key.pem
+  biz_public:
+    file: ./secrets/business_public.pem
 
 volumes:
   pgdata:

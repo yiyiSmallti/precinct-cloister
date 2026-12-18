@@ -11,7 +11,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 # 没有企微自建应用（只用智能机器人）时不设 WECOM_*，成员用邀请码加入
 ```
 
-单机部署见 [`deploy/compose`](../../deploy/compose/docker-compose.yml)。启动时自动执行 `migrations/`，并在没有 edition 策略时写入默认策略（`CLOISTER_EDITION_POLICY_FILE`，缺省用 contracts 里的示例策略）。
+单机部署见 [`deploy/compose`](../../deploy/compose/README.md)，必填变量和跨服务同值的变量见[仓库首页的总表](../../README.md#必填变量总表)。接 Gatehouse 时，`CLOISTER_GATEWAY_SECRET` 与 Gatehouse 进程的 `GATEHOUSE_CLOISTER_SECRET` 填同一个值；`CLOISTER_GATEWAY_URL` 不配的话，成员本机的组织工作区会被拒绝启动。启动时自动执行 `migrations/`，并在没有 edition 策略时写入默认策略（`CLOISTER_EDITION_POLICY_FILE`，缺省用 contracts 里的示例策略）。
 
 | 变量 | 说明 |
 | --- | --- |

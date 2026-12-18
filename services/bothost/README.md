@@ -10,7 +10,7 @@ DATABASE_URL=postgres://... CLOISTER_SERVICE_TOKEN=... CLOISTER_SIGNING_PUBLIC_K
 CLOISTER_ORCHESTRATOR_URL=http://orchestrator:8082 CLOISTER_SYNC_URL=http://sync:8081 npm run bothost
 ```
 
-与 access、sync、orchestrator 共用一个 Postgres 库，迁移文件以 `300_` 开头。除 HTTP 端口外还监听 daily 宿主端口（只给 orchestrator 内网连，不对外）。会读 orchestrator 的 `tasks`、`task_events`、`task_snapshots` 表（只读），写 access 的 `device_events` 和 `audit`。
+单机部署见 [`deploy/compose`](../../deploy/compose/README.md)，企微的两种接法见[接企业微信](../../docs/wecom.md)。与 access、sync、orchestrator 共用一个 Postgres 库，迁移文件以 `300_` 开头。除 HTTP 端口外还监听 daily 宿主端口（只给 orchestrator 内网连，不对外）。会读 orchestrator 的 `tasks`、`task_events`、`task_snapshots` 表（只读），写 access 的 `device_events` 和 `audit`。
 
 | 变量 | 说明 |
 | --- | --- |

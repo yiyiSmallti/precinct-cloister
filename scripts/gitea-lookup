@@ -1,0 +1,51 @@
+#!/bin/sh
+# Looks up the numeric ids Cloister's Gitea settings need.
+#
+#   scripts/gitea-lookup user <login>         -> the user's UID
+#   scripts/gitea-lookup repo <owner>/<repo>  -> the repository id and its owner's UID
+#
+# GITEA_URL is the Gitea root (as in .env, without /api/v1). GITEA_TOKEN is optional: set it to see private
+# repositories and users hidden from anonymous visitors. It is passed to curl on stdin, not on the command line.
+set -eu
+
+usage() {
+    echo "usage: GITEA_URL=https://git.example.com $0 user <login> | repo <owner>/<repo>" >&2
+    exit 64
+}
+
+[ $# -eq 2 ] || usage
+[ -n "${GITEA_URL:-}" ] || { echo "set GITEA_URL to the Gitea root, e.g. https://git.example.com" >&2; exit 64; }
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 69; }
+
+name='[A-Za-z0-9][A-Za-z0-9_.-]*'
+case $1 in
+    user)
+        printf '%s\n' "$2" | grep -Eqx "$name" || { echo "invalid login: $2" >&2; exit 65; }
+        path="/users/$2"
+        ;;
+    repo)
+        printf '%s\n' "$2" | grep -Eqx "$name/$name" || { echo "expected <owner>/<repo>, got: $2" >&2; exit 65; }
+        path="/repos/$2"
+        ;;
+    *) usage ;;
+esac
+
+api="${GITEA_URL%/}/api/v1$path"
+if [ -n "${GITEA_TOKEN:-}" ]; then
+    body=$(printf 'header = "Authorization: token %s"\n' "$GITEA_TOKEN" | curl -fsS --config - "$api") ||
+        { echo "Gitea did not answer $path (wrong address, name, or token?)" >&2; exit 1; }
+else
+    body=$(curl -fsS "$api") ||
+        { echo "Gitea did not answer $path (wrong address or name? private ones need GITEA_TOKEN)" >&2; exit 1; }
+fi
+
+# Gitea puts the object's own id first, and a repository's owner object second.
+id=$(printf '%s' "$body" | sed -n 's/^{"id":\([0-9][0-9]*\).*/\1/p')
+[ -n "$id" ] || { echo "unexpected answer from Gitea for $path" >&2; exit 1; }
+
+if [ "$1" = user ]; then
+    printf 'uid=%s\n' "$id"
+else
+    owner=$(printf '%s' "$body" | sed -n 's/^[^}]*"owner":{"id":\([0-9][0-9]*\).*/\1/p')
+    printf 'id=%s\nowner_uid=%s\n' "$id" "$owner"
+fi
