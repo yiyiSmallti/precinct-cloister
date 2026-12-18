@@ -107,13 +107,15 @@ test('forge-credential: one token per device, named after it, replaced on each c
   assert.equal((await t.db.query('SELECT 1 FROM forge_device_tokens WHERE device_id = $1', [a.device_id])).rowCount, 0)
 })
 
-test('a member with no Gitea account mapped and none queued gets 409 forge_not_ready', { skip: skipWithoutPg }, async () => {
+test('a member with no Gitea account mapped and none queued chooses: 409 forge_binding_required (unbound)', { skip: skipWithoutPg }, async () => {
   const a = await invitedMember('nomap')
   await until(async () => (await t.db.query("SELECT 1 FROM forge_member_mappings WHERE org_user_id = 'nomap'")).rowCount === 1)
   await t.db.query("DELETE FROM forge_member_mappings WHERE org_user_id = 'nomap'")
   const c = await credential(a.token)
   assert.equal(c.statusCode, 409)
-  assert.equal(json(c).error, 'forge_not_ready')
+  assert.equal(json(c).error, 'forge_binding_required')
+  assert.equal(json(c).reason, 'unbound')
+  assert.equal(json(c).can_create, true)
 })
 
 test('device enrollment: the code joins only the bound Alcove, once, approved by the vouching device; nothing but a hash is kept', { skip: skipWithoutPg }, async () => {

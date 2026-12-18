@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Gitea accounts for members without anyone's hands (API 1.16.0): a member who joins with an invite gets an account
 // their Alcove can push with; one who already has a Gitea account binds it through Gitea OAuth in their browser
-// (Cloister never takes over an account by its name, never resets a password); one who leaves loses their tokens.
+// (Cloister never takes over an account by its name, never resets a password); one who joined before Cloister made
+// accounts, or without an invite, chooses on their device between binding theirs and asking for one; one who leaves
+// loses their tokens.
 // Against real access and project services and a fake Gitea (fake-gitea.ts) that keeps accounts, personal tokens and
 // an OAuth app as Gitea does, and serves acme/app over smart HTTP, where a push needs the account's credentials and
 // write permission on the repository. That permission is given by a person in Gitea, as the site's policy says
@@ -33,14 +35,17 @@ const adminToken = 'gitea-admin-' + randomBytes(12).toString('hex')
 const oauth = { clientId: 'board-' + randomBytes(6).toString('hex'), clientSecret: randomBytes(24).toString('hex') }
 const gitea = await startFakeGitea({ tokenKey: randomBytes(32).toString('base64'), pat: 'reader-' + randomBytes(12).toString('hex'), adminToken, oauth })
 const ctl = async (method: string, path: string, body?: unknown) => (await call(method, gitea.url + path, { body })).json
-// Accounts people made in Gitea before: 李四's own, a stranger's that happens to be called sunqi, and the site
-// administrator's.
+// Accounts people made in Gitea before: 李四's own, 赵六's own, a stranger's that happens to be called sunqi, and the
+// site administrator's.
 const own: Record<string, { id: number; password: string }> = {}
-for (const login of ['lisi', 'sunqi']) own[login] = await ctl('POST', '/_e2e/accounts', { login })
+for (const login of ['lisi', 'zhaoliu', 'sunqi']) own[login] = await ctl('POST', '/_e2e/accounts', { login })
 await ctl('POST', '/_e2e/accounts', { login: 'root', admin: true })
 
 const env = await startCloud('forge-binding', {
   sandbox: false, project: true,
+  // Members who sign in with WeCom: they joined the usual way, and no account job was queued for them (only invites
+  // queue one), like the members who joined before Cloister made Gitea accounts.
+  members: [{ userid: 'wangwu', name: '王五', department: [2] }, { userid: 'zhaoliu', name: '赵六', department: [2] }],
   accessEnv: {
     GITEA_ADMIN_TOKEN: adminToken, CLOISTER_GITEA_ADMIN_URL: gitea.url, CLOISTER_GITEA_PUBLIC_URL: gitea.url, CLOISTER_WECOM_AUTO_PROVISION: 'true',
     // The board's Gitea sign-in app, which access reuses: its registered callback is the board's.
@@ -183,6 +188,32 @@ try {
     lisiNow.password === lisiBefore.password && (await ctl('GET', '/_e2e/accounts')).password_resets.length === 0 && lisiNow.tokens.length === 0 &&
     lc3.status === 200 && lc3.json.token !== lc2.json.token, [lisiNow.password === lisiBefore.password, lisiNow.tokens, lc3.status])
 
+  // ---------- members who joined before Cloister made accounts ----------
+  const w = await env.enroll('wangwu', '王五的电脑')
+  const wc = await credential(w.token)
+  const wMade = await call('POST', `${env.access}/v1/access/forge-account`, { token: w.token })
+  const wc2 = await credential(w.token)
+  await grantWrite(wc2.json?.login ?? 'wangwu')
+  const wPush = await push('wangwu', wc2.json)
+  step('早先用企微加入的王五（没有账号任务、没有映射）：取凭据得到 forge_binding_required（unbound，可绑定、可另开），连廊不替他开；他点「帮我开一个」后拿到个人令牌，推送成功',
+    wc.status === 409 && wc.json?.reason === 'unbound' && wc.json.can_bind === true && wc.json.can_create === true && conforms('api#/$defs/error', wc.json) &&
+    wMade.status === 204 && wc2.status === 200 && wc2.json.kind === 'provisioned' && wc2.json.login === 'wangwu' && wPush.ok && wPush.by === 'token',
+    [wc.status, wc.json, wMade.status, wc2.status, wPush])
+
+  const zl = await env.enroll('zhaoliu', '赵六的电脑')
+  const zlBefore = (await accounts()).zhaoliu
+  const zlc = await credential(zl.token)
+  const zlb = await startBinding(zl.token)
+  const zlPage = await browse(zlb.json.url, 'zhaoliu')
+  const zlYes = await answer(zlPage.confirm, true)
+  const zlc2 = await credential(zl.token)
+  await grantWrite('zhaoliu')
+  const zlPush = await push('zhaoliu', zlc2.json)
+  const zlAfter = (await accounts()).zhaoliu
+  step('早先加入、Gitea 上已有自己账号的赵六（如 lss 这样没有映射的成员）：取凭据得到 unbound，自己在浏览器里授权并确认，之后取到 OAuth 令牌推送成功，密码没变；全程没有管理员参与',
+    zlc.status === 409 && zlc.json?.reason === 'unbound' && zlb.status === 201 && zlYes.status === 200 && zlc2.status === 200 && zlc2.json.kind === 'oauth' &&
+    zlPush.ok && zlPush.by === 'oauth' && zlAfter.password === zlBefore.password && zlAfter.tokens.length === 0, [zlc.status, zlc.json, zlYes.status, zlc2.status, zlPush])
+
   // Someone else's account: 孙七's name is taken by a stranger's account, and 孙七 tries to bind 李四's.
   const s = await invited('sunqi', '孙七')
   const sc = await credential(s.token)
@@ -247,7 +278,7 @@ try {
   rmSync(work, { recursive: true, force: true })
 }
 
-const failed = writeReport('forge-binding.md', 'Gitea 账号随加入到位（开账号、OAuth 绑定已有账号、退出收回）',
+const failed = writeReport('forge-binding.md', 'Gitea 账号随加入到位（开账号、OAuth 绑定已有账号、早先成员补绑、退出收回）',
   '访问服务和项目服务是真的，Gitea 是假的（e2e/fake-gitea.ts）：它像 Gitea 一样管账号、个人令牌和 OAuth 应用，并用 git http-backend 提供 acme/app 的推送；' +
   '每一次推送都是真的 git push，令牌放在 HTTP Basic 头里，和 Alcove 的组织插件一样。\n\n' +
   '仓库写权限按站点策略由人在 Gitea 里给（docs/instance-configuration.md 的「真人写操作」），场景里在那个人会做的地方用 /_e2e/collaborators 给；' +
