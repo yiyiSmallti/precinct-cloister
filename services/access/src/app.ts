@@ -1046,7 +1046,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
 
   registerDirectory(app, db, cfg, {
     inviteBody: req => body<InviteRequest>(req, 'api#/$defs/invite_request'),
-    approveDevice: (c, device, actor) => decideDevice(c, device, 'approve', actor, 'access')
+    decideDevice: (c, device, action, actor) => decideDevice(c, device, action, actor, 'access'),
+    removeMember: (c, member, actor) => depart(c, member, actor, 'org.remove', 'access')
   })
 
   app.get('/v1/admin/policy/layers', async req => {

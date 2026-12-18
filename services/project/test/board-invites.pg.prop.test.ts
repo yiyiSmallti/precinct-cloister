@@ -116,13 +116,22 @@ test('a directory admin invites from the board, gets a pickup link, lists and re
   assert.equal((await call('POST', approve, {})).statusCode, 401)
   assert.equal((await board.inject({ method: 'POST', url: approve, headers: boss })).statusCode, 403)
   assert.equal((await call('POST', approve, plain)).statusCode, 403)
-  assert.equal((await call('POST', approve, admin)).statusCode, 404)
   assert.equal((await call('POST', approve.replace(existingId, 'invalid'), boss)).statusCode, 400)
   assert.equal(await deviceState(), 'pending')
-  const approved = await call('POST', approve, boss)
+  // An organization administrator sees every invite, with who made it, and approves one another administrator made;
+  // the code itself is only ever picked up by the invite's own creator.
+  const adminList = (await call('GET', '/v1/project/web/directory/invites', admin)).json().invites
+  const seen = adminList.find((i: any) => i.invite_id === existingId)
+  assert.equal(seen.created_by, 'boss')
+  assert.equal(seen.mine, false)
+  assert.ok(!('pickup_url' in seen))
+  const approved = await call('POST', approve, admin)
   assert.equal(approved.statusCode, 200, approved.body)
   assert.equal(await deviceState(), 'approved')
   assert.equal((await call('POST', approve, boss)).statusCode, 409)
+  const audited = (await t.db.query("SELECT actor, record FROM audit WHERE action='device.approve' ORDER BY ts DESC LIMIT 1")).rows[0]
+  assert.equal(audited.actor, 'orgadmin')
+  assert.equal(audited.record.on_behalf_of, 'webonly')
 
   // Race takeover protection: a new-account invite still fails pickup if a user is created after the invite.
   const raceInv = await call('POST', '/v1/project/web/directory/invites', boss, { org_user_id: 'raceuser', display_name: 'Race' })

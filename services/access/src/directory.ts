@@ -7,7 +7,8 @@ import { type Db, type Queryable, tx } from './db.ts'
 import { authorizedWebSession, decideMemberRequest, listMemberRequests } from './member-admission.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, inviteView, joinLink, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
-import { canManageDirectory, normalizeOrgRole, normalizePermissions } from './roles.ts'
+import { canManageDirectory, normalizeOrgRole, normalizePermissions, roleAtLeast } from './roles.ts'
+import { registerDirectoryAdmin, type DirectoryAdminActions } from './directory-admin.ts'
 
 const INTERNAL = '/v1/internal/directory'
 const PICKUP = '/v1/access/directory/pickup'
@@ -16,10 +17,12 @@ const SESSION = /^wbs_[A-Za-z0-9_-]{43}$/
 const INVITE_ID = /^inv_[a-f0-9]{20}$/
 const CSRF_TTL_MS = 5 * 60 * 1000
 
-type DirectoryActions = {
+type DirectoryActions = DirectoryAdminActions & {
   inviteBody(req: FastifyRequest): InviteRequest
-  approveDevice(q: Queryable, device: string, actor: string): Promise<unknown>
 }
+
+/** A board member allowed to manage the directory; orgAdmin (org_admin or above) sees and decides for the whole organization. */
+export type DirectoryActor = { id: string; orgAdmin: boolean }
 
 function inviteId(value: unknown): string {
   if (typeof value !== 'string' || !INVITE_ID.test(value)) throw new HttpError(400, 'invalid_request', 'invalid invite ID')
@@ -67,35 +70,49 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
       permissions: normalizePermissions(member.permissions)
     })
     if (!allowed) throw new HttpError(403, 'forbidden', 'directory administrator required')
-    return member.org_user_id as string
+    return { id: member.org_user_id as string, orgAdmin: roleAtLeast(normalizeOrgRole(member.org_role), 'org_admin') } as DirectoryActor
   }
 
   async function internalActor(req: FastifyRequest, q: Queryable = db, lock = false) {
     const token = /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]
     const actor = await directoryActor(token, q, lock)
-    if (req.headers['x-cloister-member'] !== encodeURIComponent(actor))
+    if (req.headers['x-cloister-member'] !== encodeURIComponent(actor.id))
       throw new HttpError(403, 'forbidden', 'session and directory actor do not match')
     return actor
   }
 
-  const selected = `SELECT i.*, d.state AS device_state FROM org_invites i LEFT JOIN devices d
-      ON d.device_id=i.used_by_device AND d.org_user_id=i.org_user_id WHERE i.directory_managed AND i.created_by=$1`
+  // Directory administrators see the invites they made on the board; organization administrators see every invite,
+  // including those made by other administrators and through /v1/admin/invites ($2 true).
+  const selected = `SELECT i.*, d.state AS device_state, c.display_name AS created_by_name FROM org_invites i LEFT JOIN devices d
+      ON d.device_id=i.used_by_device AND d.org_user_id=i.org_user_id LEFT JOIN users c ON c.org_user_id=i.created_by
+      WHERE ($2::boolean OR (i.directory_managed AND i.created_by=$1))`
+  const scope = (actor: DirectoryActor) => [actor.id, actor.orgAdmin]
 
-  async function ownedInvite(actor: string, id: string, q: Queryable = db) {
-    const row = (await q.query(selected + ' AND i.invite_id=$2', [actor, id])).rows[0]
+  /** An invite the actor may see: their own board invite, or any invite for an organization administrator. */
+  async function visibleInvite(actor: DirectoryActor, id: string, q: Queryable = db) {
+    const row = (await q.query(selected + ' AND i.invite_id=$3', [...scope(actor), id])).rows[0]
     if (!row) throw new HttpError(404, 'not_found', 'no such invitation')
     return row
   }
 
-  function publicInvite(row: any) {
+  /** Only the board invite's own creator can pick up its code: nobody else ever sees another's code. */
+  async function ownedInvite(actor: DirectoryActor, id: string, q: Queryable = db) {
+    return visibleInvite({ id: actor.id, orgAdmin: false }, id, q)
+  }
+
+  function publicInvite(row: any, actor: DirectoryActor) {
     const { used_by_device: _device, ...view } = inviteView(row)
     const pickupUrl = new URL(PICKUP, board)
     pickupUrl.searchParams.set('invite', row.invite_id)
+    const mine = row.directory_managed && row.created_by === actor.id
     return {
       ...view,
       pickup_state: row.directory_claimed_at ? 'claimed' : 'pending',
       ...(row.device_state ? { device_state: row.device_state } : {}),
-      ...(view.state === 'open' && !row.directory_claimed_at ? { pickup_url: pickupUrl.href } : {})
+      ...(mine && view.state === 'open' && !row.directory_claimed_at ? { pickup_url: pickupUrl.href } : {}),
+      // Invites made with the shared admin token (/v1/admin/invites) are recorded as created by 'admin'.
+      ...(actor.orgAdmin ? { created_by: row.created_by, mine: Boolean(mine),
+        created_by_name: row.created_by_name ?? (row.created_by === 'admin' ? '站点管理员' : row.created_by) } : {})
     }
   }
 
@@ -104,8 +121,8 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
     const b = actions.inviteBody(req)
     if (reserved.has(b.org_user_id.toLowerCase()))
       throw new HttpError(403, 'forbidden', 'directory administrator IDs cannot be invited')
-    const { row } = await createInvite(db, actor, b, true)
-    return reply.code(201).send(publicInvite(row))
+    const { row } = await createInvite(db, actor.id, b, true)
+    return reply.code(201).send(publicInvite(row, actor))
   })
 
   app.get(INTERNAL + '/invites', async req => {
@@ -114,47 +131,47 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
     const count = limit(query.limit)
     const before = query.before === undefined ? null : inviteId(query.before)
     const rows = (await db.query(selected + `
-      AND ($2::text IS NULL OR (i.created_at, i.invite_id) < (
-        SELECT b.created_at, b.invite_id FROM org_invites b WHERE b.invite_id=$2 AND b.created_by=$1 AND b.directory_managed))
-      ORDER BY i.created_at DESC, i.invite_id DESC LIMIT $3`, [actor, before, count + 1])).rows
-    return { invites: rows.slice(0, count).map(publicInvite), ...(rows.length > count ? { next_before: rows[count - 1].invite_id } : {}) }
+      AND ($3::text IS NULL OR (i.created_at, i.invite_id) < (
+        SELECT b.created_at, b.invite_id FROM org_invites b WHERE b.invite_id=$3 AND ($2::boolean OR (b.created_by=$1 AND b.directory_managed))))
+      ORDER BY i.created_at DESC, i.invite_id DESC LIMIT $4`, [...scope(actor), before, count + 1])).rows
+    return { invites: rows.slice(0, count).map(row => publicInvite(row, actor)), ...(rows.length > count ? { next_before: rows[count - 1].invite_id } : {}) }
   })
 
   app.get(INTERNAL + '/invites/:id', async req => {
     const actor = await internalActor(req)
-    return publicInvite(await ownedInvite(actor, inviteId((req.params as { id: string }).id)))
+    return publicInvite(await visibleInvite(actor, inviteId((req.params as { id: string }).id)), actor)
   })
 
   app.delete(INTERNAL + '/invites/:id', async (req, reply) => {
     const actor = await internalActor(req)
-    await revokeInvite(db, actor, inviteId((req.params as { id: string }).id), true)
+    await revokeInvite(db, actor.id, inviteId((req.params as { id: string }).id), !actor.orgAdmin)
     return reply.code(204).send()
   })
 
   app.post(INTERNAL + '/invites/:id/approve', async req => {
-    const actor = await internalActor(req)
     const id = inviteId((req.params as { id: string }).id)
     return tx(db, async c => {
-      const row = await ownedInvite(actor, id, c)
+      const actor = await internalActor(req, c, true)
+      const row = await visibleInvite(actor, id, c)
       if (!row.used_at || row.device_state !== 'pending' || reserved.has(row.org_user_id.toLowerCase()))
         throw new HttpError(409, 'invalid_state', 'an invitation must have registered an eligible pending device')
       const active = await c.query('SELECT 1 FROM users WHERE org_user_id=$1 AND left_at IS NULL FOR UPDATE', [row.org_user_id])
       if (!active.rowCount) throw new HttpError(409, 'invalid_state', 'the invited member is no longer active')
-      await actions.approveDevice(c, row.used_by_device, actor)
+      await actions.decideDevice(c, row.used_by_device, 'approve', actor.id)
       return { invite_id: id, org_user_id: row.org_user_id, device_state: 'approved' }
     })
   })
 
   app.get(INTERNAL + '/member-requests', async req => {
     const actor = await internalActor(req)
-    const requests = await listMemberRequests(db, req.query as Record<string, string>, { actor, reserved: [...reserved] })
+    const requests = await listMemberRequests(db, req.query as Record<string, string>, { actor: actor.id, reserved: [...reserved] })
     return { requests }
   })
 
   app.post(INTERNAL + '/member-requests/:id/:action', async req => tx(db, async c => {
     const actor = await internalActor(req, c, true)
     const { id, action } = req.params as { id: string; action: string }
-    return decideMemberRequest(c, id, action, actor, { actor, reserved: [...reserved] })
+    return decideMemberRequest(c, id, action, actor.id, { actor: actor.id, reserved: [...reserved] })
   }))
 
   app.get(INTERNAL + '/members', async req => {
@@ -184,6 +201,8 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
       ORDER BY u.org_user_id LIMIT $2`, [after, count + 1])).rows
     return { members: rows.slice(0, count), ...(rows.length > count ? { next_after: rows[count - 1].org_user_id } : {}) }
   })
+
+  registerDirectoryAdmin(app, db, internalActor, reserved, actions)
 
   function csrfMac(session: string, id: string, expiry: string) {
     return createHmac('sha256', csrfKey).update(JSON.stringify([sha256(session), id, expiry])).digest('hex')
@@ -253,9 +272,9 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
                   AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
                 )
             ) RETURNING i.org_user_id`,
-        [id, actor, sha256(normalizeInvite(code))])
+        [id, actor.id, sha256(normalizeInvite(code))])
         if (!claimed.rowCount) throw new HttpError(409, 'conflict', 'invitation cannot be picked up')
-        await audit(c, { origin: 'access', actor, action: 'invite.pickup', resource: `invite:${id}`, on_behalf_of: claimed.rows[0].org_user_id })
+        await audit(c, { origin: 'access', actor: actor.id, action: 'invite.pickup', resource: `invite:${id}`, on_behalf_of: claimed.rows[0].org_user_id })
       })
       const link = joinLink(cfg.publicUrl, code)
       return page(reply, 200, `<p><code>${code}</code></p>

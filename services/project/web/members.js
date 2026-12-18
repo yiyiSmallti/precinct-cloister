@@ -1,6 +1,7 @@
 // The 邀请成员 page, for directory administrators: invite an existing deviceless member (chosen from the directory
 // dropdown) or a new account by ID and name, then pick up the single-use invite code (access's pickup page, on this
-// origin) and hand it to them. Lists my invites; open ones can be revoked. Texts from the server only ever go in as text.
+// origin) and hand it to them. Lists my invites (an organization administrator sees everyone's); open ones can be revoked.
+// Texts from the server only ever go in as text.
 const STATE = {
   open: ['待使用', 'running'],
   used: ['已加入', 'done'],
@@ -15,7 +16,8 @@ const DEVICE = {
 }
 const MANUAL = '__new__'
 
-export async function showMembers(main, { h, api, toast, unauthorized }) {
+export async function showMembers(main, { h, api, toast, unauthorized, me }) {
+  const orgAdmin = Boolean(me?.is_org_admin)
   const page = h('section', { class: 'page members', 'aria-labelledby': 'members-title' })
   const field = (label, control, help) =>
     h('label', { class: 'field' }, label, control, help && h('small', { class: 'help', text: help }))
@@ -87,14 +89,15 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
   const refreshBtn = h('button', { class: 'btn', type: 'button', text: '刷新', onclick: () => reloadAll(true) })
   const listPanel = h('section', { class: 'panel', 'aria-labelledby': 'invite-list-title' },
     h('div', { class: 'panel-head' },
-      h('h2', { id: 'invite-list-title' }, '我发出的邀请', countChip),
+      h('h2', { id: 'invite-list-title' }, orgAdmin ? '组织的邀请' : '我发出的邀请', countChip),
       refreshBtn),
     listWrap)
 
   page.append(
     h('header', { class: 'page-head' },
       h('h1', { id: 'members-title', text: '邀请成员' }),
-      h('p', { text: '邀请只能用一次：创建后点「领取邀请码」得到邀请码和加入链接，私下交给本人。成员加入后，如显示「设备待审批」，请先向本人核实申请，再点击「批准设备」。后续设备由已加入的设备担保加入。' })),
+      h('p', { text: '邀请只能用一次：创建后点「领取邀请码」得到邀请码和加入链接，私下交给本人。成员加入后，如显示「设备待审批」，请先向本人核实申请，再点击「批准设备」。后续设备由已加入的设备担保加入。' }),
+      orgAdmin && h('p', {}, '扫码加入等不经过邀请的设备，在', h('a', { href: '#/devices', text: '设备与成员' }), '里批准或拒绝。')),
     createPanel,
     listPanel)
   main.replaceChildren(page)
@@ -168,7 +171,6 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
         h('div', { class: 'invite-created-main' },
           h('b', { text: `已为 ${inv.display_name}（${inv.org_user_id}）创建邀请` }),
           h('small', { text: inv.pickup_url ? '在新页面领取邀请码，只能领取一次；关闭后无法再看到。' : '邀请已创建。' })),
-        pending && h('button', { class: 'btn primary', type: 'button', text: '批准设备', onclick: e => approve(inv, e.currentTarget) }),
         inv.pickup_url && h('a', {
           class: 'btn primary', href: inv.pickup_url, target: '_blank', rel: 'noopener noreferrer', text: '领取邀请码'
         })))
@@ -216,6 +218,7 @@ export async function showMembers(main, { h, api, toast, unauthorized }) {
     const [devLabel, devTone] = inv.device_state ? (DEVICE[inv.device_state] ?? [inv.device_state]) : []
     const times = [
       !Number.isNaN(+at) && (at.toLocaleString('zh-CN') + ' 创建'),
+      orgAdmin && !inv.mine && inv.created_by_name && ('由 ' + inv.created_by_name + ' 发出'),
       inv.state === 'open' && !Number.isNaN(+exp) && (exp.toLocaleDateString('zh-CN') + ' 过期')
     ].filter(Boolean).join(' · ')
 
