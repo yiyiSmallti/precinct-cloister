@@ -129,6 +129,24 @@ try {
   step('凭据本身就能用：站点上还没人给他 acme/app 的写权限时 Gitea 认出了他、只缺写权限（403）；有人在 Gitea 给了写权限后，用这个令牌推送分支成功',
     zNoWrite.status === 403 && zPush.ok && zPush.by === 'token' && zPush.user === 'zhangsan', [zNoWrite, zPush])
 
+  // ---------- a Gitea whose site policy lets only listed accounts write ----------
+  const listed = Object.values(await accounts()).filter(a => a.login !== 'zhouba').map(a => a.id)
+  await ctl('POST', '/_e2e/human-write', { uids: listed })
+  const zo = await invited('zhouba', '周八')
+  const zoUid = (await accounts()).zhouba?.id
+  const zoc = await credential(zo.token)
+  const zoc2 = await credential(zo.token)
+  const zoAudit = (await db.query("SELECT 1 FROM audit WHERE action = 'forge.credential' AND record->>'result' = 'denied' AND record->>'resource' = $1", [`device:${zo.device}`])).rowCount
+  step('定制 Gitea 只许名单里的账号写（XJR_HUMAN_WRITE_UIDS）：周八的账号开好了，但连本人建令牌都被拒；设备取凭据得到 403 forge_write_denied，消息写明 uid 和要站点管理员加名单，不是 502 稍后重试；再问一次还是一样，审计记 denied',
+    zoc.status === 403 && zoc.json?.error === 'forge_write_denied' && conforms('api#/$defs/error', zoc.json) &&
+    zoc.json.message.includes(`uid ${zoUid}`) && zoc.json.message.includes('XJR_HUMAN_WRITE_UIDS') && zoc2.status === 403 && zoAudit === 2, [zoc.status, zoc.json, zoc2.status, zoAudit])
+  await ctl('POST', '/_e2e/human-write', { uids: [...listed, zoUid] })
+  const zoc3 = await credential(zo.token)
+  await grantWrite('zhouba')
+  const zoPush = await push('zhouba', zoc3.json)
+  await ctl('POST', '/_e2e/human-write', { uids: null })
+  step('站点管理员把周八的 uid 加进名单后，设备再取凭据就拿到令牌，推送成功', zoc3.status === 200 && zoPush.ok, [zoc3.status, zoPush])
+
   // ---------- a new member whose name Gitea already has: their own account ----------
   const lisiBefore = (await accounts()).lisi
   const l = await invited('lisi', '李四')

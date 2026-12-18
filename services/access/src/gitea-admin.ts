@@ -100,12 +100,22 @@ export async function provisionGiteaAccount(
 
 export class GiteaAuthError extends Error {}
 
+/**
+ * Gitea took the member's credentials but forbids this account to write (403): a site policy, such as the
+ * XJR_HUMAN_WRITE_UIDS list of a customized Gitea ("Site policy: read-only identity"), that only a site
+ * administrator can change. Asking again does not help until they do.
+ */
+export class GiteaWriteDenied extends Error {}
+const denied = async (res: Response, login: string, what: string) =>
+  new GiteaWriteDenied(`Gitea forbids ${login} to ${what} (403): ${(await res.text().catch(() => '')).slice(0, 200)}`)
+
 /** Deletes the member's token of this name; a token already gone is fine. */
 export async function deleteGiteaToken(apiUrl: string, login: string, password: string, name: string) {
   const res = await fetch(`${apiUrl}/api/v1/users/${encodeURIComponent(login)}/tokens/${encodeURIComponent(name)}`, {
     method: 'DELETE', redirect: 'error', signal: AbortSignal.timeout(12000), headers: basic(login, password)
   })
   if (res.status === 401) throw new GiteaAuthError('Gitea refused the member password')
+  if (res.status === 403) throw await denied(res, login, 'delete its access token')
   if (!res.ok && res.status !== 404) throw new Error(`Gitea token deletion failed (${res.status})`)
 }
 
@@ -117,6 +127,7 @@ export async function mintGiteaToken(apiUrl: string, login: string, password: st
     body: JSON.stringify({ name, scopes: FORGE_TOKEN_SCOPES })
   })
   if (res.status === 401) throw new GiteaAuthError('Gitea refused the member password')
+  if (res.status === 403) throw await denied(res, login, 'create an access token')
   if (res.status !== 201) throw new Error(`Gitea token creation failed (${res.status}): ${await res.text().catch(() => '')}`)
   const body = await res.json() as { sha1?: string }
   if (typeof body.sha1 !== 'string' || !body.sha1) throw new Error('Gitea token creation returned no token')

@@ -12,7 +12,7 @@ import { audit } from './audit.ts'
 import { seal, unseal } from './crypto.ts'
 import { type Db, type Queryable, tx } from './db.ts'
 import type { EventHub } from './events.ts'
-import { deleteGiteaToken, GiteaAuthError, GiteaNameTaken, mintGiteaToken, provisionGiteaAccount } from './gitea-admin.ts'
+import { deleteGiteaToken, GiteaAuthError, GiteaNameTaken, GiteaWriteDenied, mintGiteaToken, provisionGiteaAccount } from './gitea-admin.ts'
 import { giteaSelf, GiteaGrantError, refreshGiteaTokens, type ForgeOAuthConfig } from './gitea-oauth.ts'
 import { HttpError } from './http-error.ts'
 
@@ -135,8 +135,9 @@ export async function revokeForgeTokens(f: Forge) {
       } catch (e) {
         // The member changed the account's password in Gitea since: only they can delete the token now (in Gitea's
         // settings, Applications). Trying again would never succeed, so the audit says so once.
-        if (!(e instanceof GiteaAuthError)) throw e
-        left = `; Gitea refused the password Cloister holds, so token ${r.token_name} is left for the member to delete in Gitea`
+        if (e instanceof GiteaWriteDenied) left = `; ${e.message}, so token ${r.token_name} is left for a site administrator to delete in Gitea`
+        else if (e instanceof GiteaAuthError) left = `; Gitea refused the password Cloister holds, so token ${r.token_name} is left for the member to delete in Gitea`
+        else throw e
       }
       await db.query('DELETE FROM forge_device_tokens WHERE device_id = $1', [r.device_id])
       await audit(db, { origin: 'access', actor: 'access', action: 'forge.token_revoke', resource: `device:${r.device_id}`,
@@ -152,6 +153,14 @@ export async function forgetForgeGrant(c: Queryable, orgUserId: string) {
   await c.query('DELETE FROM forge_bind_states WHERE org_user_id = $1', [orgUserId])
   if (r.rowCount) await audit(c, { origin: 'access', actor: 'access', action: 'forge.token_revoke', resource: `user:${orgUserId}`, reason: `gitea:${r.rows[0].gitea_login}; OAuth refresh token dropped` })
 }
+
+/**
+ * 403 forge_write_denied (1.16.0): Gitea's site policy forbids the account to write, so it can get no token and push
+ * nothing. Only a site administrator can change that; the message says what to ask them for.
+ */
+export const writeDenied = (login: string, uid: string, e: Error) => new HttpError(403, 'forge_write_denied',
+  `Gitea does not let account ${login} (uid ${uid}) write, so it cannot push: ${e.message}. Ask a site administrator to allow ` +
+  `it (on a Gitea with a human-write list, add uid ${uid} to XJR_HUMAN_WRITE_UIDS in app.ini and restart Gitea)`)
 
 const mappingOf = async (q: Queryable, user: string) => (await q.query(`SELECT forge_uid, org_user_id, gitea_login, password_enc, kind
   FROM forge_member_mappings WHERE lower(org_user_id) = lower($1)`, [user])).rows[0]
@@ -182,6 +191,10 @@ export async function forgeCredential(f: Forge, user: string, device: string) {
   try { token = await mintGiteaToken(cfg.apiUrl, login, unseal(kek, m.password_enc).toString(), name) } catch (e) {
     // The password changed in Gitea since: the member did that, and only they may say what it is now.
     if (e instanceof GiteaAuthError) throw bindingRequired(cfg, 'password_changed')
+    if (e instanceof GiteaWriteDenied) {
+      await audit(db, { origin: 'access', actor: user, action: 'forge.credential', resource: `device:${device}`, result: 'denied', reason: `gitea:${login}; ${e.message}` })
+      throw writeDenied(login, m.forge_uid, e)
+    }
     throw new HttpError(502, 'forge_unavailable', `Gitea: ${(e as Error).message}`)
   }
   await db.query(`INSERT INTO forge_device_tokens(device_id, org_user_id, gitea_login, token_name) VALUES ($1, $2, $3, $4)
