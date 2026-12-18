@@ -11,12 +11,12 @@
 ## 第一次接入
 
 1. 在 Gitea 准备：
-   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用）。
+   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用），权限范围要有 `write:admin`；要连廊按项目给仓库写权限（第 4 步），还要 `write:repository`。
    - 一个给项目服务读仓库的普通账号（不能是管理员，UID 大于 1）及其个人访问令牌 → `GITEA_BOT`、`GITEA_READONLY_PAT`。
    - 加密已存令牌的密钥：`openssl rand -base64 32` → `GITEA_TOKEN_KEY`。
 2. 按下面的表注册 OAuth 应用。
 3. 填 `deploy/compose/.env` 的 Gitea 一节：`GITEA_URL`、`GITEA_PUBLIC_URL` 以及上面几项；要用 Gitea 登录看板，再把 `CLOISTER_WEB_LOGIN_PROVIDER` 改成 `gitea`。`docker compose up -d` 生效。
-4. 在 Gitea 里给成员分配仓库权限；在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。
+4. 在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。成员的仓库写权限缺省由人在 Gitea 里给、成员离开后由人收回；要连廊代管，设 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true`：项目成员自动得到项目已绑定仓库的写权限，退出组织、设备全部被撤销或离开项目时收回，人在 Gitea 里原本给过的权限连廊不碰（[access 的说明](../services/access/README.md)）。站点自己另有写限制的（例如定制 Gitea 的 `XJR_HUMAN_WRITE_UIDS` 名单），成员还要由人加进去，开关管不到。
 5. 用到实例配置（成员 MCP、独立 Gitea MCP、仓库目录）时，用 `scripts/gitea-lookup` 查要填的数字 ID，见下文。
 
 ## 要注册的 OAuth 应用

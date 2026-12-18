@@ -87,6 +87,7 @@ services:
       # Members bind a Gitea account they already have through the board's Gitea OAuth app (API 1.16.0).
       CLOISTER_WEB_GITEA_CLIENT_ID: ${CLOISTER_WEB_GITEA_CLIENT_ID:-}
       CLOISTER_WEB_GITEA_CLIENT_SECRET: ${CLOISTER_WEB_GITEA_CLIENT_SECRET:-}
+      CLOISTER_GITEA_GRANT_PROJECT_WRITE: ${CLOISTER_GITEA_GRANT_PROJECT_WRITE:-false}
     secrets: [signing_key, biz_public]
     # The administrator API (/v1/admin/*) and the Gatehouse plugin's /v1/gateway/* are not on the public entry;
     # reach them on this loopback port.

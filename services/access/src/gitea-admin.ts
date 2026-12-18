@@ -133,3 +133,38 @@ export async function mintGiteaToken(apiUrl: string, login: string, password: st
   if (typeof body.sha1 !== 'string' || !body.sha1) throw new Error('Gitea token creation returned no token')
   return body.sha1
 }
+
+// ---------- repository collaborators (CLOISTER_GITEA_GRANT_PROJECT_WRITE, forge-grants.ts) ----------
+// By the admin token, which needs write:repository for these besides write:admin for making accounts.
+
+const repoPath = (apiUrl: string, repo: string, login: string) => {
+  const [owner, name] = repo.split('/')
+  return `${apiUrl}/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/collaborators/${encodeURIComponent(login)}`
+}
+const collaborators = async (cfg: GiteaProvisionConfig, method: string, repo: string, login: string, body?: unknown) => {
+  const res = await fetch(repoPath(cfg.apiUrl, repo, login), { method, redirect: 'error', signal: AbortSignal.timeout(12000), headers: admin(cfg),
+    ...(body ? { body: JSON.stringify(body) } : {}) })
+  if (res.status === 401 || res.status === 403)
+    throw new Error(`Gitea refused the admin token for ${method} ${repo} collaborator ${login} (${res.status}); it needs the write:repository scope`)
+  return res
+}
+
+/** Whether the account already has access to the repository as a collaborator (a person may have added it). */
+export async function isGiteaCollaborator(cfg: GiteaProvisionConfig, repo: string, login: string) {
+  const res = await collaborators(cfg, 'GET', repo, login)
+  if (res.status === 204) return true
+  if (res.status === 404) return false
+  throw new Error(`Gitea collaborator check failed (${res.status})`)
+}
+
+/** Makes the account a collaborator with write permission. */
+export async function addGiteaCollaborator(cfg: GiteaProvisionConfig, repo: string, login: string) {
+  const res = await collaborators(cfg, 'PUT', repo, login, { permission: 'write' })
+  if (res.status !== 204) throw new Error(`Gitea collaborator ${login} on ${repo} failed (${res.status}): ${await res.text().catch(() => '')}`)
+}
+
+/** Takes the account off the repository's collaborators; one already gone is fine. */
+export async function removeGiteaCollaborator(cfg: GiteaProvisionConfig, repo: string, login: string) {
+  const res = await collaborators(cfg, 'DELETE', repo, login)
+  if (res.status !== 204 && res.status !== 404) throw new Error(`removing Gitea collaborator ${login} from ${repo} failed (${res.status})`)
+}

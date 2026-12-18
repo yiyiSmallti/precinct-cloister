@@ -1,6 +1,7 @@
 // Gitea for members (API 1.15.0, 1.16.0). A member's Gitea account is either one Cloister made for them or one they
 // already had and bound through Gitea OAuth (forge-bind.ts). Cloister makes accounts after an invite join (a job
-// retried until it succeeds, so a Gitea outage never fails a join). It never takes over an existing account by its name and never resets a password:
+// retried until it succeeds, so a Gitea outage never fails a join); a member who joined before, or without an invite,
+// and has neither chooses on their device between binding the account they have and asking for one. It never takes over an existing account by its name and never resets a password:
 // when Gitea already has an account by the member's name, it stops and the member chooses between binding that
 // account (if it is theirs) and a new one with a suffixed name.
 // Each approved device gets its credential from POST /v1/access/forge-credential: for an account Cloister made, an
@@ -26,6 +27,8 @@ export interface ForgeConfig {
   autoProvision: boolean
   /** The Gitea OAuth app members bind an account they already have through (1.16.0); unset, they cannot. */
   oauth?: ForgeOAuthConfig
+  /** Give project members write permission on the project's repositories (forge-grants.ts); off by default. */
+  grantProjectWrite?: boolean
 }
 
 /** What the Gitea functions work with; `log` hears the Gitea failures that are retried later. */
@@ -172,8 +175,12 @@ export async function forgeCredential(f: Forge, user: string, device: string) {
     if ((await jobOf(db, user))?.state === null) await runProvisionJobs(f, user)
     m = await mappingOf(db, user)
     if (!m) {
-      if ((await jobOf(db, user))?.state === 'name_taken') throw bindingRequired(cfg, 'name_taken', true)
-      throw new HttpError(409, 'forge_not_ready', 'your Gitea account is not ready yet; try again in a minute')
+      const job = await jobOf(db, user)
+      if (job?.state === 'name_taken') throw bindingRequired(cfg, 'name_taken', true)
+      if (job) throw new HttpError(409, 'forge_not_ready', 'your Gitea account is not ready yet; try again in a minute')
+      // Nothing queued: a member who joined before Cloister made accounts, or not with an invite. Their name may be
+      // an account they have under another name in Gitea, so they say which (forge-binding or forge-account).
+      throw bindingRequired(cfg, 'unbound', true)
     }
   }
   if (m.kind === 'oauth') return oauthCredential(f, user, device)
