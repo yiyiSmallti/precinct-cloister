@@ -12,7 +12,7 @@ import { audit } from './audit.ts'
 import { secret, seal, sha256, unseal } from './crypto.ts'
 import { tx } from './db.ts'
 import { type Forge, notifyForge } from './forge.ts'
-import { deleteGiteaToken } from './gitea-admin.ts'
+import { deleteGiteaToken, GiteaWriteDenied } from './gitea-admin.ts'
 import { exchangeGiteaCode, FORGE_OAUTH_SCOPE, giteaSelf, GiteaGrantError, type GiteaSelf, type GiteaTokens } from './gitea-oauth.ts'
 import { HttpError } from './http-error.ts'
 
@@ -141,7 +141,13 @@ export function registerForgeBinding(app: FastifyInstance, f: Forge, approvedDev
         if (old) {
           // Another account before: the device tokens Cloister made on it go now, while its password is still known.
           const toks = (await c.query('SELECT token_name FROM forge_device_tokens WHERE lower(org_user_id) = lower($1)', [row.org_user_id])).rows
-          if (old.password_enc) for (const t of toks) await deleteGiteaToken(cfg.apiUrl, old.gitea_login, unseal(kek, old.password_enc).toString(), t.token_name)
+          if (old.password_enc) for (const t of toks) {
+            // Gitea's site policy may forbid that account to write at all: the token stays for a site administrator.
+            try { await deleteGiteaToken(cfg.apiUrl, old.gitea_login, unseal(kek, old.password_enc).toString(), t.token_name) } catch (e) {
+              if (!(e instanceof GiteaWriteDenied)) throw e
+              reason += `; token ${t.token_name} of ${old.gitea_login} left in Gitea (${e.message})`
+            }
+          }
           await c.query('DELETE FROM forge_device_tokens WHERE lower(org_user_id) = lower($1)', [row.org_user_id])
           await c.query('DELETE FROM forge_member_mappings WHERE forge_uid = $1', [old.forge_uid])
           reason += `; instead of gitea:${old.forge_uid}/${old.gitea_login}`

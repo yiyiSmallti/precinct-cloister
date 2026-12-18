@@ -62,6 +62,9 @@
 //   POST /_e2e/oauth/revoke {login}                 the account revokes the app in its Gitea settings (its tokens go)
 //   POST /_e2e/password {login, password}           the account's owner changes its password in Gitea
 //   POST /_e2e/clock {advance_s}                    moves the fake's clock on (OAuth tokens expire by it)
+//   POST /_e2e/human-write {uids | null}            a customized Gitea's human-write list (XJR_HUMAN_WRITE_UIDS): any
+//                                                   other account's write (its own tokens, a push) is 403
+//                                                   "Site policy: read-only identity"; null turns it off
 import { execFile, spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -137,6 +140,9 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   const authorizations: { login: string; denied: boolean; redirect_uri: string; at: string }[] = []
   let skew = 0
   const clock = () => Date.now() + skew
+  let humanWrite: Set<number> | undefined
+  const readOnly = (a: Account) => !!humanWrite && !humanWrite.has(a.id)
+  const SITE_POLICY = { message: 'Site policy: read-only identity' }
   let browser: { login: string; deny: boolean } | undefined
   let redirectUri = opts.oauth?.redirectUri
   const oauthTtl = opts.oauthTtlS ?? 3600
@@ -203,6 +209,7 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       const a = accounts.get(decodeURIComponent(m[1]).toLowerCase())
       // Gitea makes and deletes tokens only for Basic with the account's own password.
       if (!a || w?.account !== a || w.by !== 'password' || !/^Basic /i.test(headers.authorization ?? '')) return [401, { message: 'unauthorized' }]
+      if (readOnly(a)) return [403, SITE_POLICY]
       if (method === 'POST' && !m[2]) {
         const b = json()
         if (a.tokens.has(b.name)) return [422, { message: 'access token name has been used already' }]
@@ -394,6 +401,10 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       a.password = String(b.password)
       return [200, {}]
     }
+    if (method === 'POST' && path === '/_e2e/human-write') {
+      humanWrite = Array.isArray(b.uids) ? new Set(b.uids.map(Number)) : undefined
+      return [200, { uids: humanWrite ? [...humanWrite] : null }]
+    }
     if (method === 'POST' && path === '/_e2e/clock') { skew += Number(b.advance_s ?? 0) * 1000; return [200, { now: new Date(clock()).toISOString() }] }
     if (method === 'POST' && path === '/_e2e/sync') return [200, { synced: await scan() }]
     if (method === 'POST' && path === '/_e2e/pulls') {
@@ -496,6 +507,7 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
           res.setHeader('www-authenticate', 'Basic realm="Gitea"')
           return rec.status = send(401, { message: 'pushing needs a member\'s credentials' })
         }
+        if (pushing && readOnly(w!.account)) return rec.status = send(403, SITE_POLICY)
         if (pushing && !writers.has(w!.account.login.toLowerCase())) return rec.status = send(403, { message: 'User permission denied for writing.' })
         rec.status = await backend(req, res, url, body)
         return
