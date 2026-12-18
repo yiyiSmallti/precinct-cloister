@@ -21,6 +21,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_SIGNING_KEY` / `CLOISTER_SIGNING_KEY_FILE` | Ed25519 私钥（PKCS#8 PEM），签 org_token |
 | `CLOISTER_KEK` | 32 字节 base64，工作区密钥落库前用它 AES-256-GCM 加密 |
 | `CLOISTER_ADMIN_TOKEN` | 控制台登录上线前的管理员令牌 |
+| `CLOISTER_ORG_ADMINS` | 组织管理员账号（成员 id，逗号分隔，大小写要一致）。设了就只有这些账号是组织管理员：库里记成 `org_admin`、`org_owner` 的其他账号按普通成员算，给其他账号的 `directory.manage` 不生效，`PUT /v1/admin/users/{id}/role` 和 `/permissions` 也会拒绝这样的授予（409）。`dept_lead` 和其余单项权限不受影响，库里的角色不改。不设则只看库里的角色。access、sync、project 要同值 |
 | `WECOM_CORP_ID` / `WECOM_AGENT_ID` / `WECOM_SECRET` | 企微自建应用，扫码加入用；不设则没有扫码加入，成员用邀请码加入 |
 | `WECOM_API_BASE` / `WECOM_OPEN_BASE` / `WECOM_LOGIN_BASE` | 企微接口地址，e2e 指向假企微 |
 | `CLOISTER_GATEWAY_SECRET` | gatehouse-cloister 调 `/v1/gateway/*` 时带的服务密钥；不设则这两个接口返回 503 |

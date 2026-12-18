@@ -5,7 +5,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { type Db, type Queryable, tx } from './db.ts'
 import { HttpError } from './http-error.ts'
-import { normalizeOrgRole, ROLE_RANK } from './roles.ts'
+import { effectiveOrgRole, ROLE_RANK } from './roles.ts'
 
 export type DirectoryAdminActions = {
   decideDevice(q: Queryable, device: string, action: 'approve' | 'reject' | 'revoke', actor: string): Promise<unknown>
@@ -25,7 +25,7 @@ function memberId(value: unknown): string {
   return value
 }
 
-const rank = (role: unknown) => ROLE_RANK[normalizeOrgRole(role)]
+const rank = (id: string, role: unknown) => ROLE_RANK[effectiveOrgRole(id, role)]
 
 export function registerDirectoryAdmin(app: FastifyInstance, db: Db, actorOf: ActorOf, reserved: Set<string>, actions: DirectoryAdminActions) {
   async function orgAdmin(req: FastifyRequest, q: Queryable = db, lock = false) {
@@ -36,7 +36,7 @@ export function registerDirectoryAdmin(app: FastifyInstance, db: Db, actorOf: Ac
 
   /** The actor's own role, re-read in the transaction: an administrator acts only on members ranked no higher. */
   async function actorRank(q: Queryable, actor: Actor) {
-    return rank((await q.query('SELECT org_role FROM users WHERE org_user_id=$1', [actor.id])).rows[0]?.org_role)
+    return rank(actor.id, (await q.query('SELECT org_role FROM users WHERE org_user_id=$1', [actor.id])).rows[0]?.org_role)
   }
 
   // Active members with their pending and approved devices, by name. Rejected and revoked devices are history.
@@ -54,7 +54,7 @@ export function registerDirectoryAdmin(app: FastifyInstance, db: Db, actorOf: Ac
         org_user_id: m.org_user_id,
         display_name: m.display_name || m.org_user_id,
         ...(m.department ? { department: m.department } : {}),
-        org_role: normalizeOrgRole(m.org_role),
+        org_role: effectiveOrgRole(m.org_user_id, m.org_role),
         devices: m.devices.map((d: any) => ({
           device_id: d.device_id, name: d.name, platform: d.platform, state: d.state,
           registered_at: new Date(d.registered_at).toISOString(),
@@ -75,7 +75,7 @@ export function registerDirectoryAdmin(app: FastifyInstance, db: Db, actorOf: Ac
       if (!owner || owner.left_at) throw new HttpError(404, 'not_found', 'no such device')
       if (action === 'approve' && reserved.has(owner.org_user_id.toLowerCase()))
         throw new HttpError(403, 'forbidden', 'devices of directory administrator IDs are approved by the site administrator')
-      if (owner.org_user_id !== actor.id && rank(owner.org_role) > await actorRank(c, actor))
+      if (owner.org_user_id !== actor.id && rank(owner.org_user_id, owner.org_role) > await actorRank(c, actor))
         throw new HttpError(403, 'forbidden', 'cannot decide a device of a higher-ranked member')
       return actions.decideDevice(c, id, action as 'approve' | 'reject' | 'revoke', actor.id)
     })
@@ -88,7 +88,7 @@ export function registerDirectoryAdmin(app: FastifyInstance, db: Db, actorOf: Ac
       if (member === actor.id) throw new HttpError(409, 'invalid_state', 'administrators leave the organization themselves, not through removal')
       const target = (await c.query('SELECT org_role FROM users WHERE org_user_id=$1 AND left_at IS NULL', [member])).rows[0]
       if (!target) throw new HttpError(404, 'not_found', 'no such member')
-      if (rank(target.org_role) > await actorRank(c, actor))
+      if (rank(member, target.org_role) > await actorRank(c, actor))
         throw new HttpError(403, 'forbidden', 'cannot remove a higher-ranked member')
       return actions.removeMember(c, member, actor.id)
     })

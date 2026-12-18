@@ -22,6 +22,7 @@ CLOISTER_SIGNING_PUBLIC_KEY="$(cat signing_pub.pem)" npm run sync
 | `CLOISTER_LEASE_TTL_S` | acquire 不带 ttl_s 时的租约时长，默认 1800 |
 | `CLOISTER_SERVICE_TOKEN` | 可选。Cloister 内部服务（orchestrator）的令牌：带 `X-Cloister-On-Behalf-Of: <org_user_id>` 头代用户读写，调用方不是设备，所以不能 reclaim。没有 `CLOISTER_SESSIONS_KEY` 时，会话脱敏密钥由它派生 |
 | `CLOISTER_ADMIN_TOKEN` | 可选。与 access 同值的管理员令牌：删除会话（`DELETE /v1/sessions/{id}`）、读任何会话。不配就没有这两项 |
+| `CLOISTER_ORG_ADMINS` | 可选。组织管理员账号，与 access 同值；设了就只有这些账号凭管理员角色读全部会话。说明见 [access](../access/README.md#运行) |
 | `CLOISTER_SESSIONS_KEY` / `CLOISTER_SESSIONS_KEY_FILE` | 可选。会话仓库的根密钥（base64，≥ 32 字节），组织会话脱敏密钥由它派生；不配时依次用服务令牌、签名私钥派生，都没有则会话仓库关闭（`/v1/sessions…` 404，启动日志写明）。换了来源，`key_id` 随之变 |
 | `CLOISTER_SESSIONS_NER_ADDR` | 可选。Gatehouse `gatehouse.plugin.v1.Detector` gRPC 服务的 `host:port`（明文），配了且策略 `sessions.ner: auto` 时落盘前做服务端 NER |
 | `CLOISTER_SESSIONS_NER_TIMEOUT_MS` | 每次 Detect 调用的超时，默认 5000 |

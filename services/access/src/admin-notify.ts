@@ -6,6 +6,7 @@
 // reason is logged; the join itself never depends on it.
 import { sha256 } from './crypto.ts'
 import type { Queryable } from './db.ts'
+import { orgAdminAccounts } from './roles.ts'
 import { resolveWecomTouser } from './wecom-binding.ts'
 
 /** The board page where administrators approve devices (services/project/web/devices.js: 设备与成员). */
@@ -21,16 +22,20 @@ export function pendingDeviceText(d: PendingDevice, boardUrl?: string): string {
 }
 
 /**
- * Queues the notice for every organization administrator (org_admin and org_owner who have not left) that WeCom can
- * reach. Idempotent per device and administrator. Returns how many were queued.
+ * Queues the notice for every organization administrator (the accounts in CLOISTER_ORG_ADMINS, or org_admin and
+ * org_owner when it is unset; not those who have left) that WeCom can reach. Idempotent per device and administrator.
+ * Returns how many were queued.
  */
 export async function notifyPendingDevice(q: Queryable, d: PendingDevice, boardUrl: string | undefined, log: (msg: string) => void): Promise<number> {
   if (!(await q.query("SELECT to_regclass('bot_wecom_out') AS t")).rows[0].t) {
     log(`device ${d.device_id} is pending approval; administrators not told: the WeCom channel (bot host) is not set up`)
     return 0
   }
-  const admins = (await q.query(`SELECT org_user_id FROM users WHERE org_role IN ('org_admin', 'org_owner') AND left_at IS NULL
-    ORDER BY org_user_id`)).rows.map(r => r.org_user_id as string)
+  const accounts = orgAdminAccounts()
+  const admins = (await (accounts.length
+    ? q.query('SELECT org_user_id FROM users WHERE org_user_id = ANY($1::text[]) AND left_at IS NULL ORDER BY org_user_id', [accounts])
+    : q.query(`SELECT org_user_id FROM users WHERE org_role IN ('org_admin', 'org_owner') AND left_at IS NULL
+    ORDER BY org_user_id`))).rows.map(r => r.org_user_id as string)
   if (!admins.length) {
     log(`device ${d.device_id} is pending approval; administrators not told: the organization has no org_admin`)
     return 0

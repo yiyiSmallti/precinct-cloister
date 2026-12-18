@@ -53,6 +53,7 @@ Cloister 需要的客户端行为（Alcove connector）与网关行为（Gatehou
 | 变量 | 哪些服务要同值 | 详细说明 |
 | --- | --- | --- |
 | `CLOISTER_ADMIN_TOKEN` | access、sync | [sync](services/sync/README.md#运行) |
+| `CLOISTER_ORG_ADMINS`（可选，组织管理员账号） | access、sync、project | [access](services/access/README.md#运行) |
 | `CLOISTER_SERVICE_TOKEN` | sync、project、bothost、watchdog、orchestrator；sync 还用它派生会话脱敏密钥，事后改它密钥也会变 | [orchestrator](services/orchestrator/README.md#运行) |
 | `CLOISTER_ORG_ID` | access、sync、project、bothost | [access](services/access/README.md#运行) |
 | 组织签名密钥 | access 用私钥签发，sync、project、bothost 用公钥校验 | [sync](services/sync/README.md#运行) |
