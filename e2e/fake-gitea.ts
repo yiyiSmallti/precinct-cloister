@@ -44,6 +44,9 @@
 //   POST   /api/v1/users/{login}/tokens, DELETE …/tokens/{name}: personal access tokens, Basic with the account's own
 //          password only (as Gitea requires)
 //   GET    /api/v1/user                            the account an OAuth access token (Bearer) or a personal token is for
+//   GET/PUT/DELETE /api/v1/repos/acme/app/collaborators/{login}  with the admin token: whether the account may write
+//          (204/404), give it write permission ({permission: 'write'}), take it away; each PUT and DELETE is
+//          recorded in collaborator_changes (access's CLOISTER_GITEA_GRANT_PROJECT_WRITE, forge-grants.ts)
 //   GET    /login/oauth/authorize                  the OAuth app (opts.oauth): PKCE S256 only; the browser's signed-in
 //          account (POST /_e2e/browser) authorizes at once (or denies), back to the redirect_uri with code and state
 //   POST   /login/oauth/access_token               authorization_code (client secret, code, verifier, same redirect_uri)
@@ -56,7 +59,7 @@
 // More control:
 //   POST /_e2e/accounts {login, password?, email?, admin?, active?}   an account made in Gitea before (→ {id, login, password})
 //   GET  /_e2e/accounts  {accounts: [{id, login, email, password, admin, active, write, tokens: [names], oauth: {access, refresh}}],
-//                         password_resets, authorizations}
+//                         password_resets, authorizations, collaborator_changes}
 //   POST /_e2e/collaborators {login, write}         grants or takes away write permission on acme/app
 //   POST /_e2e/browser {login | null, deny?}        who is signed in to Gitea in the member's browser; deny: they refuse
 //   POST /_e2e/oauth/revoke {login}                 the account revokes the app in its Gitea settings (its tokens go)
@@ -132,6 +135,7 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   for (const u of Object.values(GITEA_USERS))
     accounts.set(u.login, { id: u.id, login: u.login, email: `${u.login}@example.invalid`, password: randomUUID(), admin: false, active: true, tokens: new Map() })
   const writers = new Set(Object.keys(GITEA_USERS))
+  const collaboratorChanges: { login: string; op: 'add' | 'remove'; at: string }[] = []
   let nextUid = 200
   const passwordResets: { login: string; at: string }[] = []
   const authorizations: { login: string; denied: boolean; redirect_uri: string; at: string }[] = []
@@ -188,6 +192,20 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       const a: Account = { id: nextUid++, login, email, password: String(b.password), admin: false, active: true, tokens: new Map() }
       accounts.set(login.toLowerCase(), a)
       return [201, accountJson(a)]
+    }
+    if ((m = /^\/api\/v1\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)$/.exec(path)) && ['GET', 'PUT', 'DELETE'].includes(method)) {
+      if (!opts.adminToken || headers.authorization !== 'token ' + opts.adminToken) return [401, { message: 'admin token required' }]
+      if (`${m[1]}/${m[2]}`.toLowerCase() !== REPO) return [404, { message: 'repository not found' }]
+      const a = accounts.get(decodeURIComponent(m[3]).toLowerCase())
+      if (!a) return [404, { message: 'user not found' }]
+      const login = a.login.toLowerCase()
+      if (method === 'GET') return [writers.has(login) ? 204 : 404, undefined]
+      if (method === 'PUT') {
+        if (json().permission !== 'write') return [422, { message: 'only write permission in this fake' }]
+        writers.add(login)
+      } else writers.delete(login)
+      collaboratorChanges.push({ login: a.login, op: method === 'PUT' ? 'add' : 'remove', at: now() })
+      return [204, undefined]
     }
     if ((m = /^\/api\/v1\/admin\/users\/([^/]+)$/.exec(path)) && method === 'PATCH') {
       if (!opts.adminToken || headers.authorization !== 'token ' + opts.adminToken) return [401, { message: 'admin token required' }]
@@ -367,7 +385,7 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       const held = (login: string) => ({ access: [...oauthAccess.values()].filter(o => o.login === login && o.expires > clock()).length,
         refresh: [...oauthRefresh.values()].filter(l => l === login).length })
       return [200, { accounts: [...accounts.values()].map(a => ({ id: a.id, login: a.login, email: a.email, password: a.password, admin: a.admin, active: a.active,
-        write: writers.has(a.login.toLowerCase()), tokens: [...a.tokens.keys()], oauth: held(a.login.toLowerCase()) })), password_resets: passwordResets, authorizations }]
+        write: writers.has(a.login.toLowerCase()), tokens: [...a.tokens.keys()], oauth: held(a.login.toLowerCase()) })), password_resets: passwordResets, authorizations, collaborator_changes: collaboratorChanges }]
     }
     if (method === 'POST' && path === '/_e2e/collaborators') {
       const a = accounts.get(String(b.login ?? '').toLowerCase())

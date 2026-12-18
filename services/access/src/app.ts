@@ -13,6 +13,7 @@ import { resolveWecomMember, wecomBindReturnPath } from './wecom-binding.ts'
 import { registerDirectory } from './directory.ts'
 import { type Forge, forgeCredential, forgetForgeGrant, queueProvision, requestForgeAccount, revokeForgeTokens, runProvisionJobs } from './forge.ts'
 import { registerForgeBinding } from './forge-bind.ts'
+import { syncRepoGrants } from './forge-grants.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, joinLink, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
@@ -31,7 +32,8 @@ const WEB_TICKET_TTL_S = 60
 /** An enrollment code (API 1.15.0) carries one Alcove device of the member in, within ten minutes. */
 const ENROLLMENT_TTL_S = 10 * 60
 /** How often access works off Gitea provision jobs and deletes revoked devices' Gitea tokens. */
-const FORGE_SWEEP_MS = 60_000
+/** How often the Gitea sweep runs (accounts, tokens, repository grants); CLOISTER_FORGE_SWEEP_MS for tests. */
+const FORGE_SWEEP_MS = Number(process.env.CLOISTER_FORGE_SWEEP_MS) > 0 ? Number(process.env.CLOISTER_FORGE_SWEEP_MS) : 60_000
 const ENROLLMENT_REFUSED = 'the enrollment code is not valid: it may be mistyped, used, expired, or for another Alcove device; ask your other device for a new one'
 
 /** The states of inviteView as SQL, so a listing filters before its limit (the newest rows may all be used). */
@@ -77,7 +79,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   const forgeSweep = async () => {
     if (!forge || sweeping) return
     sweeping = true
-    try { await runProvisionJobs(forge); await revokeForgeTokens(forge) } catch (err) { forge.log?.(err) } finally { sweeping = false }
+    try { await runProvisionJobs(forge); await revokeForgeTokens(forge); await syncRepoGrants(forge) } catch (err) { forge.log?.(err) } finally { sweeping = false }
   }
 
   const body = <T = any>(req: FastifyRequest, ref: string): T => {

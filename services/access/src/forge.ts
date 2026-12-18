@@ -26,6 +26,8 @@ export interface ForgeConfig {
   autoProvision: boolean
   /** The Gitea OAuth app members bind an account they already have through (1.16.0); unset, they cannot. */
   oauth?: ForgeOAuthConfig
+  /** Give project members write permission on the project's repositories (forge-grants.ts); off by default. */
+  grantProjectWrite?: boolean
 }
 
 /** What the Gitea functions work with; `log` hears the Gitea failures that are retried later. */

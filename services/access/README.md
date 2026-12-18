@@ -28,11 +28,13 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
 | `CLOISTER_GATEWAY_URL` | 下发给设备的 Gatehouse 地址（`gateway_token` 响应的 `gateway_url`） |
 | `CLOISTER_CLIENT_REDIRECT_ALLOW` | 允许接收企微 code 的客户端回跳地址（正则），默认只允许本机回环与 `alcove://` |
 | `CLOISTER_WEB_BOARD_URL` | 网页看板（project 服务的 `/board`）的对外地址；设了才开放网页登录 `/v1/access/web/*`，还需要企微自建应用。网页登录的回调 `<CLOISTER_PUBLIC_URL>/v1/access/web/callback` 同样要在可信域名下 |
-| `GITEA_ADMIN_TOKEN` / `GITEA_ADMIN_TOKEN_FILE` | Gitea 管理员令牌（1.15.0）；和 Gitea 地址一起设了才开放 `POST /v1/access/forge-credential`，否则它返回 404 |
+| `GITEA_ADMIN_TOKEN` / `GITEA_ADMIN_TOKEN_FILE` | Gitea 管理员令牌（1.15.0），要有 `write:admin`；打开下面的 `CLOISTER_GITEA_GRANT_PROJECT_WRITE` 时还要有 `write:repository`。和 Gitea 地址一起设了才开放 `POST /v1/access/forge-credential`，否则它返回 404 |
 | `CLOISTER_GITEA_ADMIN_URL` | access 调 Gitea API 的地址（可以是内网），缺省依次取 `CLOISTER_WEB_GITEA_API_URL`、`GITEA_URL` |
 | `CLOISTER_GITEA_PUBLIC_URL` | 下发给设备的 Gitea 网页地址（`forge_credential.base_url`，git over HTTPS 用），缺省依次取 `CLOISTER_WEB_GITEA_URL`、`GITEA_PUBLIC_URL`、上面的 API 地址 |
 | `CLOISTER_WECOM_AUTO_PROVISION` | 为 `true` 且配了 Gitea 管理员令牌时，邀请加入的成员自动开 Gitea 账号（1.15.0），成员也能在客户端要连廊另开一个（1.16.0）；邮箱域名取 `GITEA_PROVISION_EMAIL_DOMAIN`，缺省为看板或本服务的主机名 |
 | `CLOISTER_GITEA_OAUTH_CLIENT_ID(_FILE)` / `CLOISTER_GITEA_OAUTH_CLIENT_SECRET(_FILE)` | 成员绑定自己已有 Gitea 账号用的 OAuth 应用（1.16.0），缺省取看板 Gitea 登录的 `CLOISTER_WEB_GITEA_CLIENT_ID(_FILE)` / `CLOISTER_WEB_GITEA_CLIENT_SECRET(_FILE)`，即复用看板那个应用；不配就不能绑定，`POST /v1/access/forge-binding` 返回 404 |
+| `CLOISTER_GITEA_GRANT_PROJECT_WRITE` | 为 `true` 时连廊按项目成员给项目已绑定仓库的写权限，成员离开时收回（见下文「仓库写权限」）；缺省关，仓库权限由人在 Gitea 里给 |
+| `CLOISTER_FORGE_SWEEP_MS` | Gitea 后台扫描（开户重试、令牌收回、仓库写权限）的间隔，缺省 60000；测试才调 |
 | `CLOISTER_GITEA_OAUTH_REDIRECT_URL` | 这个 OAuth 应用登记的回调，缺省为看板的 `/v1/project/web/gitea/callback`（`CLOISTER_WEB_BOARD_URL`，没有则本服务地址）。看板回调把 `gfb_` 开头的 state 原样转到 `/v1/access/forge/callback`，所以复用看板应用时不用在 Gitea 里再登记回调 |
 
 ## 设计要点
@@ -45,7 +47,7 @@ CLOISTER_ADMIN_TOKEN=... WECOM_CORP_ID=... WECOM_AGENT_ID=... WECOM_SECRET=... n
   - 绑定已有账号：已获批的设备 `POST /v1/access/forge-binding` 得到 Gitea 授权页地址（PKCE S256，10 分钟有效），成员在浏览器里用自己的账号授权；Gitea 回到看板回调、再转到 `/v1/access/forge/callback`。连廊用 code 换令牌、查 `/api/v1/user`，拒绝站点管理员、未激活和已绑给另一位成员的账号，然后出一张确认页，写明把哪个 Gitea 账号绑到哪位连廊成员，成员点「确认绑定」才绑定（Gitea 对授权过的应用会跳过同意页，没有这一步，别人发起的链接就能把你的账号绑给他）。绑定后映射是 `kind = 'oauth'`，只存加密的刷新令牌，不存密码；之前若绑的是连廊开的另一个账号，先删掉它上面的设备令牌再换。绑定成功或开户、或开户停在同名时，成员已获批的设备收到 `forge.updated` 事件，重新取凭据。
   - 取凭据：`POST /v1/access/forge-credential` 对连廊开的账号签一个名为 `alcove-<device_id>` 的令牌（`write:repository`、`read:user`），先删同名旧令牌再建，库里只记令牌名；对绑定的账号用刷新令牌换一张短期 OAuth 访问令牌（带 `expires_at`，Gitea 缺省 1 小时；刷新令牌每次轮换）。应答里 `kind` 说明是哪种。账号还没开好返回 409 `forge_not_ready`；需要成员自己处理时返回 409 `forge_binding_required`，`reason` 是 `name_taken`（同名账号）、`expired`（OAuth 授权失效，例如成员在 Gitea 里撤销了）、`password_changed`（成员在 Gitea 里改了连廊开的账号的密码，连廊不重设，请成员绑定这个账号）或 `no_secret`（早年开的账号连廊没存密码），`can_bind`、`can_create` 说明能不能绑定、能不能另开。
   - 收回：设备被撤销、拒绝或成员退出后，马上（之后每分钟兜底）删掉对应设备令牌；成员改过密码、令牌删不掉的，审计记一条 denied，请成员自己在 Gitea 设置里删。成员退出时丢掉 OAuth 刷新令牌；Gitea 没有吊销 OAuth 授权的接口，已经发出的访问令牌最长活到 Gitea 的 `ACCESS_TOKEN_EXPIRATION_TIME`（缺省 1 小时），要更短就调小这个设置。
-  - 仓库权限不归连廊：站点策略是真人写操作的仓库权限由人在 Gitea 里给（`docs/instance-configuration.md`），所以成员能推送组织仓库还要有人在 Gitea 给 TA 写权限，退出后也由人收回。
+  - 仓库写权限：缺省不归连廊。站点策略是真人写操作的仓库权限由人在 Gitea 里给（`docs/instance-configuration.md`），所以成员能推送组织仓库还要有人在 Gitea 给 TA 写权限，退出后也由人收回。站点打开 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true` 后由连廊来管（`src/forge-grants.ts`，随上面的后台扫描运行）：项目的每位成员，只要还在组织里、至少有一台已获批的设备、有 Gitea 映射，就用管理员令牌把 TA 的 Gitea 账号加为项目已绑定仓库的写协作者（`PUT /repos/{owner}/{repo}/collaborators/{login}`，审计 `forge.repo_grant`），记在 `forge_repo_grants`；成员退出、设备全部被撤销、离开项目、仓库解绑或改绑了别的账号时移除（审计 `forge.repo_revoke`）。离开组织和撤销设备之后马上扫一次，项目成员变化等下一次扫描（缺省 1 分钟内）。账号在 Gitea 上原本就是协作者的（人给过），只记 `granted = false`，连廊不碰，之后也不收回。开关管不到站点自己的写限制：像 xjrckj 这样定制了「真人写操作」的 Gitea，成员的 uid 还要由人加进 `app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS`（改完重启 Gitea），否则有了写权限推送仍是 403。
 - 设备审批由策略 `devices.require_admin_approval` 决定；`devices.max_devices_per_user` 限制每人设备数。待审批期间 refresh 返回 403 `device_pending`；被拒绝或撤销后返回 401 `revoked` + `wipe`，`device_state` 写明是 `rejected` 还是 `revoked`。设备进入待审批时，加入提交后给每位组织管理员（`org_role` 为 `org_admin` 或 `org_owner`、未退出）在 bothost 的企微发送队列 `bot_wecom_out` 里排一条消息，由 bothost 发出，带看板设备页 `<CLOISTER_WEB_BOARD_URL>/board/#/devices`；没有这张表（没部署 bothost）、没有管理员或管理员没有企微账号时不发，记日志。
 - org_token：EdDSA JWT，15 分钟，claims 为 org_id、sub（org_user_id）、device_id、policy_version。每次请求还会查设备状态，所以撤销立即生效，返回 401 `revoked` + `wipe: true`。
 - refresh_token：只存 SHA-256，单次使用、每次轮换；用过的再用返回 401。

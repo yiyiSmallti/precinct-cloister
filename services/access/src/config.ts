@@ -84,6 +84,7 @@ function forgeConfig(env: NodeJS.ProcessEnv, publicUrl: string, boardUrl?: strin
     adminToken: token,
     emailDomain: (env.GITEA_PROVISION_EMAIL_DOMAIN || new URL(boardUrl ?? publicUrl).hostname).trim(),
     autoProvision: env.CLOISTER_WECOM_AUTO_PROVISION === 'true',
+    grantProjectWrite: env.CLOISTER_GITEA_GRANT_PROJECT_WRITE === 'true',
     ...clientId && clientSecret ? { oauth: { clientId, clientSecret, redirectUri: new URL(redirectUri).toString() } } : {}
   }
 }
