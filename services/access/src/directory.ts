@@ -7,7 +7,7 @@ import { type Db, type Queryable, tx } from './db.ts'
 import { authorizedWebSession, decideMemberRequest, listMemberRequests } from './member-admission.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, inviteView, joinLink, lockInviteIdentity, newInviteCode, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
-import { canManageDirectory, normalizeOrgRole, normalizePermissions, roleAtLeast } from './roles.ts'
+import { canManageDirectory, effectiveOrgRole, effectivePermissions, roleAtLeast } from './roles.ts'
 import { registerDirectoryAdmin, type DirectoryAdminActions } from './directory-admin.ts'
 
 const INTERNAL = '/v1/internal/directory'
@@ -65,12 +65,13 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
         AND ${authorizedWebSession}
         ${lock ? 'FOR SHARE OF s' : ''}`, [sha256(token)])).rows[0]
     if (!member) throw new HttpError(401, 'unauthorized', 'board session expired or revoked')
+    const role = effectiveOrgRole(member.org_user_id, member.org_role)
     const allowed = admins.has(member.org_user_id) || canManageDirectory({
-      org_role: normalizeOrgRole(member.org_role),
-      permissions: normalizePermissions(member.permissions)
+      org_role: role,
+      permissions: effectivePermissions(member.org_user_id, member.permissions)
     })
     if (!allowed) throw new HttpError(403, 'forbidden', 'directory administrator required')
-    return { id: member.org_user_id as string, orgAdmin: roleAtLeast(normalizeOrgRole(member.org_role), 'org_admin') } as DirectoryActor
+    return { id: member.org_user_id as string, orgAdmin: roleAtLeast(role, 'org_admin') } as DirectoryActor
   }
 
   async function internalActor(req: FastifyRequest, q: Queryable = db, lock = false) {

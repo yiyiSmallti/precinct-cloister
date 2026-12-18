@@ -46,6 +46,33 @@ export function normalizeOrgRole(value: unknown): OrgRole {
   return isOrgRole(value) ? value : 'member'
 }
 
+/**
+ * CLOISTER_ORG_ADMINS: the member IDs (comma separated, matched exactly) that are the organization's only administrators.
+ * Unset, users.org_role alone decides. Every service that checks roles must be given the same value.
+ */
+export function orgAdminAccounts(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.CLOISTER_ORG_ADMINS ?? '').split(',').map(id => id.trim()).filter(Boolean)
+}
+
+/**
+ * The role that counts for a member. With CLOISTER_ORG_ADMINS set, the accounts it lists are at least org_admin, and
+ * anyone else stored as org_admin or org_owner is an ordinary member. The stored role is left as it is.
+ */
+export function effectiveOrgRole(orgUserId: string, stored: unknown): OrgRole {
+  const role = normalizeOrgRole(stored)
+  const admins = orgAdminAccounts()
+  if (!admins.length || admins.includes(orgUserId) === roleAtLeast(role, 'org_admin')) return role
+  return admins.includes(orgUserId) ? 'org_admin' : 'member'
+}
+
+/** The permissions that count: with CLOISTER_ORG_ADMINS set, directory.manage (inviting and admitting members) is for its accounts only. */
+export function effectivePermissions(orgUserId: string, stored: unknown): string[] {
+  const permissions = normalizePermissions(stored)
+  const admins = orgAdminAccounts()
+  if (!admins.length || admins.includes(orgUserId)) return permissions
+  return permissions.filter(p => p !== 'directory.manage')
+}
+
 export function normalizeDepartmentList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
@@ -102,7 +129,7 @@ export function canReadAudit(auth: Pick<ActorAuth, 'org_role' | 'permissions'>):
   return roleAtLeast(auth.org_role, 'org_admin') || hasPermission(auth, 'audit.read')
 }
 
-/** Loads an active member's role, department, managed departments, and capabilities. */
+/** Loads an active member's effective role, department, managed departments, and capabilities. */
 export async function loadActorAuth(q: Queryable, orgUserId: string): Promise<ActorAuth | undefined> {
   const row = (
     await q.query(
@@ -115,10 +142,10 @@ export async function loadActorAuth(q: Queryable, orgUserId: string): Promise<Ac
   if (!row) return undefined
   return {
     org_user_id: row.org_user_id,
-    org_role: normalizeOrgRole(row.org_role),
+    org_role: effectiveOrgRole(row.org_user_id, row.org_role),
     department: typeof row.department === 'string' ? row.department.trim() : '',
     managed_departments: normalizeDepartmentList(row.managed_departments),
-    permissions: normalizePermissions(row.permissions),
+    permissions: effectivePermissions(row.org_user_id, row.permissions),
     wecom_userid: typeof row.wecom_userid === 'string' && row.wecom_userid.trim() ? row.wecom_userid.trim() : null
   }
 }

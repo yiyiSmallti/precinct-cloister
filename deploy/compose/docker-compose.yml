@@ -67,6 +67,7 @@ services:
       CLOISTER_BIZ_PUBLIC_KEY_FILE: /run/secrets/biz_public
       CLOISTER_KEK: ${CLOISTER_KEK:?set CLOISTER_KEK in .env}
       CLOISTER_ADMIN_TOKEN: ${CLOISTER_ADMIN_TOKEN:?set CLOISTER_ADMIN_TOKEN in .env}
+      CLOISTER_ORG_ADMINS: ${CLOISTER_ORG_ADMINS:-}
       CLOISTER_MCP_DIRECTORY_ADMINS: ${CLOISTER_MCP_DIRECTORY_ADMINS:-}
       # Gatehouse: the same secret is GATEHOUSE_CLOISTER_SECRET on the Gatehouse side.
       CLOISTER_GATEWAY_SECRET: ${CLOISTER_GATEWAY_SECRET:-}
@@ -100,6 +101,7 @@ services:
       # Also the root of the session redaction key: changing it changes the key.
       CLOISTER_SERVICE_TOKEN: ${CLOISTER_SERVICE_TOKEN:?set CLOISTER_SERVICE_TOKEN in .env}
       CLOISTER_ADMIN_TOKEN: ${CLOISTER_ADMIN_TOKEN:?set CLOISTER_ADMIN_TOKEN in .env}
+      CLOISTER_ORG_ADMINS: ${CLOISTER_ORG_ADMINS:-}
     secrets: [signing_public]
     volumes: [blobs:/data/blobs]
 
@@ -122,6 +124,7 @@ services:
       CLOISTER_ORCHESTRATOR_URL: http://orchestrator:8082
       # true only with the Orchestrator running (--profile cloud).
       CLOISTER_DISPATCH_CLOUD_ENABLED: ${CLOISTER_DISPATCH_CLOUD_ENABLED:-false}
+      CLOISTER_ORG_ADMINS: ${CLOISTER_ORG_ADMINS:-}
       CLOISTER_MCP_DIRECTORY_ADMINS: ${CLOISTER_MCP_DIRECTORY_ADMINS:-}
       WECOM_CORP_ID: ${WECOM_CORP_ID:-}
       WECOM_BOT_NAME: ${WECOM_BOT_NAME:-}

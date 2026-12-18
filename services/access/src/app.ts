@@ -16,7 +16,7 @@ import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, joinLink, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
 import { layers, putLayer, snapshot } from './policy.ts'
-import { isOrgRole, normalizeDepartmentList } from './roles.ts'
+import { effectiveOrgRole, effectivePermissions, isOrgRole, normalizeDepartmentList, normalizePermissions } from './roles.ts'
 import { Wecom, WecomError } from './wecom.ts'
 
 const ORG_TOKEN_TTL_S = 15 * 60
@@ -825,6 +825,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const b = (req.body ?? {}) as Record<string, unknown>
     if (!Array.isArray(b.permissions) || b.permissions.some((x: unknown) => typeof x !== 'string' || !/^[a-z][a-z0-9_.]{0,63}$/.test(x as string)))
       throw new HttpError(400, 'invalid_request', 'permissions must be an array of permission names')
+    if (effectivePermissions(id, b.permissions).length < normalizePermissions(b.permissions).length)
+      throw new HttpError(409, 'conflict', 'directory.manage is limited to the administrator accounts in CLOISTER_ORG_ADMINS')
     const r = await db.query('UPDATE users SET permissions=$2 WHERE org_user_id=$1 AND left_at IS NULL RETURNING org_user_id', [id, JSON.stringify(b.permissions)])
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'member not found')
     await audit(db, { origin: 'access', actor: admin, action: 'directory.permissions', resource: 'user:' + id, reason: (b.permissions as string[]).join(',') })
@@ -838,6 +840,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const b = (req.body ?? {}) as Record<string, unknown>
     if (!isOrgRole(b.org_role))
       throw new HttpError(400, 'invalid_request', 'org_role must be one of member, dept_lead, org_admin, org_owner')
+    if (effectiveOrgRole(id, b.org_role) !== b.org_role)
+      throw new HttpError(409, 'conflict', 'administrators are set by CLOISTER_ORG_ADMINS: the accounts it lists stay org_admin or above, and no other account can be')
     if (b.department !== undefined && typeof b.department !== 'string')
       throw new HttpError(400, 'invalid_request', 'department must be a string')
     if (b.managed_departments !== undefined && (!Array.isArray(b.managed_departments) || b.managed_departments.some(x => typeof x !== 'string')))

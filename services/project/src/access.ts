@@ -3,7 +3,7 @@ import type { KeyObject } from 'node:crypto'
 import type { FastifyRequest } from 'fastify'
 import type { Queryable } from '@precinct/cloister-access/db'
 import { authorizedWebSession } from '@precinct/cloister-access/member-admission'
-import { effectiveManagedDepartments, loadActorAuth, normalizeDepartmentList, normalizeOrgRole, normalizePermissions, type OrgRole } from '@precinct/cloister-access/roles'
+import { effectiveManagedDepartments, effectiveOrgRole, effectivePermissions, loadActorAuth, normalizeDepartmentList } from '@precinct/cloister-access/roles'
 import { sha256, verifyOrgToken } from '@precinct/cloister-access/crypto'
 
 export class Problem extends Error {
@@ -50,10 +50,10 @@ export async function webMemberBySessionHash(q: Queryable, sessionHash: string) 
     wecom_userid: row.wecom_userid as string | null,
     wecom_name: row.wecom_name as string | null,
     wecom_bound_at: row.wecom_bound_at as Date | null,
-    org_role: normalizeOrgRole(row.org_role) as OrgRole,
+    org_role: effectiveOrgRole(row.org_user_id, row.org_role),
     department: typeof row.department === 'string' ? row.department.trim() : '',
     managed_departments: normalizeDepartmentList(row.managed_departments),
-    permissions: normalizePermissions(row.permissions)
+    permissions: effectivePermissions(row.org_user_id, row.permissions)
   }
 }
 
@@ -153,7 +153,7 @@ export async function assignmentScope(q: Queryable, project: string, actor: stri
     const departments = await effectiveManagedDepartments(q, auth)
     return members.filter(m => departments.includes(m.department?.trim())).map(m => m.user_id)
   }
-  if (members.some(m => m.org_role === 'dept_lead') ||
+  if (members.some(m => effectiveOrgRole(m.user_id, m.org_role) === 'dept_lead') ||
       !members.some(m => m.user_id === actor && m.role === 'owner')) return []
   return members.map(m => m.user_id)
 }

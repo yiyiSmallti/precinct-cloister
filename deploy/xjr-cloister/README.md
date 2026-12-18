@@ -22,6 +22,10 @@ Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件�
 
 两个 OAuth 应用都使用 `https://xjrckj.com:18081/gitea`。从 Project 容器实测验证 TLS，Gitea 未认证 API 返回预期的 `403`。Project 和 Access 的登录路径停用 Nginx access log。
 
+## 组织管理员
+
+组织管理员只有 `rc001`，由 `launch.sh` 里的 `CLOISTER_ORG_ADMINS` 指定，各服务共用，其他账号都是普通权限。要增减管理员，改这一行并发布。规则见 [access 的变量说明](../../services/access/README.md#运行)。
+
 ## Gitea 成员审核开关
 
 站点管理员在宿主执行 `sudo /srv/cloister/member-review status` 查看当前模式，`on` 开启首次人工审核，`off` 允许已映射账号在 Gitea 登录后免审进入。首次安装默认开启。命令调用本机 Access 的管理员接口，修改即时生效。安装命令文件时，将本目录的 `member-review.py` 以 root 所有、0755 权限安装到 `/srv/cloister/member-review`。

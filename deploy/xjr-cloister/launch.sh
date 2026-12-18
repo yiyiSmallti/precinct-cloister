@@ -19,6 +19,10 @@ case "$service" in
     *) exit 64 ;;
 esac
 
+# The organization's only administrators (member IDs, comma separated); every other account is an ordinary member.
+# All services read roles, so all of them get it.
+export CLOISTER_ORG_ADMINS=rc001
+
 # The org bot reads and comments on Issues through the internal Project service.
 if [ "$service" = bothost ]; then
     export CLOISTER_PROJECT_URL="${CLOISTER_PROJECT_URL:-http://project:8085}"
