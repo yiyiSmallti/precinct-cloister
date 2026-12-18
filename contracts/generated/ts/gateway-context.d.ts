@@ -31,6 +31,9 @@ export interface GatewayContext {
    * Model allowlist bound into the token; absent means any model in allowed_groups.
    */
   models?: string[]
+  /**
+   * policy rules.byo_api. Gatehouse in org mode does not apply it yet (Gatehouse SPEC, 尚未实现或受限项).
+   */
   byo_api: {
     enabled: boolean
     /**
@@ -38,6 +41,9 @@ export interface GatewayContext {
      */
     max_class?: 'public' | 'internal' | 'confidential'
   }
+  /**
+   * Not filled by Cloister: its policy has no model token budget (executors.cloud.budget is for cloud tasks). Gatehouse passes budget.period through without interpreting it.
+   */
   budget?: {
     tokens_remaining?: number
     period?: 'day' | 'month'
@@ -51,7 +57,7 @@ export interface GatewayContext {
   expires_at: string
 }
 /**
- * Effective redaction section of the user's policy.
+ * Effective redaction section of the user's policy. Gatehouse in org mode does not apply it yet and redacts by its own local configuration (Gatehouse SPEC, 尚未实现或受限项).
  */
 export interface Redaction {
   mode_by_target?: {

@@ -2,6 +2,7 @@ import { showReleases } from './releases.js'
 import { showAgents } from './agents.js'
 import { showKnowledge } from './knowledge.js'
 import { showMembers } from './members.js'
+import { showDevices } from './devices.js'
 import { showSessions, showSession, issueSessions } from './sessions.js'
 
 // The project board on the web: the same /v1/projects API Alcove's board uses, signed in with a session cookie
@@ -95,7 +96,7 @@ const FRESH = () => ({ who: null, q: '', scope: 'all', attention: false, shown: 
 const S = { me: null, projects: [], project: null, board: null, issue: null, diff: null, view: 'board', group: 'none',
   ...FRESH(), busy: false, acted: false, loaded: '' }
 // Pages beside the board, by their hash.
-const PAGES = { '#/ci': 'ci', '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/members': 'members' }
+const PAGES = { '#/ci': 'ci', '#/releases': 'releases', '#/agents': 'agents', '#/knowledge': 'knowledge', '#/sessions': 'sessions', '#/sessions/mine': 'mine', '#/members': 'members', '#/devices': 'devices' }
 /** The page beside the board a hash names, if any: one of PAGES, or one session (#/s/<id>). */
 const pageOf = (hash) => PAGES[hash] ?? (/^#\/s\/[^/]+$/.test(hash) ? 'session'
   : /^#\/index-action\/[0-9a-f-]{36}$/.test(hash) ? 'index-action' : undefined)
@@ -282,7 +283,8 @@ async function openPage(mine, api, signal) {
     if (aside === 'index-action') return showIndexAction(location.hash.split('/').at(-1), signal)
     if (aside === 'agents') return showAgents($('main'), { h, api, icon, me: S.me, toast, unauthorized })
     if (aside === 'knowledge') return showKnowledge($('main'), { h, api, toast, unauthorized })
-    if (aside === 'members') return showMembers($('main'), { h, api, toast, unauthorized })
+    if (aside === 'members') return showMembers($('main'), { h, api, toast, unauthorized, me: S.me })
+    if (aside === 'devices') return showDevices($('main'), { h, api, toast, unauthorized, me: S.me })
     const ctx = { h, api, icon, mk, toast, unauthorized, projectUpdate, projects: S.projects, me: S.me }
     if (aside === 'sessions' || aside === 'mine') return showSessions($('main'), ctx, { mine: aside === 'mine' })
     if (aside === 'session') return showSession($('main'), ctx, decodeURIComponent(location.hash.slice(4)))
@@ -653,7 +655,8 @@ function renderSide(page) {
       link('#/ci', 'CI/CD', icon('ci'), page === 'ci'),
       link('#/releases', '发布版本', icon('tag'), page === 'releases'),
       link('#/agents', '接入 Agent', icon('plug'), page === 'agents'),
-      S.me.can_manage_directory && link('#/members', '邀请成员', icon('user'), page === 'members')),
+      S.me.can_manage_directory && link('#/members', '邀请成员', icon('user'), page === 'members'),
+      S.me.is_org_admin && link('#/devices', '设备与成员', icon('gear'), page === 'devices')),
     h('div', { class: 'nav-title' }, h('span', { text: '项目' }),
       h('button', { class: 'btn quiet icon', title: '新建项目', 'aria-label': '新建项目', onclick: newProject }, icon('plus'))),
     h('nav', { class: 'nav-group projects', 'aria-label': '项目' }, S.projects.length

@@ -23,6 +23,13 @@
           "description": "With error revoked: the client must delete org data now (PRD F7).",
           "type": "boolean"
         },
+        "device_state": {
+          "description": "With error revoked from access: why this device cannot use the organization. rejected: an administrator turned it down while it waited for approval; revoked: it was approved and later revoked, or its member left. The code stays revoked for older clients.",
+          "enum": [
+            "rejected",
+            "revoked"
+          ]
+        },
         "current": {
           "description": "With a conflict: the current server-side object.",
           "type": "object",
@@ -69,6 +76,10 @@
         },
         "org_user_id": {
           "$ref": "common.schema.json#/$defs/id"
+        },
+        "display_name": {
+          "description": "The member's display name (users.display_name), so a console lists people, not only account ids.",
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -328,6 +339,7 @@
           "$ref": "event.schema.json"
         },
         "device_state": {
+          "description": "device.state: the device's new state. rejected: an administrator turned it down while it waited for approval; revoked: approved before and now revoked, or its member left (a wipe event follows). Either way access answers the device's next call with 401 revoked carrying device_state.",
           "enum": [
             "pending",
             "approved",

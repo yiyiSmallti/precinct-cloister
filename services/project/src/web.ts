@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { approvedMember, ensureMemberAdmissionBaseline, webAdmissionDecisionAllows } from '@precinct/cloister-access/member-admission'
-import { canManageDirectory, canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments } from '@precinct/cloister-access/roles'
+import { canManageDirectory, canReadAllCustomers, canReadAllProfiles, effectiveManagedDepartments, roleAtLeast } from '@precinct/cloister-access/roles'
 import { lockInviteIdentity } from '@precinct/cloister-access/invites'
 import { resolveWecomMember, wecomBindReturnPath } from '@precinct/cloister-access/wecom-binding'
 import { loadEffectiveForgeMembers, normalizeGiteaUsername, provisionGiteaAccount } from './gitea-provision.ts'
@@ -24,7 +24,7 @@ const SESSION_TTL_S = 12 * 3600
 const LOGIN_TTL_S = 10 * 60
 const LOGIN_COOKIE = 'cloister_login'
 const pageDir = join(import.meta.dirname, '../web')
-const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'favicon.svg': 'image/svg+xml', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'ci.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'members.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
+const assets: Record<string, string> = { 'index.html': 'text/html; charset=utf-8', 'favicon.svg': 'image/svg+xml', 'board.js': 'text/javascript; charset=utf-8', 'releases.js': 'text/javascript; charset=utf-8', 'ci.js': 'text/javascript; charset=utf-8', 'agents.js': 'text/javascript; charset=utf-8', 'knowledge.js': 'text/javascript; charset=utf-8', 'sessions.js': 'text/javascript; charset=utf-8', 'members.js': 'text/javascript; charset=utf-8', 'devices.js': 'text/javascript; charset=utf-8', 'board.css': 'text/css; charset=utf-8' }
 // The page loads nothing but itself and talks to nothing but this origin; it cannot be framed.
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
   "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
@@ -566,6 +566,8 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
       managed_departments: who.managed_departments,
       permissions: who.permissions,
       can_manage_directory: canManageDirectory(who) || (cfg.directoryAdmins ?? []).includes(who.org_user_id),
+      // Shows 设备与成员; access checks the role again on every call.
+      is_org_admin: roleAtLeast(who.org_role, 'org_admin'),
       ...(who.enrollment_attempt ? { enrollment_attempt: who.enrollment_attempt } : {}),
       session_expires_at: who.expires_at.toISOString(),
       cloud_dispatch_enabled: cfg.cloudDispatchEnabled,
@@ -839,6 +841,21 @@ export function registerWeb(app: FastifyInstance, db: Db, cfg: Config, flow: Flo
     const id = String((req.params as any).id ?? '')
     if (!INVITE_ID.test(id)) return reply.code(400).send({ error: 'invalid_request', message: 'invalid invite ID' })
     return directory(req, reply, 'DELETE', '/invites/' + id)
+  })
+
+  // ---------- 设备与成员: organization administrators decide devices and remove members (access's /admin routes) ----------
+  const DEVICE_ID = /^dev_[A-Za-z0-9_-]{1,64}$/
+  app.get('/v1/project/web/directory/admin/members', (req, reply) => directory(req, reply, 'GET', '/admin/members'))
+  app.post('/v1/project/web/directory/admin/devices/:id/:action', async (req, reply) => {
+    const { id, action } = req.params as { id: string; action: string }
+    if (!DEVICE_ID.test(id) || !['approve', 'reject', 'revoke'].includes(action))
+      return reply.code(400).send({ error: 'invalid_request', message: 'invalid device ID or action' })
+    return directory(req, reply, 'POST', `/admin/devices/${id}/${action}`)
+  })
+  app.post('/v1/project/web/directory/admin/members/:id/remove', async (req, reply) => {
+    const id = String((req.params as { id: string }).id ?? '')
+    if (!id || id.length > 128) return reply.code(400).send({ error: 'invalid_request', message: 'invalid member ID' })
+    return directory(req, reply, 'POST', `/admin/members/${encodeURIComponent(id)}/remove`)
   })
 
   app.post('/v1/project/web/logout', async (req, reply) => {

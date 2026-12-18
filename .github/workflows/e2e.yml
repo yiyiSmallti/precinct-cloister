@@ -346,3 +346,24 @@ jobs:
         with:
           name: e2e-report-c5
           path: e2e/report/
+  pg-props:
+    # The access and project property tests that need Postgres (*.pg.prop.test.ts); without DATABASE_URL they skip.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Access and project property tests against Postgres
+        run: node --test --test-concurrency=1 services/access/test/*.test.ts services/project/test/*.test.ts
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
