@@ -25,13 +25,14 @@
 
 | 应用 | 什么时候要 | 回调地址 | 填到哪里 |
 | --- | --- | --- | --- |
-| 看板登录 | 成员用 Gitea 账号登录网页看板（`CLOISTER_WEB_LOGIN_PROVIDER=gitea`） | `<入口>/v1/project/web/gitea/callback` | `CLOISTER_WEB_GITEA_CLIENT_ID`、`CLOISTER_WEB_GITEA_CLIENT_SECRET`（也可以用同名加 `_FILE` 指向文件） |
+| 看板登录 | 成员用 Gitea 账号登录网页看板（`CLOISTER_WEB_LOGIN_PROVIDER=gitea`）；成员在 Alcove 里绑定自己已有的 Gitea 账号也用它 | `<入口>/v1/project/web/gitea/callback` | `CLOISTER_WEB_GITEA_CLIENT_ID`、`CLOISTER_WEB_GITEA_CLIENT_SECRET`（也可以用同名加 `_FILE` 指向文件），project 和 access 都要 |
 | 独立 Gitea MCP | 部署了 `services/gitea-mcp`，让成员的 Agent 以本人身份读写 Gitea | `<入口>/gitea-mcp/oauth/callback` | 该服务 `/secret` 目录下的 `oauth-client-id`、`oauth-client-secret`，见[它的说明](../services/gitea-mcp/README.md) |
 
 不需要另注册的：
 
 - 成员 MCP（`services/cloister-mcp`）走看板的登录，没有自己的 Gitea 应用。
-- 成员设备拿 Gitea 令牌由 access 用管理员令牌直接签发，不走 OAuth。
+- 成员设备的 Gitea 账号绑定：access 复用看板登录那个应用，看板回调把绑定流程的 state（`gfb_` 开头）转给 access，所以不用在 Gitea 里再登记回调；只要把看板应用的 client id 和 secret 也交给 access（同名变量，或 `CLOISTER_GITEA_OAUTH_CLIENT_ID/_SECRET`）。没开看板 Gitea 登录的站点也一样注册这个应用，回调照填，看板只转交绑定。
+- 连廊给成员开的账号，设备令牌由 access 用该账号的密码签发，不走 OAuth；连廊不重设任何人的密码，也不按登录名认领已有账号（[access 的说明](../services/access/README.md)）。
 - 旧版本的「代码集成」应用（回调 `/v1/project/gitea/oauth/callback`）已经不用了，现在这两个接口只会提示要在 Gitea 网页里由本人操作。
 
 ## Gitea 地址的 8 个设置

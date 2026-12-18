@@ -164,6 +164,18 @@ export interface Error {
   current?: {
     [k: string]: unknown
   }
+  /**
+   * With error forge_binding_required (1.16.0): why the member has to bind a Gitea account. name_taken: Gitea already has an account by the member's name (or its e-mail address), which may be theirs; unbound: none is bound and Cloister makes none here; expired: the OAuth authorization ended (revoked in Gitea, or unused for too long); password_changed: the password of the account Cloister made was changed in Gitea, and Cloister never resets passwords; no_secret: a mapping from before 1.16.0 that Cloister holds no credential for.
+   */
+  reason?: string
+  /**
+   * With error forge_binding_required: POST /v1/access/forge-binding is set up (a Gitea OAuth app).
+   */
+  can_bind?: boolean
+  /**
+   * With error forge_binding_required: POST /v1/access/forge-account makes the member a new account (with a suffixed name).
+   */
+  can_create?: boolean
 }
 /**
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
@@ -1457,7 +1469,7 @@ export interface DeviceEnrollment {
   expires_at: string
 }
 /**
- * Response of POST /v1/access/forge-credential (1.15.0, no body): a Gitea access token for the member, minted for this device (scopes write:repository, read:user). A new call replaces this device's earlier token; it is revoked when the device is revoked or the member leaves.
+ * Response of POST /v1/access/forge-credential (1.15.0, no body): a Gitea access token for the member, minted for this device (scopes write:repository, read:user). A new call replaces this device's earlier token; it is revoked when the device is revoked or the member leaves. For an account the member bound (1.16.0, kind oauth) it is a short-lived OAuth access token; once the member leaves, no new one is issued.
  *
  * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
  * via the `definition` "forge_credential".
@@ -1475,6 +1487,27 @@ export interface ForgeCredential {
    * Gitea access token; HTTP basic auth as login:token.
    */
   token: string
+  /**
+   * 1.16.0. provisioned: the account Cloister made for the member, and a token of this device's own; oauth: an account the member had and bound (POST /v1/access/forge-binding), and a short-lived OAuth access token.
+   */
+  kind?: 'provisioned' | 'oauth'
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at?: string
+}
+/**
+ * Response of POST /v1/access/forge-binding (1.16.0, no body): the Gitea OAuth page that binds an account the member already has. The device opens url in the member's browser; after Gitea, Cloister asks there to confirm the account and the member, then tells the member's devices forge.updated.
+ *
+ * This interface was referenced by `CloisterAPIV1RequestAndResponseBodies`'s JSON-Schema
+ * via the `definition` "forge_binding".
+ */
+export interface ForgeBinding {
+  url: string
+  /**
+   * RFC 3339 UTC timestamp, normalized to Date#toISOString form so values compare lexicographically.
+   */
+  expires_at: string
 }
 /**
  * A member claim: mc1.<payload>.<sig>. payload is base64url (no padding) of the JSON member_claim_payload; sig is base64url of the Ed25519 signature over the bytes 'precinct-member-claim/1.' + payload, by a key of the policy snapshot's member_claim_keys.

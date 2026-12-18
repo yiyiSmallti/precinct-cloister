@@ -11,7 +11,8 @@ import { type Db, type Queryable, tx } from './db.ts'
 import { approvedMember, decideMemberRequest, getGiteaMemberReview, listMemberRequests, setGiteaMemberReview, webAdmissionDecisionAllows } from './member-admission.ts'
 import { resolveWecomMember, wecomBindReturnPath } from './wecom-binding.ts'
 import { registerDirectory } from './directory.ts'
-import { forgeCredential, queueProvision, revokeForgeTokens, runProvisionJobs } from './forge.ts'
+import { type Forge, forgeCredential, forgetForgeGrant, queueProvision, requestForgeAccount, revokeForgeTokens, runProvisionJobs } from './forge.ts'
+import { registerForgeBinding } from './forge-bind.ts'
 import { HttpError } from './http-error.ts'
 import { createInvite, INVITE_REFUSED, inviteView, joinLink, lockInviteIdentity, normalizeInvite, revokeInvite, type InviteRequest } from './invites.ts'
 import type { EventHub } from './events.ts'
@@ -69,6 +70,15 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   // The policy's ETag names the claim key too (API 1.12.0): a device that cached the policy before it carried
   // member_claim_keys, or before the signing key changed, gets the whole policy instead of a 304.
   const policyTag = (version: number) => `"${version}-k${sha256(claimKey).slice(0, 12)}"`
+  /** Gitea for members (forge.ts), when configured. */
+  const forge: Forge | undefined = cfg.forge && { db, cfg: cfg.forge, kek: cfg.kek, events, log: err => app.log.warn(err, 'Gitea step failed; will retry') }
+  /** Due account jobs and the Gitea tokens of devices gone: every minute, and at once after a device or member goes. */
+  let sweeping = false
+  const forgeSweep = async () => {
+    if (!forge || sweeping) return
+    sweeping = true
+    try { await runProvisionJobs(forge); await revokeForgeTokens(forge) } catch (err) { forge.log?.(err) } finally { sweeping = false }
+  }
 
   const body = <T = any>(req: FastifyRequest, ref: string): T => {
     const r = contracts.validate(ref, req.body ?? {})
@@ -451,7 +461,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       await notifyPendingDevice(db, { device_id: deviceId, org_user_id: member.userid, display_name: out.display_name as string | undefined, device_name: b.device.name },
         cfg.webBoardUrl, msg => app.log.warn(msg)).catch(err => app.log.error(err, `device ${deviceId} is pending approval; telling the administrators failed`))
     }
-    if (provision && cfg.forge) void runProvisionJobs(db, cfg.forge, cfg.kek, member.userid, err => app.log.warn(err, 'Gitea provision failed; will retry')).catch(err => app.log.error(err))
+    if (provision && forge) void runProvisionJobs(forge, member.userid).catch(err => app.log.error(err))
     return out
   })
 
@@ -499,6 +509,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     await c.query('DELETE FROM web_bind_intents WHERE org_user_id = $1', [user])
     await c.query('DELETE FROM web_bind_states WHERE org_user_id = $1', [user])
     await c.query('DELETE FROM web_bind_tickets WHERE org_user_id = $1', [user])
+    // A Gitea account the member bound gives no device another token (forge.ts); device tokens go with the devices.
+    await forgetForgeGrant(c, user)
     await c.query('INSERT INTO leave_jobs(job_id, org_user_id, mode, requested_by) VALUES ($1, $2, $3, $4)', [jobId, user, mode, by])
     await audit(c, { origin, actor: by, action, resource: `user:${user}`, ...(by === user ? {} : { on_behalf_of: user }), policy_version: snap.policy_version, reason: `${devs.length} device(s) revoked; cloud data: ${mode}` })
     await c.query("SELECT pg_notify('cloister_leave', $1)", [user])
@@ -508,6 +520,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.post('/v1/access/leave', async (req, reply) => {
     const a = await orgAuth(req)
     await tx(db, c => depart(c, a.user, a.user, 'org.leave', 'access'))
+    void forgeSweep()
     return reply.code(204).send()
   })
 
@@ -587,23 +600,23 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     return reply.code(201).send({ enrollment_code: code, expires_at: exp.toISOString() })
   })
 
-  // ---------- Gitea credential (1.15.0) ----------
+  // ---------- Gitea credential (1.15.0), account binding (1.16.0) ----------
   app.post('/v1/access/forge-credential', async req => {
-    if (!cfg.forge) throw new HttpError(404, 'not_found', 'Gitea is not set up for this organization')
+    if (!forge) throw new HttpError(404, 'not_found', 'Gitea is not set up for this organization')
     const a = await approvedDevice(req)
-    return forgeCredential(db, cfg.forge, cfg.kek, a.user, a.device, err => app.log.warn(err, 'Gitea provision failed; will retry'))
+    return forgeCredential(forge, a.user, a.device)
+  })
+  // The member has no Gitea account of their own although Gitea has one by their name: Cloister makes a new one.
+  app.post('/v1/access/forge-account', async (req, reply) => {
+    if (!forge) throw new HttpError(404, 'not_found', 'Gitea is not set up for this organization')
+    const a = await approvedDevice(req)
+    await requestForgeAccount(forge, a.user)
+    return reply.code(204).send()
   })
 
-  if (cfg.forge) {
-    const forge = cfg.forge
-    let running = false
-    const sweep = async () => {
-      if (running) return
-      running = true
-      const log = (err: unknown) => app.log.warn(err, 'Gitea sweep step failed; will retry')
-      try { await runProvisionJobs(db, forge, cfg.kek, undefined, log); await revokeForgeTokens(db, forge, cfg.kek, log) } catch (err) { log(err) } finally { running = false }
-    }
-    const timer = setInterval(() => void sweep(), FORGE_SWEEP_MS)
+  if (forge) {
+    registerForgeBinding(app, forge, approvedDevice)
+    const timer = setInterval(() => void forgeSweep(), FORGE_SWEEP_MS)
     timer.unref()
     app.addHook('onClose', async () => clearInterval(timer))
   }
@@ -790,13 +803,17 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.post('/v1/admin/devices/:id/:action', async req => {
     const actor = adminAuth(req)
     const { id: deviceId, action } = req.params as { id: string; action: string }
-    return tx(db, c => decideDevice(c, deviceId, action, actor, 'console'))
+    const out = await tx(db, c => decideDevice(c, deviceId, action, actor, 'console'))
+    void forgeSweep()
+    return out
   })
 
   // ---------- members leaving (PRD F7) ----------
   app.post('/v1/admin/users/:id/remove', async req => {
     const admin = adminAuth(req)
-    return tx(db, c => depart(c, (req.params as { id: string }).id, admin, 'org.remove', 'console'))
+    const out = await tx(db, c => depart(c, (req.params as { id: string }).id, admin, 'org.remove', 'console'))
+    void forgeSweep()
+    return out
   })
   // The export made before a departed member's cloud data was destroyed (policy memory.on_leave: export_then_destroy).
   // It is the member's memory: an administrator always sees that it exists and how big it is, and may delete it, but

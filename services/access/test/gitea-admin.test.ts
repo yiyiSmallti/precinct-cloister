@@ -2,7 +2,7 @@
 // are minted with basic auth as the member and replace the device's earlier one, and a refused password is told apart.
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { deleteGiteaToken, FORGE_TOKEN_SCOPES, GiteaAuthError, mintGiteaToken, provisionGiteaAccount, resetGiteaPassword } from '../src/gitea-admin.ts'
+import { deleteGiteaToken, FORGE_TOKEN_SCOPES, GiteaAuthError, GiteaNameTaken, mintGiteaToken, provisionGiteaAccount } from '../src/gitea-admin.ts'
 import { fakeGitea, type FakeGitea } from './fake-gitea.ts'
 
 let g: FakeGitea
@@ -17,6 +17,7 @@ test('provisioning returns the password the account was created with, and a coll
   const b = await provisionGiteaAccount(cfg(), { wecomUserId: 'lisi', name: '李四' })
   assert.match(b.login, /^lisi_[0-9a-f]{6}$/)
   assert.notEqual(a.uid, b.uid)
+  await assert.rejects(provisionGiteaAccount(cfg(), { wecomUserId: 'lisi', name: '李四', suffix: false }), GiteaNameTaken)
 })
 
 test('a device token is minted as the member with repository scopes, and minting again replaces it', async () => {
@@ -33,11 +34,10 @@ test('a device token is minted as the member with repository scopes, and minting
   assert.equal(tokens.size, 0)
 })
 
-test('a wrong password is a GiteaAuthError; a reset password works again', async () => {
+test('a wrong password is a GiteaAuthError', async () => {
   const a = await provisionGiteaAccount(cfg(), { wecomUserId: 'zhaoliu', name: '赵六' })
   await assert.rejects(mintGiteaToken(g.url, a.login, 'wrong', 'alcove-x'), GiteaAuthError)
-  const pw = await resetGiteaPassword(cfg(), a.login)
-  assert.ok(await mintGiteaToken(g.url, a.login, pw, 'alcove-x'))
+  assert.ok(await mintGiteaToken(g.url, a.login, a.password, 'alcove-x'))
 })
 
 test('provisioning failures are errors, not accounts', async () => {
