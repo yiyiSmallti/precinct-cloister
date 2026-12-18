@@ -142,16 +142,19 @@ try {
   }
   const replayed = await read('event: device.state', 2000)
   step('stream replays the earlier device.state event', replayed.includes('event: device.state'), replayed.slice(-300))
-  const newRules = { ...pol.json.rules, devices: { require_admin_approval: true, max_devices_per_user: 2 } }
+  // Also turns on member bots taking org code Issues (Charter ADR 0012 design 8): the switch must reach the device as set.
+  const newRules = { ...pol.json.rules, devices: { require_admin_approval: true, max_devices_per_user: 2 }, alcove_bots: { ...pol.json.rules.alcove_bots, member_bots_take_code_issues: true } }
   const put = await call('PUT', '/v1/admin/policy/layers/edition/default', { token: adminToken, body: { rules: newRules } })
   step('admin updates the edition policy; version increases', put.status === 200 && put.json.policy_version > pol.json.policy_version, put.json)
   const pushed = await read('event: policy.updated')
   const evLine = pushed.split('\n').find(l => l.startsWith('data:') && l.includes('policy.updated'))
   step('policy.updated is pushed on the device stream', !!evLine && conforms('api#/$defs/server_event', JSON.parse(evLine.slice(5))) && JSON.parse(evLine.slice(5)).policy_version === put.json.policy_version, pushed.slice(-300))
   const pol2 = await call('GET', '/v1/access/policy', { token: org, headers: { 'if-none-match': pol.headers.get('etag')! } })
-  step('client pulls the new snapshot', pol2.status === 200 && pol2.json.policy_version === put.json.policy_version && pol2.json.rules.devices.max_devices_per_user === 2, pol2.json)
+  step('client pulls the new snapshot', pol2.status === 200 && pol2.json.policy_version === put.json.policy_version && pol2.json.rules.devices.max_devices_per_user === 2 && pol2.json.rules.alcove_bots?.member_bots_take_code_issues === true, pol2.json)
   const badPolicy = await call('PUT', '/v1/admin/policy/layers/edition/default', { token: adminToken, body: { rules: { redaction: { categories: { passport: 'mask' } } } } })
   step('a policy that does not conform to contracts is rejected', badPolicy.status === 400, badPolicy.json)
+  const badSwitch = await call('PUT', '/v1/admin/policy/layers/edition/default', { token: adminToken, body: { rules: { ...newRules, alcove_bots: { member_bots_take_code_issues: 'yes' } } } })
+  step('alcove_bots.member_bots_take_code_issues must be a boolean', badSwitch.status === 400, badSwitch.json)
 
   // ---------- outsiders ----------
   wecom.setLogin('outsider')
