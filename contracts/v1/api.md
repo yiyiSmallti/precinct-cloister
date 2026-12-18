@@ -6,7 +6,7 @@
 
 - 基础路径 `/v1`；JSON 正文 `Content-Type: application/json`，字段 snake_case。例外：`Trigger` 与 `OutboxMessage` 沿用 dsh-superagent 引擎的字段名（如 `ticketId`），因为 bot 宿主把它们原样交给 `daily-tools`。
 - 鉴权：`Authorization: Bearer <token>`。下表 "令牌" 一列：`org` = org_token（Alcove `cloister` 插件）；`biz:<scope>` = business_token（`org-tools`、云沙盒包装器）；`gw` = 服务间令牌（`gatehouse-cloister` 插件，部署时配置）；`none` = 无需令牌。
-- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`；会话事件见「会话仓库」)、`invalid_state`(409)、`mesh_binding_conflict`(409，1.12.0 成员声明)、`invalid_request`(400)。
+- 错误：非 2xx 一律返回 `api#/$defs/error`。约定的错误码：`unauthorized`(401)、`revoked`(401，带 `wipe: true`；access 另带 `device_state`：`rejected` 是待审批时被管理员拒绝，`revoked` 是批准后被撤销或成员已退出，错误码不变以兼容旧客户端)、`device_pending`(403)、`forbidden`(403)、`not_found`(404)、`lease_conflict`(409，带 `current`)、`revision_conflict`(409，带 `current`)、`offset_conflict`(409，流追加 offset 不等于当前长度，`current` 为 `{workspace_id, stream, length}`；会话事件见「会话仓库」)、`invalid_state`(409)、`mesh_binding_conflict`(409，1.12.0 成员声明)、`invalid_request`(400)。
 - 幂等：带 id 的写入（审计记录 id、`client_msg_id`、OutboxMessage id）重复提交只生效一次。
 - 兼容规则见[契约约定](../README.md#约定)。邀请码创建请求及部分项目控制消息会拒绝未知字段。
 
@@ -18,15 +18,15 @@
 | GET | `/v1/access/wecom/callback?code=&state=` | none | — | 企微回跳到这里（应用可信域名），再 302 到客户端的 `redirect_uri?code=&state=`（state 为客户端自己的） |
 | GET | `/v1/access/web/login?return=&nonce=` | none | — | 网页看板登录：由看板的 `/v1/project/web/login` 跳来，`nonce` 是看板放在自己 Cookie 里的随机数的 SHA-256（缺少时 400）；302 到企微授权页（企微内为网页授权，其余扫码）。`return` 只能是 `/board` 下的页面，否则回到 `/board/`。没配企微或 `CLOISTER_WEB_BOARD_URL` 时 404 |
 | GET | `/v1/access/web/callback?code=&state=` | none | — | 已加入且有已获批设备的成员：302 到 `<看板>/v1/project/web/session?ticket=`（一次性，60 秒，只能在带着同一个 nonce Cookie 的浏览器里兑换）；其他人 302 到 `<看板>/board/?login_error=not_member`，审计 `web.signin` denied |
-| POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant`。凭据三选一：企微回跳给的 `code`，或管理员发的 `invite_code`（1.8.0，单次有效，大小写、空格、连字符不计），或成员已批准的设备开的 `enrollment_code`（1.15.0，必须同时带 `mesh: {device_id, public_key}`，且与开码时绑定的 mesh 身份一致）。邀请码不对、已用、已撤销或已过期一律 401 `unauthorized`，提示相同；加入被拒（设备数上限 403、上一次退出还没清完 409）时邀请码不算用过。设备审批照常按策略，登记码加入的除外：新设备直接 `approved`，`decided_by` 记 `device:<开码设备>`，审计注明担保设备和登记码；登记码不对、已用、过期、mesh 身份不符、开码设备已不是 approved 或成员已退出一律 401 `unauthorized`；`max_devices_per_user` 照常算（403，码不算用过）；这台 Alcove 已绑在组织另一台在用的设备上 409 `mesh_binding_conflict`。其它两种方式也可以带 `mesh`，目前不使用。1.15.0 起配了 Gitea 自动开户（`GITEA_ADMIN_TOKEN` 与 `CLOISTER_WECOM_AUTO_PROVISION=true`）时，邀请加入成功后连廊为没有 Gitea 账号的成员开一个；开户在加入提交之后做，Gitea 出错不影响加入，之后重试 |
-| POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已撤销 401 `revoked` + `wipe` |
+| POST | `/v1/access/join` | none | `api#/$defs/join_request` | `api#/$defs/token_grant`。凭据三选一：企微回跳给的 `code`，或管理员发的 `invite_code`（1.8.0，单次有效，大小写、空格、连字符不计），或成员已批准的设备开的 `enrollment_code`（1.15.0，必须同时带 `mesh: {device_id, public_key}`，且与开码时绑定的 mesh 身份一致）。邀请码不对、已用、已撤销或已过期一律 401 `unauthorized`，提示相同；加入被拒（设备数上限 403、上一次退出还没清完 409）时邀请码不算用过。设备审批照常按策略，登记码加入的除外：新设备直接 `approved`，`decided_by` 记 `device:<开码设备>`，审计注明担保设备和登记码；登记码不对、已用、过期、mesh 身份不符、开码设备已不是 approved 或成员已退出一律 401 `unauthorized`；`max_devices_per_user` 照常算（403，码不算用过）；这台 Alcove 已绑在组织另一台在用的设备上 409 `mesh_binding_conflict`。其它两种方式也可以带 `mesh`，目前不使用。1.15.0 起配了 Gitea 自动开户（`GITEA_ADMIN_TOKEN` 与 `CLOISTER_WECOM_AUTO_PROVISION=true`）时，邀请加入成功后连廊为没有 Gitea 账号的成员开一个；开户在加入提交之后做，Gitea 出错不影响加入，之后重试。设备进入待审批时，连廊给每位组织管理员（`org_admin`、`org_owner`）发一条企微消息，附看板设备页的链接（配了 `CLOISTER_WEB_BOARD_URL` 时）；经 bothost 的企微通道发送，没有企微通道或管理员没有企微账号时不发，记日志，加入不受影响 |
+| POST | `/v1/access/refresh` | none | `api#/$defs/refresh_request` | `api#/$defs/token_grant`；待审批 403 `device_pending`；已拒绝或已撤销 401 `revoked` + `wipe`，`device_state` 区分两者 |
 | POST | `/v1/access/leave` | org | — | 204；成员退出组织：本人全部设备撤销并各收到 `device.state`（revoked）与 `wipe`，之后任何带旧令牌的调用都是 401 `revoked` + `wipe`；工作区密钥停止下发，gateway_token 失效；云端 bot 数据按策略 `memory.on_leave` 导出后销毁或直接销毁 |
 | POST | `/v1/access/export` | none | `api#/$defs/refresh_request` | 已退出的成员取回自己的导出：`{ org_user_id, created_at, has_workspace, export }`（`export.bot` 含 triggers、outbox、actions、schedules、local_tasks，另有 `bot_workspace_changes`）。凭据是**随这次退出被撤销的设备**手里最后一个（未用过的）refresh_token；别的设备、还在组织里的成员、没有导出，一律 404；令牌不认识或已用过 401 |
 | POST | `/v1/access/export/workspace` | none | `api#/$defs/refresh_request` | 同上，返回编排器上 bot 工作区（引擎 SQLite 与 dsh home）的 gzip tar；导出里没有则 404 |
 | GET | `/v1/access/devices/self` | org | — | `api#/$defs/device` |
 | GET | `/v1/access/policy` | org | — | `policy.schema.json`（PolicySnapshot）；支持 `If-None-Match` → 304：回传上次响应的 `ETag` 原值（1.12.0 起 ETag 不透明，除策略版本外还随成员声明公钥变化；只带 `"<policy_version>"` 的旧客户端总拿到完整策略） |
 | GET | `/v1/access/stream` | org | — | SSE，每条 `api#/$defs/server_event`；支持 `Last-Event-ID` |
-| POST | `/v1/access/gateway-token` | org | `api#/$defs/gateway_token_request` | `api#/$defs/gateway_token_grant`；工作区未登记 404；策略关了本机执行或本机组织工作区 403 `forbidden` |
+| POST | `/v1/access/gateway-token` | org | `api#/$defs/gateway_token_request` | `api#/$defs/gateway_token_grant`；工作区未登记 404；策略关了本机执行或本机组织工作区 403 `forbidden`（`executors.local.enabled` 与 `workspaces.local_org_workspace.enabled` 任一为 false 都拦；后者不拦下一行的 bot 令牌，判断本机能不能跑组织工作区要两个都看） |
 | POST | `/v1/access/bot-gateway-token` | org | — | `api#/$defs/bot_gateway_token_grant`（1.5.0）：成员在这台设备上的日常 bot 引擎用（组织成员的 bot 工作区归组织，模型调用同样经组织网关）；不带工作区，分级固定 internal，解析出的网关上下文没有 `workspace_id`；策略关了本机执行（`executors.local.enabled: false`）403 `forbidden` |
 | POST | `/v1/access/member-claim` | org | `api#/$defs/member_claim_request` | `api#/$defs/member_claim_grant`（1.12.0）：这台设备在组织里的成员声明，Alcove 在多设备连接里出示，证明它是哪个组织、哪个成员的设备（Charter ADR 0012 第 8 节）。内容见 `api#/$defs/member_claim_payload`，用签 org_token 的组织密钥签，公钥在策略快照的 `member_claim_keys`；有效期缺省 12 小时（`CLOISTER_MEMBER_CLAIM_TTL_S`）。第一次请求把设备和这个 mesh 身份绑定，之后报别的 mesh 身份 409 `mesh_binding_conflict`；这个 mesh 设备 id 已绑在另一台在用的设备上也是 409 `mesh_binding_conflict`；待审批 403 `device_pending` |
 | POST | `/v1/access/device-enrollments` | org | `api#/$defs/device_enrollment_request` | 201 `api#/$defs/device_enrollment`（1.15.0）：已批准的设备为同一成员的另一台 Alcove 担保，得到 `{ enrollment_code, expires_at }`。码单次有效、10 分钟过期，绑定这位成员和请求里的 mesh 身份（`mesh_device_id`、`mesh_public_key`），只在这次应答里出现，库里只存哈希；审计 `device.enrollment_create`。这台 Alcove 已是组织在用的设备 409 `mesh_binding_conflict`；待审批 403 `device_pending` |
@@ -167,20 +167,20 @@ OutboxMessage 的去向：`channel.source` 为 `wecom` 的发到企微（同时�
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403。也接受编排器为成员云端 daily 回合进程签发的 `gateway.token`（scope gateway）：`instance_id` 为成员活跃的云端 BotInstance，分级 internal，`executors.local.enabled=false` 不拦它（只拦设备上的令牌） |
+| POST | `/v1/gateway/resolve` | gw | `gateway-context#/$defs/resolve_request` | `gateway-context.schema.json`；令牌无效 401，越权 403。也接受编排器为成员云端 daily 回合进程签发的 `gateway.token`（scope gateway）：`instance_id` 为成员活跃的云端 BotInstance，分级 internal，`executors.local.enabled=false` 不拦它（只拦设备上的令牌）。与 Gatehouse 的出入：org 模式的 Gatehouse 暂不使用应答里的 `byo_api` 和 `redaction`（脱敏仍按网关本机配置）；连廊策略没有模型 token 预算（`executors.cloud.budget` 是云端任务的），`budget` 不填 |
 | POST | `/v1/gateway/audit` | gw | `api#/$defs/audit_ingest` | `api#/$defs/accepted` |
 
 ## 控制台（管理员）
 
-控制台登录落地前用部署时配置的管理员令牌（`CLOISTER_ADMIN_TOKEN`），下表 "令牌" 记作 `admin`。
+控制台登录落地前用部署时配置的管理员令牌（`CLOISTER_ADMIN_TOKEN`），下表 "令牌" 记作 `admin`。管理员令牌是共用的，调用时可以带 `X-Admin-Name: <名字>` 说明是哪位管理员：1 到 64 个字母、数字、空格或 `. _ @ -`，非 ASCII 的名字按 UTF-8 百分号编码；审计记录的 `actor` 记为 `admin:<名字>`，不带时仍是 `admin`，格式不对 400 `invalid_request`。
 
 | 方法 | 路径 | 令牌 | 正文 | 响应 |
 | --- | --- | --- | --- | --- |
-| GET | `/v1/admin/devices?state=` | admin | — | `api#/$defs/device` 数组 |
-| POST | `/v1/admin/devices/{device_id}/approve\|reject\|revoke` | admin | — | `api#/$defs/device`；推 `device.state`，revoke 另推 `wipe` |
+| GET | `/v1/admin/devices?state=` | admin | — | `api#/$defs/device` 数组，带成员的 `display_name` |
+| POST | `/v1/admin/devices/{device_id}/approve\|reject\|revoke` | admin | — | `api#/$defs/device`；推 `device.state`（`device_state` 为 `approved`、`rejected` 或 `revoked`），revoke 另推 `wipe`；审计 `actor` 见上文 `X-Admin-Name` |
 | PUT | `/v1/admin/users/{org_user_id}/permissions` | admin | `{permissions: string[]}` | 目录权限整体替换（1.9.0，首个权限 `knowledge.review`：评审组织知识修订），记审计 |
 | GET | `/v1/admin/audit?actor=&action=&since=&limit=` | admin | — | `audit-record.schema.json` 数组，按时间倒序 |
-| GET | `/v1/admin/health` | admin | — | watchdog 最近一次探测：`{ target, ok, detail?, checked_at, changed_at }` 数组；`watchdog` 一行是它自己的心跳。没有 watchdog 在跑时为空数组 |
+| GET | `/v1/admin/health` | admin | — | watchdog 最近一次探测：`{ target, ok, detail?, checked_at, changed_at }` 数组；`watchdog` 一行是它自己的心跳。watchdog 从没写过心跳（没在跑）时也有 `watchdog` 一行：`ok: false`、`detail: "watchdog 未运行"`，时间为这次应答的时间，这时其它服务没有人在探测 |
 | GET | `/v1/admin/org-bot/decisions?would_accept=true\|false\|all&limit=` | admin | — | 总 bot 的决策，默认只列"would accept"：`{ decision_id, trigger_id, kind, would_accept, reason?, at, source, chat_id, actor, text, addressed? }` 数组，按时间倒序 |
 | POST | `/v1/admin/users/{org_user_id}/remove` | admin | — | `{ job_id, mode, devices }`；管理员移除成员，效果同成员自己 `leave`，审计为 `org.remove`。已退出 409，查无此人 404 |
 | GET | `/v1/admin/users/{org_user_id}/export` | admin | — | 退出时按策略做的导出是否存在、多大：`{ org_user_id, job_id, created_at, has_workspace, counts }`，不含内容；没有导出 404 |

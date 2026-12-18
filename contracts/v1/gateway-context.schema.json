@@ -17,6 +17,7 @@
     "allowed_groups": { "type": "array", "items": { "type": "string" } },
     "models": { "description": "Model allowlist bound into the token; absent means any model in allowed_groups.", "type": "array", "items": { "type": "string" } },
     "byo_api": {
+      "description": "policy rules.byo_api. Gatehouse in org mode does not apply it yet (Gatehouse SPEC, 尚未实现或受限项).",
       "type": "object",
       "required": ["enabled"],
       "properties": {
@@ -25,6 +26,7 @@
       }
     },
     "budget": {
+      "description": "Not filled by Cloister: its policy has no model token budget (executors.cloud.budget is for cloud tasks). Gatehouse passes budget.period through without interpreting it.",
       "type": "object",
       "properties": {
         "tokens_remaining": { "type": "integer", "minimum": 0 },
@@ -32,7 +34,7 @@
         "department_tokens_remaining": { "type": "integer", "minimum": 0 }
       }
     },
-    "redaction": { "description": "Effective redaction section of the user's policy.", "$ref": "policy.schema.json#/$defs/redaction" },
+    "redaction": { "description": "Effective redaction section of the user's policy. Gatehouse in org mode does not apply it yet and redacts by its own local configuration (Gatehouse SPEC, 尚未实现或受限项).", "$ref": "policy.schema.json#/$defs/redaction" },
     "policy_version": { "type": "integer", "minimum": 1 },
     "expires_at": { "description": "Token expiry; Gatehouse may cache the context until then.", "$ref": "common.schema.json#/$defs/timestamp" }
   },

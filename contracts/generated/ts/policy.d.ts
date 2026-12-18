@@ -56,6 +56,9 @@ export interface Rules {
     }
   }
   redaction?: Redaction
+  /**
+   * Members' own model API keys. Gatehouse in org mode does not apply it yet (Gatehouse SPEC, 尚未实现或受限项): it is passed on in GatewayContext.byo_api and not enforced there.
+   */
   byo_api?: {
     enabled?: boolean
     max_data_class?: 'public' | 'internal'
@@ -63,6 +66,9 @@ export interface Rules {
   }
   workspaces?: {
     local_org_workspace?: {
+      /**
+       * false: organization workspaces do not run on members' devices: access refuses the gateway_token for an org workspace (POST /v1/access/gateway-token) and the gateway stops honoring ones already issued. Unlike executors.local.enabled it leaves the member's daily bot on a device alone (bot-gateway-token is still issued). Either switch false stops org workspaces on devices.
+       */
       enabled?: boolean
       offline_grace_days?: number
     }
@@ -78,9 +84,15 @@ export interface Rules {
   executors?: {
     cloud?: {
       tiers?: ('standard' | 'large' | 'daily')[]
+      /**
+       * Budget for cloud sandbox tasks. It is not a model token budget: Cloister policy has none, and GatewayContext.budget is never filled from policy.
+       */
       budget?: number
     }
     local?: {
+      /**
+       * false: nothing of the organization runs on members' devices: no gateway_token for org workspaces (as workspaces.local_org_workspace.enabled false) and none for the member's daily bot engine on a device (POST /v1/access/bot-gateway-token); the gateway stops honoring tokens already issued. Whoever decides whether an org workspace may run on a device (the client, a bot) must read both switches: workspaces.local_org_workspace.enabled false stops org workspaces on devices too, while this one stays true.
+       */
       enabled?: boolean
       platforms?: string[]
       max_concurrent_runtimes?: number
@@ -225,6 +237,8 @@ export interface Rules {
   }
 }
 /**
+ * Redaction rules for model calls (rules.redaction). Gatehouse in org mode does not apply them yet: it receives them in GatewayContext but redacts by its own local configuration (Gatehouse SPEC, 尚未实现或受限项). Sessions uploaded to Cloister follow sessions.redaction instead.
+ *
  * This interface was referenced by `PolicySnapshot`'s JSON-Schema
  * via the `definition` "redaction".
  */

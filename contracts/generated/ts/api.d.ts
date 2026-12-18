@@ -155,6 +155,10 @@ export interface Error {
    */
   wipe?: boolean
   /**
+   * With error revoked from access: why this device cannot use the organization. rejected: an administrator turned it down while it waited for approval; revoked: it was approved and later revoked, or its member left. The code stays revoked for older clients.
+   */
+  device_state?: 'rejected' | 'revoked'
+  /**
    * With a conflict: the current server-side object.
    */
   current?: {
@@ -183,6 +187,10 @@ export interface Device {
    * Opaque identifier. Producers choose the format (ULID recommended); consumers must not parse it.
    */
   org_user_id: string
+  /**
+   * The member's display name (users.display_name), so a console lists people, not only account ids.
+   */
+  display_name?: string
   name: string
   platform: 'windows' | 'macos' | 'linux'
   state: 'pending' | 'approved' | 'rejected' | 'revoked'
