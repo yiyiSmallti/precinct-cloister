@@ -10,6 +10,7 @@
       "enabled": true,
       "import": "deny",
       "devices": "own",
+      "member_bots_take_code_issues": true,
       "bots": [
         { "package": "UEsDBBQAAAAIAA==", "sig": "c2lnbmF0dXJl" }
       ]

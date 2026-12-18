@@ -241,7 +241,7 @@
           }
         },
         "alcove_bots": {
-          "description": "Bots on members' Alcove (Charter ADR 0012 design 8). enabled and import hold back the member's own brains (bots they made or imported); devices keeps every bot's work to the member's own devices; bots are the organisation's bots, each a .alcovebot signed with a key of alcove_plugins.org_public_keys, offered on the member's add-contact page with source 组织.",
+          "description": "Bots on members' Alcove (Charter ADR 0012 design 8). enabled and import hold back the member's own brains (bots they made or imported); devices keeps every bot's work to the member's own devices; bots are the organisation's bots, each a .alcovebot signed with a key of alcove_plugins.org_public_keys, offered on the member's add-contact page with source 组织; member_bots_take_code_issues lets a member's own bot take the organisation's code Issues.",
           "type": "object",
           "properties": {
             "enabled": { "description": "false: the member's own bots (made or imported) do not run on their devices and show as disabled; first-party and the organisation's bots are not affected.", "type": "boolean", "default": true },
@@ -259,7 +259,8 @@
                 }
               }
             },
-            "bots_error": { "description": "Set by the cloister plugin on the device, never by Cloister: why bots did not come with this policy (it would not fit 1 MiB).", "type": "string" }
+            "bots_error": { "description": "Set by the cloister plugin on the device, never by Cloister: why bots did not come with this policy (it would not fit 1 MiB).", "type": "string" },
+            "member_bots_take_code_issues": { "description": "true: a member's own bot (made or imported, not the organisation's) whose home is the member's device and whose bot.json declares orgIssues.repos takes the organisation's code Issues whose repository matches one of those patterns, on that device, instead of the coding bot (Charter ADR 0011 decision 5, ADR 0012 design 8). The Issue text, its comments, the repository's code and the task records then reach that bot's personal store and memory, and its brain runs on the member's own model credential, so later chats may send what it recalls through that model. Its executors work in the org workspace over the org gateway route and deliver through the cloister plugin like the coding bot's; it cannot hand the Issue to another bot or open child cards, and its card cannot be reassigned. Counts only on a device that belongs to the organisation and while enabled is not false. Turning it off stops new launches only; Issues the bot already took carry on.", "type": "boolean", "default": false }
           }
         },
         "dsh_bundles": {
