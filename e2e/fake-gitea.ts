@@ -351,10 +351,23 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       ...(req.headers['content-encoding'] ? { HTTP_CONTENT_ENCODING: String(req.headers['content-encoding']) } : {}),
       ...(req.headers['git-protocol'] ? { GIT_PROTOCOL: String(req.headers['git-protocol']) } : {}) } })
     const out: Buffer[] = []
+    let done = false
+    const fail = (why: string) => {
+      if (done) return
+      done = true
+      if (!res.headersSent) { res.statusCode = 500; res.end(why) } else res.destroy()
+      resolve(500)
+    }
+    // A spawn that fails, or a request the stand-in cannot serve, answers 500: it must not take the stand-in cloud down.
+    p.on('error', e => fail(`git http-backend: ${e.message}`))
+    // git http-backend may exit before reading the whole body (it refused the request): its answer is still on stdout.
+    p.stdin.on('error', () => {})
     p.stdout.on('data', d => out.push(d))
     p.stderr.on('data', () => {})
     p.stdin.end(body)
     p.on('close', () => {
+      if (done) return
+      done = true
       const all = Buffer.concat(out)
       let cut = all.indexOf('\r\n\r\n'), skip = 4
       if (cut < 0) { cut = all.indexOf('\n\n'); skip = 2 }
