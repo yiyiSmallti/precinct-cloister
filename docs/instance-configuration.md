@@ -19,6 +19,14 @@
 4. 在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。成员的仓库写权限缺省由人在 Gitea 里给、成员离开后由人收回；要连廊代管，设 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true`：项目成员自动得到项目已绑定仓库的写权限，退出组织、设备全部被撤销或离开项目时收回，人在 Gitea 里原本给过的权限连廊不碰（[access 的说明](../services/access/README.md)）。站点自己另有写限制的（例如定制 Gitea 的 `XJR_HUMAN_WRITE_UIDS` 名单），成员还要由人加进去，开关管不到。
 5. 用到实例配置（成员 MCP、独立 Gitea MCP、仓库目录）时，用 `scripts/gitea-lookup` 查要填的数字 ID，见下文。
 
+## 站点前置条件：成员要能写 Gitea
+
+连廊给成员的设备发 Gitea 凭据，但能不能写由 Gitea 决定。下面几条是站点自己的设置，连廊不改，成员推送失败时先对照：
+
+- **账号本身能写。** 有的站点改过 Gitea，只让名单里的账号做写操作。例如 xjrckj 的 Gitea 带「真人写操作」补丁，名单在 `app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS`（数字 UID，逗号分隔）。名单外的账号做任何写操作都是 403 `Site policy: read-only identity`：推送，也包括在自己名下建、删访问令牌，所以连廊给设备签令牌也会失败（连廊回 403 `forge_write_denied`，写明账号和 UID）。连廊开的账号、成员绑定的自己原有的账号要推送，都要由站点管理员把它的 UID 加进名单，改完重启 Gitea。UID 在 Gitea 网页的账号页，或用 `scripts/gitea-lookup` 查。
+- **对仓库有写权限。** 缺省由人在 Gitea 里给（把成员加为协作者或加进有写权限的团队），成员离开后也由人收回；站点打开 `CLOISTER_GITEA_GRANT_PROJECT_WRITE=true` 后由连廊按项目成员给和收回（见第 4 步）。
+- **管理员令牌的权限范围。** `GITEA_ADMIN_TOKEN` 要有 `write:admin` 才能开户；打开上面的开关还要 `write:repository`，否则加协作者会被拒。
+
 ## 要注册的 OAuth 应用
 
 在 Gitea「站点管理 → 应用」或某个管理账号的「设置 → 应用 → OAuth2 应用」里注册。`<入口>` 是 `CLOISTER_PUBLIC_URL`（实例配置里的 `publicOrigin`）。
