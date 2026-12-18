@@ -40,7 +40,7 @@ test('the pending-device notice names member and device and links the board devi
   const withBoard = pendingDeviceText(d, 'https://board.example.test')
   assert.match(withBoard, /王五/)
   assert.match(withBoard, /「工作电脑」/)
-  assert.ok(withBoard.includes('https://board.example.test/board/#/agents'), withBoard)
+  assert.ok(withBoard.includes('https://board.example.test/board/#/devices'), withBoard)
   const without = pendingDeviceText(d, undefined)
   assert.doesNotMatch(without, /https?:/)
   assert.match(without, /管理端/)

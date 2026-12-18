@@ -65,7 +65,7 @@ test('a device waiting for approval is queued on WeCom for each organization adm
     assert.equal(r.state, 'pending')
     assert.equal(r.message.channel.source, 'wecom')
     assert.match(r.message.text, /工作电脑/)
-    assert.ok(r.message.text.includes(`${BOARD}/board/#/agents`), r.message.text)
+    assert.ok(r.message.text.includes(`${BOARD}/board/#/devices`), r.message.text)
   }
   // Approved by policy or by another device: nobody is told.
   await app.inject({ method: 'POST', url: `/v1/admin/devices/${g.device_id}/approve`, headers: admin })

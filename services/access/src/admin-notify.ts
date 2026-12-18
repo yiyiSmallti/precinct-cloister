@@ -8,15 +8,15 @@ import { sha256 } from './crypto.ts'
 import type { Queryable } from './db.ts'
 import { resolveWecomTouser } from './wecom-binding.ts'
 
-/** The board page where administrators approve devices (services/project/web: 设备与审批). */
-export const BOARD_DEVICES_PATH = '/board/#/agents'
+/** The board page where administrators approve devices (services/project/web/devices.js: 设备与成员). */
+export const BOARD_DEVICES_PATH = '/board/#/devices'
 
 export interface PendingDevice { device_id: string; org_user_id: string; display_name?: string; device_name: string }
 
 /** The text an administrator reads on WeCom. */
 export function pendingDeviceText(d: PendingDevice, boardUrl?: string): string {
   const who = d.display_name && d.display_name !== d.org_user_id ? `${d.display_name}（${d.org_user_id}）` : d.org_user_id
-  const where = boardUrl ? `请到连廊看板的设备页批准或拒绝：${new URL(BOARD_DEVICES_PATH, boardUrl).toString()}` : '请到管理端批准或拒绝。'
+  const where = boardUrl ? `请到连廊看板的「设备与成员」页批准或拒绝：${new URL(BOARD_DEVICES_PATH, boardUrl).toString()}` : '请到管理端批准或拒绝。'
   return `有一台新设备在等组织管理员批准：${who} 的「${d.device_name}」。\n批准之前，这台设备用不了组织的功能。${where}`
 }
 
