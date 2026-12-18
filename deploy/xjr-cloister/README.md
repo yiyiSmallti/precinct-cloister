@@ -26,6 +26,10 @@ Project 用 `1000:1000` 运行，只读挂载下列五个独立的宿主文件�
 
 组织管理员只有 `rc001`，由 `launch.sh` 里的 `CLOISTER_ORG_ADMINS` 指定，各服务共用，其他账号都是普通权限。要增减管理员，改这一行并发布。规则见 [access 的变量说明](../../services/access/README.md#运行)。
 
+## 成员推送前的 Gitea 写名单
+
+本站 Gitea 带「真人写操作」补丁：只有 `/srv/gitea/config/app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS` 里的账号能写，其余账号推送、建删自己的访问令牌都返回 403 `Site policy: read-only identity`。成员加入后，连廊给 TA 开的 Gitea 账号（或 TA 自己原有的账号）要能推送，由 Gitea 管理员把该账号的数字 UID 加进这一行并重启 Gitea；同时仍要在 Gitea 给 TA 仓库写权限。连廊不改 Gitea 配置。站点前置条件的通用说明见[连接自己的 Gitea](../../docs/instance-configuration.md#站点前置条件成员要能写-gitea)。
+
 ## Gitea 成员审核开关
 
 站点管理员在宿主执行 `sudo /srv/cloister/member-review status` 查看当前模式，`on` 开启首次人工审核，`off` 允许已映射账号在 Gitea 登录后免审进入。首次安装默认开启。命令调用本机 Access 的管理员接口，修改即时生效。安装命令文件时，将本目录的 `member-review.py` 以 root 所有、0755 权限安装到 `/srv/cloister/member-review`。

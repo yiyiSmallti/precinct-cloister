@@ -11,13 +11,21 @@
 ## 第一次接入
 
 1. 在 Gitea 准备：
-   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用）。
+   - 站点管理员的访问令牌 → `GITEA_ADMIN_TOKEN`（开户、给设备发令牌用），权限范围要有 `write:admin`。
    - 一个给项目服务读仓库的普通账号（不能是管理员，UID 大于 1）及其个人访问令牌 → `GITEA_BOT`、`GITEA_READONLY_PAT`。
    - 加密已存令牌的密钥：`openssl rand -base64 32` → `GITEA_TOKEN_KEY`。
 2. 按下面的表注册 OAuth 应用。
 3. 填 `deploy/compose/.env` 的 Gitea 一节：`GITEA_URL`、`GITEA_PUBLIC_URL` 以及上面几项；要用 Gitea 登录看板，再把 `CLOISTER_WEB_LOGIN_PROVIDER` 改成 `gitea`。`docker compose up -d` 生效。
 4. 在 Gitea 里给成员分配仓库权限；在看板里把仓库绑定到项目（项目负责人操作，或 `POST /v1/projects/:project/repos`）。
 5. 用到实例配置（成员 MCP、独立 Gitea MCP、仓库目录）时，用 `scripts/gitea-lookup` 查要填的数字 ID，见下文。
+
+## 站点前置条件：成员要能写 Gitea
+
+连廊给成员的设备发 Gitea 凭据，但能不能写由 Gitea 决定。下面几条是站点自己的设置，连廊不改，也查不到，成员推送失败时先对照：
+
+- **账号本身能写。** 有的站点改过 Gitea，只让名单里的账号做写操作。例如 xjrckj 的 Gitea 带「真人写操作」补丁，名单在 `app.ini` 的 `[service] XJR_HUMAN_WRITE_UIDS`（数字 UID，逗号分隔）。名单外的账号做任何写操作都是 403 `Site policy: read-only identity`：推送，也包括在自己名下建、删访问令牌，所以连廊给设备签令牌也会失败。连廊开的账号、成员自己的账号要推送，都要由站点管理员把它的 UID 加进名单，改完重启 Gitea。UID 在 Gitea 网页的账号页，或用 `scripts/gitea-lookup` 查。
+- **对仓库有写权限。** 仓库权限由人在 Gitea 里给（把成员加为协作者或加进有写权限的团队），成员离开后也由人收回。
+- **管理员令牌的权限范围。** `GITEA_ADMIN_TOKEN` 要有 `write:admin` 才能开户；只读的令牌开户会被拒。
 
 ## 要注册的 OAuth 应用
 
