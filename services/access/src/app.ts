@@ -3,6 +3,7 @@ import { boardPath, loginRefusalPath } from './web-return.ts'
 import { createPublicKey, randomBytes, timingSafeEqual } from 'node:crypto'
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify'
 import { API_VERSION, loadContracts } from '@precinct/cloister-contracts'
+import { notifyPendingDevice } from './admin-notify.ts'
 import { audit } from './audit.ts'
 import type { Config } from './config.ts'
 import { id, rawPublicKey, secret, seal, sha256, TokenSigner, unseal, verifyRunnerToken } from './crypto.ts'
@@ -41,8 +42,17 @@ const INVITE_STATE_SQL: Record<string, string> = {
 }
 /** Thrown inside the join transaction so that a refused join leaves nothing behind (an invite stays unused). */
 class DeviceLimit extends Error { max: number; constructor(max: number) { super('device limit'); this.max = max } }
+/** The health row standing in for a watchdog that has never sent a heartbeat. */
+export const WATCHDOG_NOT_RUNNING = 'watchdog 未运行'
 const NO_WECOM = 'WeCom sign-in is not set up for this organization; join with an invite code from your administrator'
 const NO_WEB = 'web sign-in needs WeCom sign-in and CLOISTER_WEB_BOARD_URL'
+/** X-Admin-Name: who at the console acts, for the audit record (letters, digits, space, . _ @ -; at most 64). */
+const ADMIN_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._@-]{0,63}$/u
+/**
+ * A device that cannot use the organization any more: 401 revoked + wipe, as before (older clients know only that),
+ * and device_state saying whether an administrator rejected it while it waited or revoked it later.
+ */
+const deviceGone = (state: string) => new HttpError(401, 'revoked', `device ${state}`, { wipe: true, device_state: state === 'rejected' ? 'rejected' : 'revoked' })
 /** A page of the board to come back to after sign-in; anything else (another site, another service) is refused. */
 export { boardPath } from './web-return.ts'
 
@@ -84,7 +94,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const r = await db.query('SELECT d.state, u.org_user_id, u.department, u.display_name FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [claims.device_id])
     const row = r.rows[0]
     if (!row) throw new HttpError(401, 'unauthorized', 'unknown device')
-    if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+    if (row.state === 'revoked' || row.state === 'rejected') throw deviceGone(row.state)
     return { claims, user: row.org_user_id as string, department: row.department as string, device: claims.device_id }
   }
 
@@ -92,11 +102,21 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const t = bearer(req)
     const a = Buffer.from(t), b = Buffer.from(cfg.adminToken)
     if (!t || a.length !== b.length || !timingSafeEqual(a, b)) throw new HttpError(401, 'unauthorized', 'admin token required')
-    return 'admin'
+    // The admin token is shared; the console may say which administrator acts (X-Admin-Name, percent-encoded when it
+    // is not ASCII), so the audit record reads admin:<name>. Without it the actor stays `admin`.
+    const raw = req.headers['x-admin-name']
+    if (raw === undefined || raw === '') return 'admin'
+    const value = Array.isArray(raw) ? raw.join(',') : raw
+    let name = ''
+    // Header bytes beyond ASCII would arrive as Latin-1 mojibake: a name in another script comes percent-encoded.
+    if (/^[\x20-\x7e]+$/.test(value)) try { name = decodeURIComponent(value).trim() } catch { name = '' }
+    if (!ADMIN_NAME_RE.test(name)) throw new HttpError(400, 'invalid_request', 'X-Admin-Name: 1 to 64 letters, digits, spaces or . _ @ - (percent-encoded UTF-8 when not ASCII)')
+    return `admin:${name}`
   }
 
+  /** A device as api#/$defs/device; display_name is its member's, when the row was read joined with users. */
   const deviceView = (d: any) => ({
-    device_id: d.device_id, org_user_id: d.org_user_id, name: d.name, platform: d.platform, state: d.state,
+    device_id: d.device_id, org_user_id: d.org_user_id, ...(d.display_name ? { display_name: d.display_name } : {}), name: d.name, platform: d.platform, state: d.state,
     registered_at: new Date(d.registered_at).toISOString(), ...(d.approved_at ? { approved_at: new Date(d.approved_at).toISOString() } : {})
   })
 
@@ -424,6 +444,12 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       await audit(db, { origin: 'access', actor: member.userid, action: 'device.register', resource: `user:${member.userid}`, result: 'denied', reason: `max_devices_per_user ${e.max}` })
       throw new HttpError(403, 'forbidden', `device limit reached (${e.max})`)
     }
+    // The administrators hear of a device waiting for them (WeCom, through the bot host's queue). After the commit and
+    // best effort: the join has happened whether or not they could be told.
+    if (out.device_state === 'pending') {
+      await notifyPendingDevice(db, { device_id: deviceId, org_user_id: member.userid, display_name: out.display_name as string | undefined, device_name: b.device.name },
+        cfg.webBoardUrl, msg => app.log.warn(msg)).catch(err => app.log.error(err, `device ${deviceId} is pending approval; telling the administrators failed`))
+    }
     if (provision && cfg.forge) void runProvisionJobs(db, cfg.forge, cfg.kek, member.userid, err => app.log.warn(err, 'Gitea provision failed; will retry')).catch(err => app.log.error(err))
     return out
   })
@@ -435,7 +461,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       const r = await c.query('SELECT rt.device_id, rt.used_at, d.state FROM refresh_tokens rt JOIN devices d USING (device_id) WHERE rt.token_hash = $1 FOR UPDATE OF rt', [sha256(b.refresh_token)])
       const row = r.rows[0]
       if (!row) throw new HttpError(401, 'unauthorized', 'unknown refresh_token')
-      if (row.state === 'revoked' || row.state === 'rejected') throw new HttpError(401, 'revoked', `device ${row.state}`, { wipe: true })
+      if (row.state === 'revoked' || row.state === 'rejected') throw deviceGone(row.state)
       if (row.state === 'pending') throw new HttpError(403, 'device_pending', 'waiting for admin approval')
       // Single use: the row lock makes concurrent refreshes with this token queue, and only the first finds it unused.
       if (row.used_at) throw new HttpError(401, 'unauthorized', 'refresh_token already used')
@@ -486,7 +512,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
 
   app.get('/v1/access/devices/self', async req => {
     const a = await orgAuth(req)
-    return deviceView((await db.query('SELECT * FROM devices WHERE device_id = $1', [a.device])).rows[0])
+    return deviceView((await db.query('SELECT d.*, u.display_name FROM devices d JOIN users u USING (org_user_id) WHERE d.device_id = $1', [a.device])).rows[0])
   })
 
   app.get('/v1/access/policy', async (req, reply) => {
@@ -510,7 +536,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     const conflict = (why: string) => new HttpError(409, 'mesh_binding_conflict', why)
     const row = await tx(db, async c => {
       const d = (await c.query('SELECT state, org_user_id, mesh_device_id, mesh_public_key FROM devices WHERE device_id = $1 FOR UPDATE', [a.device])).rows[0]
-      if (!d || d.state === 'revoked' || d.state === 'rejected') throw new HttpError(401, 'revoked', `device ${d?.state ?? 'unknown'}`, { wipe: true })
+      if (!d || d.state === 'revoked' || d.state === 'rejected') throw deviceGone(d?.state ?? 'unknown')
       if (d.state !== 'approved') throw new HttpError(403, 'device_pending', 'device awaits approval')
       if (d.mesh_device_id == null) {
         const taken = (await c.query("SELECT 1 FROM devices WHERE mesh_device_id = $1 AND device_id <> $2 AND state NOT IN ('revoked', 'rejected')", [b.mesh_device_id, a.device])).rowCount
@@ -730,9 +756,8 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   app.get('/v1/admin/devices', async req => {
     adminAuth(req)
     const q = req.query as Record<string, string>
-    const r = q.state
-      ? await db.query('SELECT * FROM devices WHERE state = $1 ORDER BY registered_at', [q.state])
-      : await db.query('SELECT * FROM devices ORDER BY registered_at')
+    const r = await db.query(`SELECT d.*, u.display_name FROM devices d JOIN users u USING (org_user_id)
+      WHERE $1::text IS NULL OR d.state = $1 ORDER BY d.registered_at`, [q.state || null])
     return r.rows.map(deviceView)
   })
 
@@ -748,6 +773,7 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
       WHERE device_id = $1 AND (state = 'pending' OR ($2 = 'revoked' AND state = 'approved')) RETURNING *`, [deviceId, next, actor])
     const d = r.rows[0]
     if (!d) throw new HttpError(409, 'invalid_state', `device not found or cannot ${action} from its current state`)
+    d.display_name = (await c.query('SELECT display_name FROM users WHERE org_user_id = $1', [d.org_user_id])).rows[0]?.display_name
     await audit(c, { origin, actor, action: `device.${action}`, resource: `device:${deviceId}`, on_behalf_of: d.org_user_id })
     await events.publish(deviceId, { type: 'device.state', device_state: next }, c)
     // The hub ends the device's streams right after it has written the wipe frame.
@@ -793,14 +819,14 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
   // ADR 0008 决定 1: directory permissions granted by admins — knowledge.review first. The board's
   // 知识 tab reads them to decide who may approve the org bot's knowledge revisions.
   app.put('/v1/admin/users/:id/permissions', async req => {
-    adminAuth(req)
+    const admin = adminAuth(req)
     const id = (req.params as Record<string, string>).id
     const b = (req.body ?? {}) as Record<string, unknown>
     if (!Array.isArray(b.permissions) || b.permissions.some((x: unknown) => typeof x !== 'string' || !/^[a-z][a-z0-9_.]{0,63}$/.test(x as string)))
       throw new HttpError(400, 'invalid_request', 'permissions must be an array of permission names')
     const r = await db.query('UPDATE users SET permissions=$2 WHERE org_user_id=$1 AND left_at IS NULL RETURNING org_user_id', [id, JSON.stringify(b.permissions)])
     if (!r.rowCount) throw new HttpError(404, 'not_found', 'member not found')
-    await audit(db, { origin: 'access', actor: 'admin', action: 'directory.permissions', resource: 'user:' + id, reason: (b.permissions as string[]).join(',') })
+    await audit(db, { origin: 'access', actor: admin, action: 'directory.permissions', resource: 'user:' + id, reason: (b.permissions as string[]).join(',') })
     return { org_user_id: id, permissions: b.permissions }
   })
 
@@ -957,13 +983,19 @@ export function buildApp({ cfg, db, events, wecom = cfg.wecom ? new Wecom(cfg.we
     return { projects: rows.rows }
   })
 
-  // The watchdog's latest probe of each service, and its own heartbeat (the row `watchdog`). Empty until one runs.
+  // The watchdog's latest probe of each service, and its own heartbeat (the row `watchdog`). Without a heartbeat
+  // nobody probes, which an empty list would not tell apart from all being well: the `watchdog` row then says so.
   app.get('/v1/admin/health', async req => {
     adminAuth(req)
     const has = (await db.query("SELECT to_regclass('watchdog_health') AS t")).rows[0].t
-    if (!has) return []
-    const r = await db.query('SELECT target, ok, detail, checked_at, changed_at FROM watchdog_health ORDER BY target')
-    return r.rows.map(x => ({ target: x.target, ok: x.ok, ...(x.detail ? { detail: x.detail } : {}), checked_at: new Date(x.checked_at).toISOString(), changed_at: new Date(x.changed_at).toISOString() }))
+    const rows = has ? (await db.query('SELECT target, ok, detail, checked_at, changed_at FROM watchdog_health ORDER BY target')).rows : []
+    const out = rows.map(x => ({ target: x.target, ok: x.ok, ...(x.detail ? { detail: x.detail } : {}), checked_at: new Date(x.checked_at).toISOString(), changed_at: new Date(x.changed_at).toISOString() }))
+    if (!out.some(x => x.target === 'watchdog')) {
+      const now = new Date().toISOString()
+      out.push({ target: 'watchdog', ok: false, detail: WATCHDOG_NOT_RUNNING, checked_at: now, changed_at: now })
+      out.sort((x, y) => x.target < y.target ? -1 : x.target > y.target ? 1 : 0)
+    }
+    return out
   })
 
   // What the org bot (WeCom groups, observe only) decided: by default the ones it would have accepted.
