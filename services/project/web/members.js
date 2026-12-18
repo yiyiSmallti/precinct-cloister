@@ -118,7 +118,7 @@ export async function showMembers(main, { h, api, toast, unauthorized, me }) {
         disabled: Boolean(m.has_open_invite),
         text: `${m.display_name || m.org_user_id}（${m.org_user_id}）` +
           (m.department ? ' · ' + m.department : '') +
-          (m.has_open_invite ? ' — 已有待使用邀请' : '')
+          (m.has_open_invite ? ' — 已有待使用邀请' : m.has_left ? ' — 已退出，可重新邀请' : '')
       })),
       h('option', { value: MANUAL, text: '＋ 手动输入新账号…' })
     ]

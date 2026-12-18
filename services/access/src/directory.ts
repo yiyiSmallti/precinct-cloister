@@ -182,11 +182,13 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
     if (after !== null && (typeof after !== 'string' || !after || after.length > 128 || after.includes('\u0000')))
       throw new HttpError(400, 'invalid_request', 'invalid member cursor')
     if (query.invitable === '1' || query.invitable === 'true') {
+      // Members who have left are listed too (has_left): an invite brings them back.
       const rows = (await db.query(`SELECT u.org_user_id, u.display_name, u.department,
           EXISTS (SELECT 1 FROM org_invites i WHERE lower(i.org_user_id) = lower(u.org_user_id)
-            AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS has_open_invite
+            AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()) AS has_open_invite,
+          u.left_at IS NOT NULL AS has_left
         FROM users u
-        WHERE u.left_at IS NULL AND ($1::text IS NULL OR u.org_user_id > $1)
+        WHERE ($1::text IS NULL OR u.org_user_id > $1)
           AND NOT (lower(u.org_user_id) = ANY($3::text[]))
           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
         ORDER BY u.org_user_id LIMIT $2`, [after, count + 1, [...reserved]])).rows
@@ -267,7 +269,6 @@ export function registerDirectory(app: FastifyInstance, db: Db, cfg: Config, act
               SELECT 1 FROM users u WHERE lower(u.org_user_id) = lower(i.org_user_id)
                 AND NOT (
                   u.org_user_id = i.org_user_id
-                  AND u.left_at IS NULL
                   AND u.created_at < i.created_at
                   AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.org_user_id = u.org_user_id AND d.state = 'approved')
                 )
