@@ -36,6 +36,7 @@ e2e/                       假企微适配器、假模型服务、场景脚本�
 
 - org_token：JWT（Ed25519），15 min 有效 + refresh；claims：org_id、org_user_id、device_id、policy_version。撤销走 refresh 黑名单。
 - gateway_token：由 `services/gateway-policy` 按请求签发给 Gatehouse 侧校验（或 Gatehouse 回调 Resolve），范围含 allowed_groups、models、tokens、data_class，TTL ≤ 1 h。设备上的日常 bot 引擎另领一种（`POST /v1/access/bot-gateway-token`，API 1.5.0）：不属于任何工作区，分级固定 internal，只受 `executors.local.enabled` 约束。组织成员的 bot 工作区归组织，所以本机为主力时 bot 的模型调用也经组织网关，不用成员自己的 API。
+- 策略开关的现状（服务端换令牌与网关核验时的判断）：`executors.local.enabled: false` 是总开关，工作区的 `gateway-token` 和日常 bot 的 `bot-gateway-token` 都拒绝；`workspaces.local_org_workspace.enabled: false` 只拒绝工作区的 `gateway-token`，本机日常 bot 不受影响；两者都不管云端令牌。策略的 `redaction` 和 `byo_api` 段会随 GatewayContext 下发，但 Gatehouse 现在不据此执行，脱敏按 Gatehouse 本机配置；首期策略没有模型 token 预算。运维说明见 [docs/operations.md](operations.md#策略里几项的实际效果)。
 - business_token：按 scope 签发（calendar.read、docs.read:<space>、inbox.post:<user>、repo.push:<project>/<repo>、repo.pr:<project>/<repo>），TTL ≤ 1 h，由 orchestrator 在容器启动时放入包装器可读的 tmpfs，不进 env。
 - 工作区密钥：每用户每组织一把 AES-256 key，随 org_token 刷新下发，版本化；撤销即停止下发。
 
