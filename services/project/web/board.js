@@ -1142,16 +1142,18 @@ function newProject() {
   }, '新建项目')
 }
 
-function newIssue(assignee = S.who) {
+// A new Issue goes to its author by default, and to code into the project's
+// repository when it has one: most Issues are the author's own coding work.
+function newIssue(assignee = S.who || S.me?.user_id) {
   const repos = S.board.repos
   const form = dialog('新建 Issue', [
     field('标题', h('input', { type: 'text', name: 'title', required: true, maxlength: 300, placeholder: '一句话说清要做什么' })),
     field('说明', h('textarea', { name: 'body', rows: 4, placeholder: '背景、要求和验收标准' })),
     h('div', { class: 'two' },
       field('负责人', h('select', { name: 'assignee', required: true }, h('option', { value: '', text: '选择成员' }),
-        S.board.members.map((m) => h('option', { value: m.user_id, selected: m.user_id === assignee, text: m.display_name || m.user_id })))),
+        S.board.members.map((m) => h('option', { value: m.user_id, selected: m.user_id === assignee, text: m.user_id === S.me?.user_id ? `${m.display_name || m.user_id}（我）` : m.display_name || m.user_id })))),
       field('交付方式', h('select', { name: 'kind', onchange: () => sync() },
-        Object.entries(KINDS).filter(([k]) => k !== 'code' || repos.length).map(([k, v]) => h('option', { value: k, text: v }))))),
+        Object.entries(KINDS).filter(([k]) => k !== 'code' || repos.length).map(([k, v]) => h('option', { value: k, text: v, selected: k === 'code' }))))),
     repos.length > 0 && field('Gitea 仓库', h('select', { name: 'repo' }, repos.map((r) => h('option', { value: r.repo, text: r.repo + (r.reviewer ? '，评审人 ' + r.reviewer : '') })))),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'review', checked: true }), '交付后需要评审'),
     field('决策 ID（可选）', h('input', { type: 'text', name: 'decision_id' }), '填写总 Bot 给出的决策 ID 时，先建成待确认提议，确认后再分派。')

@@ -141,21 +141,23 @@ export async function approvedDevice(q: Queryable, token: string | undefined, ke
   return claims
 }
 
-// Legacy projects without a department lead keep their owner as dispatcher.
+// Every member of the project assigns its Issues to any member, themselves
+// included (user decision 2026-12-19; until then only the owner or a
+// department lead dispatched). A department lead who is not in the project
+// still dispatches to the members of the departments they manage.
 export async function assignmentScope(q: Queryable, project: string, actor: string): Promise<string[]> {
   const auth = await loadActorAuth(q, actor)
   if (!auth) return []
   const members = (await q.query(
-    `SELECT m.user_id,m.role,u.org_role,u.department FROM project_members m
+    `SELECT m.user_id,u.department FROM project_members m
      JOIN users u ON u.org_user_id=m.user_id WHERE m.project_id=$1 AND u.left_at IS NULL`, [project]
   )).rows
+  if (members.some(m => m.user_id === actor)) return members.map(m => m.user_id)
   if (auth.org_role === 'dept_lead') {
     const departments = await effectiveManagedDepartments(q, auth)
     return members.filter(m => departments.includes(m.department?.trim())).map(m => m.user_id)
   }
-  if (members.some(m => effectiveOrgRole(m.user_id, m.org_role) === 'dept_lead') ||
-      !members.some(m => m.user_id === actor && m.role === 'owner')) return []
-  return members.map(m => m.user_id)
+  return []
 }
 
 export async function requireAssignment(q: Queryable, project: string, actor: string, target: string, previous?: string | null) {
