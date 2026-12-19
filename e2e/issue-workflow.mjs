@@ -98,10 +98,11 @@ try {
     s.frames
       .filter((e) => e.type === 'outbox.message' && e.message.channel.thread === 'issue:' + id)
       .map((e) => e.message)
+  // Every member of the project dispatches to any member, themselves included (2026-12-19), across departments;
+  // nobody dispatches outside the project. An Issue may still start unassigned, for the org bot's advice.
   const scope = async (p) => (await ok(send(p, base + '/board'))).assignable
-  assert.deepEqual(await scope(author), [])
-  assert.deepEqual((await scope(lead)).sort(), ids.slice(0, 3).sort())
-  assert.equal((await send(author, path, { ...task, assignee: ids[2] })).status, 403)
+  for (const p of people) assert.deepEqual((await scope(p)).sort(), ids.slice().sort())
+  assert.equal((await send(author, path, { ...task, assignee: 'qa_outsider' })).status, 403)
   const i = await ok(send(author, path, task))
   const ip = path + '/' + i.id
   assert.equal(i.assignee, null)
@@ -120,8 +121,7 @@ try {
   assert.equal(plans.length, 0)
   console.log('待分配，总 Bot 评论', advice)
   const assign = (p, assignee) => send(p, ip + '/assign', { assignee })
-  assert.equal((await assign(author, ids[2])).status, 403)
-  assert.equal((await assign(lead, ids[3])).status, 403)
+  assert.equal((await assign(peer, 'qa_outsider')).status, 403)
   const cards = () => msg(streams[2], i.id).filter((m) => m.actions?.length)
   const click = (card, start = true, p = worker) =>
     bot(p, 'actions/' + (start ? 'start' : 'return'), {
@@ -134,8 +134,8 @@ try {
     assert.equal(c.fakeOrch.created.length, 0)
     return card
   }
-  await ok(assign(lead, ids[2]))
-  assert.equal((await assign(peer, ids[0])).status, 403)
+  // A member of another department dispatches it, as any member may.
+  await ok(assign(peer, ids[2]))
   const first = await next(0)
   assert(msg(streams[2], i.id)[0].id.startsWith('receipt'))
   for (const index of [0, 1, 3]) assert.equal(msg(streams[index], i.id).length, 0)
