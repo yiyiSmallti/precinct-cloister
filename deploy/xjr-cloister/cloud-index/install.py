@@ -24,7 +24,7 @@ async function handle(f) {
   }"""
 # Recognize only the original runner or the exact hook this installer added.
 original = '3377d63396b5741ee43e9684ef2aabdbd28853abb3509ee6e6473c4d45706433'
-previous = '6ae86c3ffe7c634da45d37d95811bcaba3b7394e7e1bd411a8a13549d9064ddd'
+previous = '6b5a613fffdb68e89995c0ee1ed6825408dae92d041925193b2bdef57d7090b2'
 content = Path(__file__).with_name(module.name).read_bytes()
 if module.exists():
     if source.count(hook) != 1 or hashlib.sha256(source.replace(hook, marker)).hexdigest() != original:

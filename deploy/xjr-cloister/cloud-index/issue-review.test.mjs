@@ -79,3 +79,23 @@ test('advice is machine-only and a gateway outage yields a comment, never a task
   assert.deepEqual(calls.map(c => c.method), ['issue.suggest'])
   assert.match(calls[0].data.text, /验收/)
 })
+
+// The device routes an Issue's notices to the member's bot that takes its repository, by the Issue and repository.
+for (const repo of ['xjr/gxqt-web', undefined]) test('a plan not ready yet is told with the Issue and its repository ' + (repo ?? '(none)'), async () => {
+  const messages = []
+  const dispatch = projectReview({
+    model: 'fixture',
+    gwRequest: async () => { throw Error('gateway down') },
+    request: async (method, p) => {
+      assert.equal(method, 'channel.send')
+      check('outbox-message', { ...p.message, channel: fromEngine(p.message.channel) })
+      messages.push(p.message)
+      return { status: 'sent' }
+    }
+  })
+  const code = { ...trigger, deliverable: 'code', meta: { ...trigger.meta, ...(repo ? { repo } : {}) } }
+  await assert.rejects(dispatch('source.deliver', { trigger: code }), /gateway down/)
+  const retry = messages.find(m => m.id === 'retry_' + code.id)
+  assert.ok(retry?.text.includes('方案暂未就绪'))
+  assert.deepEqual(retry.meta, { issue_id: '42', ...(repo ? { repo } : {}) })
+})

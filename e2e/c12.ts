@@ -9,7 +9,8 @@
 // Ways this can fail, each a step below: the member still gets an inbox offer; no Trigger reaches their bot; the
 // awaiting ticket row leaves the Issue in 已分派; someone else can start or return it; the
 // start never reaches the engine; a running row does not move the Issue on; a return leaves the Issue stuck; the
-// executors note is lost; the device's file delivery cannot be promoted on approval; a 退回 Decision of an earlier
+// executors note is lost; a blocked Issue retried in the member's Index (a new Assignment on the same Ticket, no new
+// dispatch) stays 受阻 with the old reason while the work runs, or that start undoes a stall the watchdog flags later; the device's file delivery cannot be promoted on approval; a 退回 Decision of an earlier
 // dispatch unassigns a later one; a cloud task launch for an Issue not started takes the device's lease anyway;
 // confirming or reassigning skips an unfinished blocker; a member already on the cloud bot is moved to the device;
 // a board 开工 for a cloud bot reaches the engine without the Ticket id; a confirmed engine proposal keeps the bot
@@ -18,7 +19,9 @@
 // Needs DATABASE_URL only. The member's device engine is played by this script over Sync (bot lease + changes).
 // Report: e2e/report/c12.md.
 import { createHash, randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import { connect, migrate } from '@precinct/cloister-access/db'
 import { call, resetClock, sleep, startCloud, step, steps, writeReport } from './cloud-env.ts'
 import { Engine } from './engine.ts'
 
@@ -91,6 +94,59 @@ try {
     report: { state: 'progress', summary: '数据已汇总，在写结论', at: now(), executors: [{ executor: 'codex-native', summary: '汇总了三季度数据' }] } })])
   const note = await within(async () => (await board()).events.find((e: any) => e.issue_id === a && JSON.stringify(e).includes('codex-native')))
   step('the report\'s executors are written into the Issue timeline', !!note, note)
+
+  // ---------- 受阻后在成员的 Index 里重试 ----------
+  // lisi's host refused to start the work (here: no local workspace for the repository), so the bot reports blocked and
+  // keeps the Issue. Retrying in Index (orchestrator_ticket_retry) ends that Assignment and runs a new one on the same
+  // Ticket; the cloud sends nothing new.
+  const r = await newIssue('整理客户名单')
+  const trigR = await within(async () => (await db.query("SELECT trigger FROM bot_triggers WHERE org_user_id='lisi' AND trigger->'meta'->>'issue_id'=$1", [r])).rows[0]?.trigger)
+  const ticketR = `tkt_${randomUUID()}`, threadR = `org:issue:${r}`, refused = `asg_${randomUUID()}`, retried = `asg_${randomUUID()}`
+  const reason = '本机没有这个仓库的工作区，没法开始'
+  const rowR = (assignments: object[], extra: Record<string, unknown> = {}) => ({ table: 'ticket', pk: { id: ticketR }, op: 'update', at: now(),
+    row: { id: ticketR, value: JSON.stringify({ id: ticketR, title: trigR.text, decisionId: `dcs_${ticketR}`, origin: { triggerId: trigR.id, triggerIds: [trigR.id] },
+      follows: [{ thread: threadR, own: true }], inputs: [], undelivered: [], channels: [], createdAt: now(), updatedAt: now(), executor: 'codex-native', assignments, ...extra }) } })
+  await push([rowR([{ id: refused, state: 'pending', createdAt: now() }], { awaitingStart: true }), {
+    table: 'thread', pk: { key: threadR }, op: 'update', at: now(),
+    row: { key: threadR, value: JSON.stringify({ key: threadR, ref: { source: 'org', id: `issue:${r}` }, subscriptions: [ticketR], correlated: [], pending: [], meta: {}, createdAt: now() }) } }])
+  await within(async () => (await issueOf(r))?.state === 'awaiting')
+  await projects('POST', `/${project.id}/issues/${r}/start`, B.token, {})
+  await push([rowR([{ id: refused, state: 'running', createdAt: now(), startedAt: now() }])])
+  await within(async () => (await issueOf(r))?.state === 'running')
+  const refusedRun = { id: refused, state: 'running', createdAt: now(), startedAt: now(), report: { state: 'blocked', summary: reason, at: now() } }
+  await push([rowR([refusedRun])])
+  const timelineR = async () => (await board()).events.filter((e: any) => e.issue_id === r)
+  const blockedR = await within(async () => { const i = await issueOf(r); return i?.state === 'blocked' ? i : undefined })
+  const blockedAt = (await timelineR()).at(-1)
+  step('a blocked report (the host refused to start) puts the Issue in 受阻 with the reason, still on lisi and the same Ticket',
+    blockedR?.assignee === 'lisi' && blockedR.ticket_id === ticketR && blockedAt?.event === 'blocked' && blockedAt.detail?.summary === reason,
+    { issue: blockedR ?? await issueOf(r), last: blockedAt })
+
+  const ended = { ...refusedRun, state: 'ended', endedAt: now() }
+  await push([rowR([ended, { id: retried, state: 'pending', createdAt: now() }])])
+  await push([rowR([ended, { id: retried, state: 'running', createdAt: now(), startedAt: now() }])])
+  const resumed = await within(async () => { const i = await issueOf(r); return i?.state === 'running' ? i : undefined })
+  const resumedAt = (await timelineR()).at(-1)
+  const dispatches = Number((await db.query("SELECT count(*) AS n FROM project_outbox WHERE issue_id=$1 AND payload->>'kind'='issue.assigned'", [r])).rows[0].n)
+  step('retried in Index, the new Assignment\'s start puts the Issue back to 进行中 with no reason left, on the same dispatch',
+    resumed?.assignee === 'lisi' && resumed.ticket_id === ticketR && resumed.generation === blockedR?.generation && resumed.anomaly === null &&
+      resumed.blocked_reason === null && resumedAt?.event === 'started' && dispatches === 1,
+    { issue: resumed ?? await issueOf(r), last: resumedAt, dispatches })
+
+  // The watchdog flags the new Assignment as stalled (its table as the watchdog service creates it, and the row it
+  // writes once it has told the member). The same Assignment's next row, a turn ended with still no report, must not
+  // take the flag back.
+  const pool = connect(env.databaseUrl)
+  await migrate(pool, fileURLToPath(new URL('../services/watchdog/migrations', import.meta.url))).finally(() => pool.end())
+  await db.query("INSERT INTO watchdog_ticket_actions(org_user_id, ticket_id, assignment_id, mark, rule, detail, state) VALUES ('lisi', $1, $2, $3, 'turns', '连续 8 个回合没有报告', 'done')",
+    [ticketR, retried, now()])
+  const stalled = await within(async () => (await issueOf(r))?.state === 'blocked', 15000)
+  await push([rowR([ended, { id: retried, state: 'running', createdAt: now(), startedAt: now(), idleAt: now() }])])
+  const head = Number((await db.query("SELECT last_seq FROM bot_change_heads WHERE org_user_id='lisi'")).rows[0].last_seq)
+  const seen = await within(async () => Number((await db.query("SELECT last_seq FROM project_bot_cursor WHERE org_user_id='lisi'")).rows[0]?.last_seq) >= head)
+  const still = await issueOf(r)
+  step('a stall the watchdog flags on that Assignment stays 受阻 when its next row (a turn ended, no report) arrives',
+    !!stalled && !!seen && still?.state === 'blocked' && (await timelineR()).at(-1)?.event === 'stalled', { issue: still, last: (await timelineR()).at(-1) })
 
   // ---------- 退回 ----------
   const b = await newIssue('写四季度计划')

@@ -123,10 +123,22 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
   if (!a?.id) return
   const r = a.report
   const retired = i.kind === 'file' && (await retireObsolete(c, i, t))
-  if (!r && a.state === 'running' && (i.state === 'assigned' || i.state === 'awaiting')) {
-    await c.query("UPDATE project_assignment_offers SET status='running' WHERE issue_id=$1 AND generation=$2 AND mode='cloud' AND status='accepted'",[i.id,i.generation])
-    await c.query("UPDATE project_assignment_offers SET status='cancelled' WHERE issue_id=$1 AND generation=$2 AND status IN ('pending','later')",[i.id,i.generation])
-    await flow.record(c, i, 'running', 'started', 'project')
+  // A waiting or blocked report belongs to the Assignment that made it. When the bot retries or restarts the
+  // work in the same dispatch, a newer Assignment of the Ticket runs, and its start puts the Issue back in
+  // progress. Each Assignment's start counts once, so a stall the watchdog flagged on it is not undone.
+  if (!r && a.state === 'running') {
+    const first = (
+      await c.query('INSERT INTO project_report_marks VALUES($1,$2,$3) ON CONFLICT DO NOTHING', [
+        i.id,
+        i.generation,
+        JSON.stringify([a.id, 'started'])
+      ])
+    ).rowCount
+    if (i.state === 'assigned' || i.state === 'awaiting' || (first && (i.state === 'blocked' || i.state === 'waiting'))) {
+      await c.query("UPDATE project_assignment_offers SET status='running' WHERE issue_id=$1 AND generation=$2 AND mode='cloud' AND status='accepted'",[i.id,i.generation])
+      await c.query("UPDATE project_assignment_offers SET status='cancelled' WHERE issue_id=$1 AND generation=$2 AND status IN ('pending','later')",[i.id,i.generation])
+      await flow.record(c, i, 'running', 'started', 'project')
+    }
   }
   if (!r || typeof r.at !== 'string' || typeof r.state !== 'string') return
   const key = reportKey(a.id, r)

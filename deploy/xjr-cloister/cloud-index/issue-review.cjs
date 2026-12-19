@@ -113,7 +113,11 @@ module.exports = function projectReview({ request, gwRequest, model }) {
       if (p.trigger.meta.kind === 'issue.created') return suggest(p.trigger)
       try { return await assigned(p.trigger) }
       catch (err) {
-        await send(p.trigger, 'retry', '「' + p.trigger.meta.title + '」方案暂未就绪，仍在等待重试，未开工。')
+        // The member's device routes an Issue's notice by the Issue and its repository (to the member's bot that
+        // takes that repository), with the trigger's own meta keys; this message has nothing else to go by.
+        const { issue_id, repo } = p.trigger.meta
+        await send(p.trigger, 'retry', '「' + p.trigger.meta.title + '」方案暂未就绪，仍在等待重试，未开工。',
+          { meta: { issue_id, ...(repo ? { repo } : {}) } })
         throw err
       }
     }
