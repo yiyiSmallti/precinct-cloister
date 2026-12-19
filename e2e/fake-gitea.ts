@@ -11,7 +11,13 @@
 //   GET  /api/v1/repos/acme/app/pulls/{n}                    a PR
 //   GET  /api/v1/repos/acme/app/pulls/{n}/reviews            its reviews (stale once the head moved past them)
 //   GET  /api/v1/repos/acme/app/pulls/{n}/reviews/{id}/comments, /issues/{n}/comments, /commits/{sha}/statuses: []
-// /api/v1 answers 401 without the reader's `authorization: token <pat>`.
+// /api/v1 answers 401 without the reader's `authorization: token <pat>`, but for a member's own pull request calls:
+//   GET  /api/v1/repos/acme/app/pulls[?state=]  and  POST /api/v1/repos/acme/app/pulls {head, base?, title, body?}
+//        with a member's own credential (`token <device or OAuth token>`, bearer, or Basic), as the member's Alcove plugin
+//        opens the pull request of a pushed Issue branch. The member must be able to write acme/app (404 otherwise, as a
+//        private repository reads to someone who may not); opening one is a write, so a read-only identity of the site's
+//        policy gets 403 "Site policy: read-only identity"; a second open PR of the same head and base is 409, as Gitea
+//        answers. The PR is the member's (its user), and the `pull_request` opened webhook goes as for POST /_e2e/pulls.
 //   GET  /acme/app.git/info/refs, POST /acme/app.git/git-upload-pack, /git-receive-pack: smart HTTP through
 //        `git http-backend`. Fetching is anonymous; pushing (service=git-receive-pack) needs a member's own Basic
 //        credentials (login and the password GET /_e2e/credentials gives, fresh each run) and answers 401 with
@@ -282,6 +288,20 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   let nextNumber = 1, nextReview = 1
   const now = () => new Date().toISOString()
   const userOf = (login: unknown) => typeof login === 'string' ? GITEA_USERS[login] : undefined
+  /** Opens a PR of head into baseRef as user: the PR and its opened webhook, or Gitea's refusal. */
+  const openPull = async (user: User, head: unknown, baseRef: string, title: unknown, body: unknown): Promise<[number, { message: string }] | { p: Pr; webhook: unknown }> => {
+    if (typeof head !== 'string' || !head || typeof title !== 'string' || !title) return [422, { message: 'head and title are required' }]
+    const h = await heads()
+    if (!h[head] || !h[baseRef]) return [404, { message: 'no such branch' }]
+    const open = [...pulls.values()].find(p => p.state === 'open' && p.head.ref === head && p.base.ref === baseRef)
+    if (open) return [409, { message: `pull request already exists for these targets [id: ${1000 + open.number}, issue_id: ${open.number}, head_repo_id: ${REPO_ID}, base_repo_id: ${REPO_ID}, head_branch: ${head}, base_branch: ${baseRef}]` }]
+    // Gitea moves the PR's view of the branch as it opens: a push that came just before is its head, not a sync.
+    await scan()
+    const p: Pr = { number: nextNumber++, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, title, body: typeof body === 'string' ? body : '',
+      user: { id: user.id, login: user.login }, head: { ref: head, sha: h[head] }, base: { ref: baseRef, sha: h[baseRef] }, created_at: now(), updated_at: now() }
+    pulls.set(p.number, p)
+    return { p, webhook: await hook('pull_request', { action: 'opened', number: p.number, pull_request: prJson(p) }, p.user) }
+  }
 
   const heads = async () => {
     const out = await git(['for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads'], dir)
@@ -439,17 +459,11 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     if (method === 'POST' && path === '/_e2e/clock') { skew += Number(b.advance_s ?? 0) * 1000; return [200, { now: new Date(clock()).toISOString() }] }
     if (method === 'POST' && path === '/_e2e/sync') return [200, { synced: await scan() }]
     if (method === 'POST' && path === '/_e2e/pulls') {
-      const user = userOf(b.user), head = b.head, baseRef = b.base ?? 'main'
-      if (!user || typeof head !== 'string' || typeof b.title !== 'string' || !b.title) return [422, { message: 'user (alice|bob), head and title are required' }]
-      const h = await heads()
-      if (!h[head] || !h[baseRef]) return [404, { message: 'no such branch' }]
-      if ([...pulls.values()].some(p => p.state === 'open' && p.head.ref === head)) return [409, { message: 'a PR from this branch is already open' }]
-      // Gitea moves the PR's view of the branch as it opens: a push that came just before is its head, not a sync.
-      await scan()
-      const p: Pr = { number: nextNumber++, state: 'open', merged: false, merged_by: null, merge_commit_sha: null, title: b.title, body: b.body ?? '',
-        user, head: { ref: head, sha: h[head] }, base: { ref: baseRef, sha: h[baseRef] }, created_at: now(), updated_at: now() }
-      pulls.set(p.number, p)
-      const webhook = await hook('pull_request', { action: 'opened', number: p.number, pull_request: prJson(p) }, user)
+      const user = userOf(b.user)
+      if (!user) return [422, { message: 'user (alice|bob), head and title are required' }]
+      const opened = await openPull(user, b.head, b.base ?? 'main', b.title, b.body)
+      if (Array.isArray(opened)) return opened
+      const { p, webhook } = opened
       return [201, { number: p.number, html_url: `${base}/${REPO}/pulls/${p.number}`, head_sha: p.head.sha, webhook }]
     }
     if ((m = /^\/_e2e\/pulls\/(\d+)\/(reviews|merge|close)$/.exec(path)) && method === 'POST') {
@@ -485,6 +499,22 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     const extra = opts.routes?.[method + ' ' + path]
     if (extra) return [200, await extra(b)]
     return [404, { message: `fake Gitea has no ${method} ${path}` }]
+  }
+
+  /** A member's own pull request calls (their credential, not the reader's PAT). */
+  const memberPulls = async (method: string, a: Account, q: URLSearchParams, body: Buffer): Promise<[number, unknown]> => {
+    if (!writers.has(a.login.toLowerCase())) return [404, { message: 'The target couldn\'t be found.' }]
+    if (method === 'GET') {
+      const state = q.get('state') ?? 'open'
+      return [200, Number(q.get('page') ?? 1) > 1 ? [] : [...pulls.values()].filter(x => state === 'all' || x.state === state)
+        .sort((x, y) => y.updated_at.localeCompare(x.updated_at)).map(prJson)]
+    }
+    if (method !== 'POST') return [405, { message: 'method not allowed' }]
+    if (readOnly(a)) return [403, SITE_POLICY]
+    let b: any
+    try { b = body.length ? JSON.parse(body.toString()) : {} } catch { return [422, { message: 'invalid JSON' }] }
+    const opened = await openPull({ id: a.id, login: a.login }, b.head, typeof b.base === 'string' && b.base ? b.base : 'main', b.title, b.body)
+    return Array.isArray(opened) ? opened : [201, prJson(opened.p)]
   }
 
   const api = async (method: string, p: string, q: URLSearchParams): Promise<[number, unknown]> => {
@@ -548,6 +578,10 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
         const [code, v, extra] = own
         for (const [k, val] of Object.entries(extra ?? {})) res.setHeader(k, val)
         if (code === 204 || code === 302) { res.statusCode = code; res.end(); return rec.status = code }
+        return rec.status = send(code, v)
+      }
+      if (w && url.pathname === `/api/v1/repos/${REPO}/pulls`) {
+        const [code, v] = await memberPulls(req.method ?? 'GET', w.account, url.searchParams, body)
         return rec.status = send(code, v)
       }
       if (url.pathname.startsWith('/api/v1/')) {
