@@ -248,9 +248,10 @@ export class Flow {
     actor: string,
     text: string,
     human: boolean,
-    event = 'changes_requested'
+    event = 'changes_requested',
+    detail: Record<string, unknown> = { text }
   ) {
-    await this.record(c, i, 'running', event, actor, { text })
+    await this.record(c, i, 'running', event, actor, detail)
     if (!i.trigger_id) {
       await this.unassign(c, i, actor, 'new review round', true)
       await this.offer(c, i)

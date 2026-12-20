@@ -15,6 +15,8 @@ export interface GiteaConfig {
   browserUrl?: string
   reviewAuthors?: ReadonlyMap<number, { member: string; login: string }>
   setupBots?: { ci?: { id: number; login: string }; reviewer?: { id: number; login: string } }
+  /** First-line prefix of the review bot's reports (gitea-codex-review's markerPrefix); defaultReviewBotMarker if unset. */
+  reviewBotMarker?: string
   botId?: number
   bot: string
   readonlyPat: string
@@ -83,6 +85,7 @@ export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
     browserUrl: (env.GITEA_PUBLIC_URL || site?.gitea.webUrl)?.replace(/\/$/, ''),
     bot, botId,
     setupBots: { ci: site?.gitea.ci ?? collaborator('GITEA_REPO_CI'), reviewer: site?.gitea.reviewer ?? collaborator('GITEA_REPO_REVIEWER') },
+    reviewBotMarker: reviewBotMarker(env.GITEA_REVIEW_BOT_MARKER),
     readonlyPat: value('GITEA_READONLY_PAT'),
     key: Buffer.from(value('GITEA_TOKEN_KEY'), 'base64'),
     businessKey: createPublicKey(value('CLOISTER_BIZ_PUBLIC_KEY')),
@@ -90,6 +93,15 @@ export function giteaConfigFromEnv(env = process.env): GiteaConfig | undefined {
     reviewAuthors: projectReviewAuthors(env, site, logins, bot, botId),
     logins
   }
+}
+// The live review bot's marker. A report counts only if its first line starts with it, so a member's comment that
+// quotes the bot never becomes rework input.
+export const defaultReviewBotMarker = '<!-- workbench-review:rules'
+function reviewBotMarker(v?: string) {
+  const marker = v?.trim() || defaultReviewBotMarker
+  if (!marker.startsWith('<!--') || marker.includes('-->') || /[\r\n]/.test(marker) || marker.length > 100)
+    throw Error('invalid GITEA_REVIEW_BOT_MARKER')
+  return marker
 }
 export function slug(v: unknown) {
   if (typeof v !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(v) || v.endsWith('.git'))

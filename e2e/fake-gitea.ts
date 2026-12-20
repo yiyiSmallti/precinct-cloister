@@ -10,7 +10,9 @@
 //   GET  /api/v1/repos/acme/app/pulls[?state=]               PRs, one page (no Link: rel="next")
 //   GET  /api/v1/repos/acme/app/pulls/{n}                    a PR
 //   GET  /api/v1/repos/acme/app/pulls/{n}/reviews            its reviews (stale once the head moved past them)
-//   GET  /api/v1/repos/acme/app/pulls/{n}/reviews/{id}/comments, /issues/{n}/comments, /commits/{sha}/statuses: []
+//   GET  /api/v1/repos/acme/app/pulls/{n}/reviews/{id}/comments  a review's line comments (path, position, body)
+//   GET  /api/v1/repos/acme/app/issues/{n}/comments          the PR's comments
+//   GET  /api/v1/repos/acme/app/commits/{sha}/statuses       the commit statuses posted for sha
 // /api/v1 answers 401 without the reader's `authorization: token <pat>`, but for a member's own pull request calls:
 //   GET  /api/v1/repos/acme/app/pulls[?state=]  and  POST /api/v1/repos/acme/app/pulls {head, base?, title, body?}
 //        with a member's own credential (`token <device or OAuth token>`, bearer, or Basic), as the member's Alcove plugin
@@ -29,8 +31,14 @@
 // Control, for the driver (JSON in and out):
 //   POST /_e2e/pulls {head, base?, title, body?, user}         a member opens a PR from the compare page: the head's
 //        sha from the bare repo, the `pull_request` opened webhook → {number, html_url, head_sha, webhook}
-//   POST /_e2e/pulls/{n}/reviews {user, state, body?}          state REQUEST_CHANGES | APPROVED | COMMENT, on the PR's
-//        current head; the pull_request_review_{rejected,approved,comment} webhook → {id, commit_id, webhook}
+//   POST /_e2e/pulls/{n}/reviews {user, state, body?, commit_id?, comments?}  state REQUEST_CHANGES | APPROVED | COMMENT,
+//        on the PR's current head unless commit_id names another; comments are line comments [{path, new_position,
+//        body}] as Gitea's create-review takes them; user alice, bob or codex (REVIEW_BOT, the site's review bot);
+//        the pull_request_review_{rejected,approved,comment} webhook → {id, commit_id, webhook}
+//   POST /_e2e/pulls/{n}/comments {user, body}                 a PR comment; the issue_comment created webhook → {id, webhook}
+//   POST /_e2e/pulls/{n}/hook {action?}                        the pull_request webhook again (default edited), so the
+//        project service looks at the PR once more, as its reconciliation does → {webhook}
+//   POST /_e2e/statuses {sha, context, state, description?}    CI reports a commit status; the status webhook → {id, webhook}
 //   POST /_e2e/pulls/{n}/merge {user}                          a real merge commit on the base branch (409 on a
 //        conflict); the pull_request closed webhook with merged → {merge_commit_sha, webhook}
 //   POST /_e2e/pulls/{n}/close {user}                          closes it unmerged → {webhook}
@@ -87,6 +95,8 @@ export const REPO = 'acme/app', REPO_ID = 4242
 /** The Gitea accounts: the project reader, and the two members (ids clear of legacyMachineUsers in gitea-client.ts). */
 export const BOT = { id: 7, login: 'cloister-bot' }
 export const GITEA_USERS: Record<string, { id: number; login: string }> = { alice: { id: 101, login: 'alice' }, bob: { id: 102, login: 'bob' } }
+/** The site's review bot (gitea.reviewer, as on the live site: codex, uid 3): it reviews and comments, never pushes. */
+export const REVIEW_BOT = { id: 3, login: 'codex' }
 /** git without the user's own configuration (url rewrites, credential helpers, signing). */
 export const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
   GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' }
@@ -95,7 +105,10 @@ export const git = async (args: string[], cwd?: string) => (await run('git', arg
 type User = { id: number; login: string }
 interface Pr { number: number; state: 'open' | 'closed'; merged: boolean; merged_by: User | null; merge_commit_sha: string | null
   title: string; body: string; user: User; head: { ref: string; sha: string }; base: { ref: string; sha: string }; created_at: string; updated_at: string }
-interface Review { id: number; pr: number; user: User; state: string; body: string; commit_id: string; submitted_at: string }
+interface Review { id: number; pr: number; user: User; state: string; body: string; commit_id: string; submitted_at: string
+  comments: { id: number; path: string; position: number; body: string }[] }
+interface Comment { id: number; pr: number; user: User; body: string; created_at: string }
+interface Status { id: number; sha: string; context: string; status: string; description: string; created_at: string }
 
 export interface FakeGiteaOptions {
   /** Base64 of the 32-byte GITEA_TOKEN_KEY the project service holds. */
@@ -136,6 +149,8 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
   let base = ''
   const pulls = new Map<number, Pr>()
   const reviews: Review[] = []
+  const comments: Comment[] = []
+  const statuses: Status[] = []
   const webhooks: { delivery: string; event: string; action?: string; pr?: number; status: number; error?: string; at: string }[] = []
   const requests: { method: string; path: string; status: number; auth: boolean; user: string }[] = []
   // The accounts, by lower-case login; alice's and bob's git passwords are fresh each run: a push is the member's own
@@ -285,9 +300,10 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     }
     return undefined
   }
-  let nextNumber = 1, nextReview = 1
+  let nextNumber = 1, nextReview = 1, nextComment = 1, nextStatus = 1
   const now = () => new Date().toISOString()
   const userOf = (login: unknown) => typeof login === 'string' ? GITEA_USERS[login] : undefined
+  const reviewerOf = (login: unknown) => login === REVIEW_BOT.login ? REVIEW_BOT : userOf(login)
   /** Opens a PR of head into baseRef as user: the PR and its opened webhook, or Gitea's refusal. */
   const openPull = async (user: User, head: unknown, baseRef: string, title: unknown, body: unknown): Promise<[number, { message: string }] | { p: Pr; webhook: unknown }> => {
     if (typeof head !== 'string' || !head || typeof title !== 'string' || !title) return [422, { message: 'head and title are required' }]
@@ -317,10 +333,12 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     base: { label: p.base.ref, ref: p.base.ref, sha: p.base.sha, repo_id: REPO_ID, repo: repoJson() },
     created_at: p.created_at, updated_at: p.updated_at, closed_at: p.state === 'closed' ? p.updated_at : null, merged_at: p.merged ? p.updated_at : null
   })
+  const commentJson = (cm: Comment) => ({ id: cm.id, user: cm.user, body: cm.body, created_at: cm.created_at, updated_at: cm.created_at,
+    html_url: `${base}/${REPO}/pulls/${cm.pr}#issuecomment-${cm.id}`, pull_request_url: `${base}/${REPO}/pulls/${cm.pr}` })
   const reviewJson = (r: Review) => {
     const head = pulls.get(r.pr)?.head.sha
     return { id: r.id, user: r.user, state: r.state, body: r.body, commit_id: r.commit_id, submitted_at: r.submitted_at,
-      official: r.state !== 'COMMENT', stale: r.commit_id !== head, dismissed: false, comments_count: 0,
+      official: r.state !== 'COMMENT', stale: r.commit_id !== head, dismissed: false, comments_count: r.comments.length,
       html_url: `${base}/${REPO}/pulls/${r.pr}#issuecomment-${r.id}`, pull_request_url: `${base}/${REPO}/pulls/${r.pr}` }
   }
 
@@ -466,15 +484,38 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
       const { p, webhook } = opened
       return [201, { number: p.number, html_url: `${base}/${REPO}/pulls/${p.number}`, head_sha: p.head.sha, webhook }]
     }
-    if ((m = /^\/_e2e\/pulls\/(\d+)\/(reviews|merge|close)$/.exec(path)) && method === 'POST') {
-      const p = pulls.get(Number(m[1])), user = userOf(b.user)
+    if (method === 'POST' && path === '/_e2e/statuses') {
+      if (typeof b.sha !== 'string' || !/^[0-9a-f]{40}$/.test(b.sha) || !b.context || !['pending', 'success', 'error', 'failure', 'warning'].includes(b.state))
+        return [422, { message: 'sha, context and state (pending|success|error|failure|warning) are required' }]
+      const st: Status = { id: nextStatus++, sha: b.sha, context: String(b.context), status: b.state, description: String(b.description ?? ''), created_at: now() }
+      statuses.push(st)
+      return [201, { id: st.id, webhook: await hook('status', { sha: st.sha, context: st.context, state: st.status, description: st.description }, BOT) }]
+    }
+    if ((m = /^\/_e2e\/pulls\/(\d+)\/(reviews|merge|close|comments|hook)$/.exec(path)) && method === 'POST') {
+      const p = pulls.get(Number(m[1])), user = ['reviews', 'comments'].includes(m[2]) ? reviewerOf(b.user) : userOf(b.user)
       if (!p) return [404, { message: 'no such PR' }]
-      if (!user) return [422, { message: 'user must be alice or bob' }]
+      if (m[2] === 'hook')
+        return [200, { webhook: await hook('pull_request', { action: typeof b.action === 'string' ? b.action : 'edited', number: p.number, pull_request: prJson(p) }, p.user) }]
+      if (!user) return [422, { message: 'user must be alice or bob (or codex for reviews and comments)' }]
+      if (m[2] === 'comments') {
+        if (typeof b.body !== 'string' || !b.body) return [422, { message: 'body is required' }]
+        const cm: Comment = { id: nextComment++, pr: p.number, user, body: b.body, created_at: now() }
+        comments.push(cm)
+        p.updated_at = now()
+        const webhook = await hook('issue_comment', { action: 'created', issue: { number: p.number, pull_request: { merged: p.merged } },
+          comment: commentJson(cm), is_pull: true }, user)
+        return [201, { id: cm.id, webhook }]
+      }
       if (m[2] === 'reviews') {
         const kinds: Record<string, string> = { REQUEST_CHANGES: 'rejected', APPROVED: 'approved', COMMENT: 'comment' }
         if (!kinds[b.state]) return [422, { message: 'state must be REQUEST_CHANGES, APPROVED or COMMENT' }]
         if (p.state !== 'open') return [409, { message: 'the PR is closed' }]
-        const r: Review = { id: nextReview++, pr: p.number, user, state: b.state, body: b.body ?? '', commit_id: p.head.sha, submitted_at: now() }
+        if (b.commit_id !== undefined && (typeof b.commit_id !== 'string' || !/^[0-9a-f]{40}$/.test(b.commit_id))) return [422, { message: 'commit_id must be a sha' }]
+        const lines = Array.isArray(b.comments) ? b.comments : []
+        if (lines.some((c: any) => typeof c?.path !== 'string' || !Number.isSafeInteger(c.new_position) || typeof c.body !== 'string'))
+          return [422, { message: 'comments are [{path, new_position, body}]' }]
+        const r: Review = { id: nextReview++, pr: p.number, user, state: b.state, body: b.body ?? '', commit_id: b.commit_id ?? p.head.sha, submitted_at: now(),
+          comments: lines.map((c: any) => ({ id: nextComment++, path: c.path, position: c.new_position, body: c.body })) }
         reviews.push(r)
         p.updated_at = now()
         const webhook = await hook('pull_request_review_' + kinds[b.state], { action: 'reviewed', number: p.number, pull_request: prJson(p),
@@ -539,9 +580,18 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
     }
     if ((m = new RegExp(`^${r}/pulls/(\\d+)/reviews$`).exec(p)))
       return list(reviews.filter(x => x.pr === Number(m![1])).map(reviewJson))
-    if ((new RegExp(`^${r}/pulls/\\d+/reviews/\\d+/comments$`).test(p) || new RegExp(`^${r}/issues/\\d+/comments$`).test(p) ||
-        new RegExp(`^${r}/commits/[0-9a-f]{40}/statuses$`).test(p)))
-      return list([])
+    if ((m = new RegExp(`^${r}/pulls/(\\d+)/reviews/(\\d+)/comments$`).exec(p))) {
+      const rv = reviews.find(x => x.pr === Number(m![1]) && x.id === Number(m![2]))
+      if (!rv) return [404, { message: 'review not found' }]
+      return list(rv.comments.map(c => ({ id: c.id, body: c.body, path: c.path, position: c.position, original_position: 0,
+        commit_id: rv.commit_id, original_commit_id: rv.commit_id, user: rv.user, pull_request_review_id: rv.id, created_at: rv.submitted_at,
+        html_url: `${base}/${REPO}/pulls/${rv.pr}/files#issuecomment-${c.id}` })))
+    }
+    if ((m = new RegExp(`^${r}/issues/(\\d+)/comments$`).exec(p)))
+      return list(comments.filter(x => x.pr === Number(m![1])).map(commentJson))
+    if ((m = new RegExp(`^${r}/commits/([0-9a-f]{40})/statuses$`).exec(p)))
+      return list(statuses.filter(x => x.sha === m![1]).map(st => ({ id: st.id, context: st.context, status: st.status, description: st.description,
+        target_url: '', created_at: st.created_at, updated_at: st.created_at })))
     return [404, { message: 'not found' }]
   }
 

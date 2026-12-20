@@ -35,6 +35,7 @@
     "serve": "node serve.ts",
     "serve-check": "node serve-check.ts",
     "gitea-serve-check": "node gitea-serve-check.ts",
+    "review-bot-rework": "node review-bot-rework.ts",
     "c9": "node c9.ts",
     "c10": "sh c10/run.sh",
     "web-board": "node web-board.ts",
