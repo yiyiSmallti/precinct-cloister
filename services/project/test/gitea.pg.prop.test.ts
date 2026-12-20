@@ -219,6 +219,34 @@ test('when CI on the same commit turns green again, the board returns to review 
   }), { numRuns: 25 })
 })
 
+test('a base branch without required checks shows what every reported check says; with required checks only those count', { skip: skipWithoutPg }, async () => {
+  // Ways this goes wrong: CI finished but the board says pending for ever (no required checks); a check
+  // still running is read as success; a re-run that passed is shadowed by its older failure; no check at
+  // all reads as success; with required checks, a failing optional check sends the work back.
+  const report = fc.record({ context: fc.constantFrom('ci/build', 'ci/lint'), status: fc.constantFrom('success', 'failure', 'error', 'pending') })
+  await fc.assert(fc.asyncProperty(fc.array(report, { maxLength: 6 }), fc.boolean(), async (runs, protectedBase) => {
+    G.contexts = protectedBase ? ['ci/build'] : []
+    try {
+      const id = await issue()
+      const pr = await openPr(id)
+      for (const r of runs) {
+        G.statuses.set(pr.head.sha, [...(G.statuses.get(pr.head.sha) ?? []), { id: G.nextId++, ...r }])
+        await hook('status', { sha: pr.head.sha, state: r.status })
+      }
+      const latest = new Map<string, string>()
+      for (const r of runs) latest.set(r.context, r.status)
+      const counted = [...latest].filter(([context]) => !protectedBase || context === 'ci/build').map(([, status]) => status)
+      const want = counted.some(s => s === 'failure' || s === 'error') ? 'failure'
+        : counted.length && counted.every(s => s === 'success') ? 'success' : 'pending'
+      const got = (await t.db.query('SELECT ci FROM gitea_pulls WHERE issue_id = $1', [id])).rows[0].ci
+      assert.equal(got ?? 'pending', want, `${protectedBase ? 'required ci/build' : 'no required checks'}: ${runs.map(r => r.context + '=' + r.status).join(', ')}`)
+      const state = (await issueRow(id)).state
+      if (want === 'success') assert.equal(state, 'review', 'a passing head is in review')
+      if (want === 'failure') assert.equal(state, 'running', 'a failing head goes back to rework')
+    } finally { G.contexts = []; G.statuses.clear() }
+  }), { numRuns: 40 })
+})
+
 test('only the mapped repository owner and project owner can link a readable private repo', { skip: skipWithoutPg }, async () => {
   const link = (user: string, owner = 'owner', setup = false) => {
     const now = Math.floor(Date.now()/1000)
