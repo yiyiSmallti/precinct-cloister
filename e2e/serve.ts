@@ -45,7 +45,8 @@
 //                                minutes: POST <gitea>/_e2e/creator-token answers {token} with a fresh one.
 //   CLOISTER_E2E_DATABASE_URL    this run's database, for drivers that assert on state no API shows (project_outbox)
 // B is a project member before B ever joins (their users row is made here; joining fills in the rest). Gitea logins:
-// GITEA_USER_MAP {lisi: alice, <B>: bob}, so a review by alice on the PR's head counts as A's.
+// GITEA_USER_MAP {lisi: alice, <B>: bob}, so a review by alice on the PR's head counts as A's. The site's review bot
+// is codex (uid 3, GITEA_REPO_REVIEWER_*, as on the live site): its marked reports go back to B's bot as rework.
 // CLOISTER_E2E_FORGE=1 gives members Gitea accounts through access (API 1.15.0/1.16.0; forge-binding.ts): the fake
 // Gitea (started for this if CLOISTER_E2E_GITEA is not set) keeps accounts, personal tokens and an OAuth app, and
 // access makes accounts (CLOISTER_WECOM_AUTO_PROVISION) and binds the ones members have through that app, whose
@@ -62,7 +63,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
 import { call, startCloud, type CloudEnv } from './cloud-env.ts'
-import { GITEA_USERS, startFakeGitea } from './fake-gitea.ts'
+import { GITEA_USERS, REVIEW_BOT, startFakeGitea } from './fake-gitea.ts'
 import { hostToken } from './engine.ts'
 import { launchEngine, prepareEngine, startFakeModel, type EngineKit, type RunningEngine, type ToolCall } from './real-engine.ts'
 
@@ -183,7 +184,8 @@ if (gitea && forge) accessEnv = {
 if (gitea && process.env.CLOISTER_E2E_GITEA === '1') {
   projectEnv = {
     GITEA_URL: gitea.url, GITEA_PUBLIC_URL: gitea.url, GITEA_BOT: 'cloister-bot', GITEA_BOT_UID: '7', GITEA_READONLY_PAT: pat, GITEA_TOKEN_KEY: tokenKey,
-    GITEA_USER_MAP: JSON.stringify({ [CREATOR]: GITEA_USERS.alice.login, [USER]: GITEA_USERS.bob.login })
+    GITEA_USER_MAP: JSON.stringify({ [CREATOR]: GITEA_USERS.alice.login, [USER]: GITEA_USERS.bob.login }),
+    GITEA_REPO_REVIEWER_LOGIN: REVIEW_BOT.login, GITEA_REPO_REVIEWER_UID: String(REVIEW_BOT.id)
   }
 }
 /** A's refresh token; each refresh hands out the next one, so refreshes take turns. */

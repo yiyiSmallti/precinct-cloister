@@ -40,10 +40,11 @@ const EVENTS = {
   approved: '批准', changes_requested: '要求修改', rejected: '拒绝', withdrawn: '关闭', merged: '采纳', closed: '关闭',
   dispatch_notified: '已通知接收端', dispatch_deferred: '暂不开始', dispatch_confirmed: '本人确认开始', external_claimed: '接收端开始执行', external_report: '接收端回报',
   ci: 'CI 更新', ci_failed: 'CI 失败', delivery: '交付', assigned: '分派', running: '开始执行', waiting: '等人', blocked: '受阻',
-  awaiting_start: '等待开工确认', returned: '退回待分派', unblocked: '解除阻塞', executors: '执行者小结', started: '开工'
+  awaiting_start: '等待开工确认', returned: '退回待分派', unblocked: '解除阻塞', executors: '执行者小结', started: '开工',
+  bot_review: '评审 bot 要求修改', bot_review_held: '评审 bot 意见（留给成员）', ready_report: '交付说明'
 }
 const EVENT_TONES = {
-  approved: 'done', merged: 'done', changes_requested: 'waiting', waiting: 'waiting', rejected: 'danger', ci_failed: 'danger',
+  approved: 'done', merged: 'done', changes_requested: 'waiting', bot_review: 'waiting', bot_review_held: 'waiting', waiting: 'waiting', rejected: 'danger', ci_failed: 'danger',
   blocked: 'danger', withdrawn: 'danger', closed: 'danger', delivery: 'waiting', running: 'running', assigned: 'running', confirmed: 'running'
 }
 const LOGIN_ERRORS = {

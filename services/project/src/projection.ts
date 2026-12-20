@@ -157,6 +157,11 @@ async function applyTicket(c: Client, flow: Flow, i: Issue, t: any) {
     await flow.record(c, i, i.state, 'executors', 'project', {
       executors: r.executors.filter((e: any) => e && typeof e === 'object').slice(0, 20)
     })
+  // A code Issue's delivery is its PR head, never the report. What the bot says it changed (also how it answered the
+  // review bot's findings) goes on the Issue's timeline whatever the state, the head may already be in review.
+  if (i.kind === 'code' && r.state === 'ready' && r.deliverable?.kind === 'code' &&
+      typeof r.summary === 'string' && r.summary.trim())
+    await flow.record(c, i, i.state, 'ready_report', 'project', { text: r.summary.trim().slice(0, 16000) })
   if (i.state === 'review') return
   if (r.state !== 'ready') {
     const state: Record<string, string> = { progress: 'running', waiting: 'waiting', blocked: 'blocked' }

@@ -1,7 +1,7 @@
 import { matchesGlob } from 'node:path'
 import type pg from 'pg'
 import { tx } from '@precinct/cloister-access/db'
-import { ciContexts, digest, GiteaClient, legacyMachineUsers } from './gitea-client.ts'
+import { ciContexts, defaultReviewBotMarker, digest, GiteaClient, legacyMachineUsers } from './gitea-client.ts'
 import type { GiteaCallback, GiteaEvent } from './gitea-events.ts'
 import { Problem } from './access.ts'
 
@@ -23,6 +23,26 @@ export function ours(pr: any, row: any, client: GiteaClient) {
     pr.user?.login?.toLowerCase() === client.config.bot.toLowerCase() &&
     pr.body?.includes(marker(row))
   )
+}
+// The review bot's report on head sha (gitea-codex-review): its first line is
+// `<marker> head=<sha> merge-base=<sha>[ mention=<id>] -->` and the summary follows. Anything else (another head,
+// no marker, a member quoting the bot) is not a report.
+function botReportBody(body: unknown, marker: string, sha: string) {
+  if (typeof body !== 'string' || !body.startsWith(marker + ' ')) return
+  const nl = body.indexOf('\n')
+  const first = (nl < 0 ? body : body.slice(0, nl)).trimEnd()
+  if (!first.endsWith('-->') || / head=([0-9a-f]{40})\b/.exec(first.slice(marker.length))?.[1] !== sha) return
+  return nl < 0 ? '' : body.slice(nl + 1).trim()
+}
+interface BotReport { key: string; id: number; review: boolean; body: string; inline: string[] }
+// A report says 「未发现高置信度 P0–P2 问题」 when it has nothing to fix; with findings it has line comments, or names
+// them (「已在对应代码行附上 N 条」, a 跨文件 / 汇总问题, 本地规则阻断项 or folded 行内问题明细 section).
+const findingSection = /^(?:#{2,6}\s*(?:跨文件 \/ 汇总问题|本地规则阻断项|行内问题明细)|已在对应代码行附上)/m
+const hasFindings = (r: BotReport) =>
+  r.inline.length > 0 || (!r.body.includes('未发现高置信度') && findingSection.test(r.body))
+function findingsText(r: BotReport) {
+  const text = [r.body, r.inline.length ? '行内意见：\n' + r.inline.join('\n') : ''].filter(Boolean).join('\n\n')
+  return text.length > 16000 ? text.slice(0, 16000) + '\n…（已截断）' : text
 }
 export async function snapshot(
   q: pg.PoolClient,
@@ -134,13 +154,40 @@ export async function snapshot(
     }
     return members.find(m => client.login(m.user_id).toLowerCase() === user.login.toLowerCase())?.user_id
   }
+  // The review bot (the site's reviewer account) is never a person, so its comments and reviews are neither member
+  // comments nor decisions. Its report on this head with findings goes back to the coding bot as rework input.
+  const reviewBot = client.config.setupBots?.reviewer
+  const fromReviewBot = (user?: { id: number; login: string }) =>
+    !!reviewBot && user?.id === reviewBot.id && user.login?.toLowerCase() === reviewBot.login.toLowerCase()
+  const marker = client.config.reviewBotMarker ?? defaultReviewBotMarker
+  const botReports: BotReport[] = []
   const reviews = await client.pages(pullPath + pr.number + '/reviews')
   for (const comment of await client.pages(base + '/issues/' + pr.number + '/comments')) {
+    if (fromReviewBot(comment.user)) {
+      // The fallback when the bot may not post reviews: one PR comment, line findings folded into its body.
+      const body = botReportBody(comment.body, marker, sha)
+      if (body !== undefined) botReports.push({ key: 'comment:' + comment.id, id: comment.id, review: false, body, inline: [] })
+      continue
+    }
     const author = actor(comment.user)
     if (comment.body && author)
       await emit('comment', String(comment.id), { body: comment.body, actor: author })
   }
   for (const review of reviews) {
+    if (fromReviewBot(review.user)) {
+      const body = review.dismissed ? undefined : botReportBody(review.body, marker, sha)
+      if (body === undefined) continue
+      const inline = review.comments_count > 0
+        ? (await client.pages(pullPath + pr.number + '/reviews/' + review.id + '/comments'))
+            .filter((c) => !c.user || fromReviewBot(c.user))
+            .map((c) => {
+              const line = c.position || c.original_position
+              return '- ' + c.path + (line ? ':' + line : '') + ' ' + String(c.body ?? '').replace(/\s*\n\s*/g, ' ').trim()
+            })
+        : []
+      botReports.push({ key: 'review:' + review.id, id: review.id, review: true, body, inline })
+      continue
+    }
     const author = actor(review.user)
     if (!author) continue
     if (review.state === 'COMMENT' && review.body)
@@ -214,6 +261,9 @@ export async function snapshot(
       body: r.body
     })
   }
+  // One report per head: a review with line comments over the PR comment the bot may also have updated in place.
+  const report = botReports.filter(hasFindings).sort((a, b) => Number(b.review) - Number(a.review) || b.id - a.id)[0]
+  if (report) await emit('bot_review', report.key, { body: findingsText(report) })
   // A CI rerun or a dismissed review can unblock this same head without a new
   // push or approval event. Reconcile the board even if an older projector has
   // already consumed every webhook. The Issue lock serializes this comparison.
@@ -227,7 +277,15 @@ export async function snapshot(
         [issue, generation]
       )
     ).rows[0]
+    // Review bot findings sent back as rework hold this head as a person's request for changes does, until a new
+    // head arrives or someone dismisses or deletes the bot's report. Findings left for a person (past the round
+    // limit) do not: that head waits for review.
+    const botObjection = !!report && !!latestDelivery && !!(await q.query(
+      "SELECT FROM issue_events WHERE issue_id=$1 AND generation=$2 AND event='bot_review' AND detail->>'delivery_id'=$3",
+      [issue, generation, latestDelivery.id]
+    )).rowCount
     if (
+      !botObjection &&
       latestDelivery?.reference.sha === sha &&
       latestDelivery.reference.pr === pr.number &&
       (latestDelivery.issue_state !== 'review' || latestDelivery.state !== reviewState)
