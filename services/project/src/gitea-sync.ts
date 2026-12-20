@@ -166,9 +166,13 @@ export async function snapshot(
   const statuses = await client.pages(base + '/commits/' + sha + '/statuses')
   const latest = new Map<string, any>()
   for (const s of statuses.sort((a, b) => b.id - a.id)) if (!latest.has(s.context)) latest.set(s.context, s)
-  const required = contexts.map((pattern) =>
-    [...latest.values()].filter((s) => matchesGlob(s.context, pattern) || s.context === pattern)
-  )
+  // A base branch with no required checks still shows what CI reported: every check counts,
+  // so the board does not read 'pending' forever after CI has finished.
+  const required = contexts.length
+    ? contexts.map((pattern) =>
+        [...latest.values()].filter((s) => matchesGlob(s.context, pattern) || s.context === pattern)
+      )
+    : [...latest.values()].map((s) => [s])
   const selected = required.flat()
   const ci = selected.some((s) => ['failure', 'error'].includes(s.status))
     ? 'failure'
