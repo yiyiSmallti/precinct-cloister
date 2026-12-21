@@ -264,6 +264,12 @@ export async function snapshot(
   // One report per head: a review with line comments over the PR comment the bot may also have updated in place.
   const report = botReports.filter(hasFindings).sort((a, b) => Number(b.review) - Number(a.review) || b.id - a.id)[0]
   if (report) await emit('bot_review', report.key, { body: findingsText(report) })
+  else {
+    // A report with nothing to fix goes on the timeline too: after a rework round the Issue sat at 待评审 with nothing
+    // saying the bot had looked at the new head (2026-12-20, gxqt PR #16). It changes nothing else.
+    const clean = botReports.sort((a, b) => Number(b.review) - Number(a.review) || b.id - a.id)[0]
+    if (clean) await emit('bot_review_clear', clean.key, { body: findingsText(clean) })
+  }
   // A CI rerun or a dismissed review can unblock this same head without a new
   // push or approval event. Reconcile the board even if an older projector has
   // already consumed every webhook. The Issue lock serializes this comparison.
