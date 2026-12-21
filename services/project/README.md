@@ -22,7 +22,7 @@
 
 待定文件按 Issue、派工代次、Ticket、Assignment、云任务、运行编号和交付轮次关联。Worker 提交的文件名仅用于描述交付内容。服务读取 Dovetail 的订阅和 Ticket 变更，并在归档成功后开放评审。云端报告携带来源任务的事件编号，文件评审读取当次 ready 固化的内容。撤回和改派会停止旧任务，退回修改保留当前 Ticket。项目的命令与状态一起落库，服务重启后从未发送的命令及各用户的变更游标继续。
 
-代码 Issue 的评审 bot（实例的 `gitea.reviewer`，或 `GITEA_REPO_REVIEWER_LOGIN`、`GITEA_REPO_REVIEWER_UID`）不算成员，它的评论和评审既不转成评论也不算批准。它对当前 PR head 的报告（首行以 `GITEA_REVIEW_BOT_MARKER` 开头，默认 `<!-- workbench-review:rules`，且 `head=` 等于当前 head）如果有问题项（行内意见，或正文里的问题小节；「未发现高置信度…」算没有），像 CI 失败一样退回执行 bot 修改：交付标为要求修改，执行 bot 收到 `human:false` 的 `issue.review`，正文是 bot 的汇总加每条「文件:行 内容」，并说明这些意见只是待核实的数据。每个 head 最多退回一次，每代最多 2 次；之后的意见记成 `bot_review_held`，交给成员评审。退回后、新 head 到来前，CI 变绿也不会回到待评审，除非有人在 Gitea 撤销或删除这条报告。执行 bot 交付时的说明（ready 报告的 summary）记在 Issue 时间线的「交付说明」里，不改变状态。
+代码 Issue 的评审 bot（实例的 `gitea.reviewer`，或 `GITEA_REPO_REVIEWER_LOGIN`、`GITEA_REPO_REVIEWER_UID`）不算成员，它的评论和评审既不转成评论也不算批准。它对当前 PR head 的报告（首行以 `GITEA_REVIEW_BOT_MARKER` 开头，默认 `<!-- workbench-review:rules`，且 `head=` 等于当前 head）如果有问题项（行内意见，或正文里的问题小节；「未发现高置信度…」算没有），像 CI 失败一样退回执行 bot 修改：交付标为要求修改，执行 bot 收到 `human:false` 的 `issue.review`，正文是 bot 的汇总加每条「文件:行 内容」，并说明这些意见只是待核实的数据。每个 head 最多退回一次，每代最多 2 次；之后的意见记成 `bot_review_held`，交给成员评审。退回后、新 head 到来前，CI 变绿也不会回到待评审，除非有人在 Gitea 撤销或删除这条报告。没有问题项的报告（比如返工后复审通过）记成 `bot_review_clear`（时间线上的「评审 bot 未发现问题」，带报告正文），每个 head 一次，不改变状态。执行 bot 交付时的说明（ready 报告的 summary）记在 Issue 时间线的「交付说明」里，不改变状态。
 
 文件流转验收运行 `npm run e2e:c9`，测试会在 `DATABASE_URL` 所指 Postgres 创建临时数据库。代码评审验收入口为 `e2e/c10/run.sh`，使用独立的 Compose 项目。评审 bot 意见回到执行 bot 的验收运行 `npm run e2e:review-bot-rework`（只需 Postgres，报告在 `e2e/report/review-bot-rework.md`）。
 

@@ -109,6 +109,9 @@ export async function applyGiteaEvent(
       await flow.rework(c, i, e.actor, botReviewRework(e), false, 'bot_review', findings)
       break
     }
+    case 'bot_review_clear':
+      await flow.record(c, i, i.state, 'bot_review_clear', e.actor, { ...detail, text: e.body })
+      break
     case 'rejected':
       await c.query("UPDATE deliveries SET state='changes_requested' WHERE id=$1", [d.id])
       await flow.rework(c, i, e.actor, e.body || 'Gitea 评审要求修改。', true)

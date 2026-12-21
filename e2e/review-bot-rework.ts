@@ -11,7 +11,8 @@
 // request (human:true) or without its line comments (file:line and text); the next look at the PR with CI green puts
 // the Issue back to 待评审 while the findings are open; the bot's reply (its ready report) is lost on a code Issue or
 // changes the Issue's state; the PR-comment fallback is ignored; after two rounds the bot keeps sending the coding bot
-// back instead of leaving the third head to a person.
+// back instead of leaving the third head to a person; a clean report (the bot looked again after a rework) leaves no
+// trace on the Issue's timeline, shows up twice, or moves the Issue out of 待评审.
 //
 // Needs DATABASE_URL. Report: e2e/report/review-bot-rework.md.
 import { spawn } from 'node:child_process'
@@ -119,9 +120,14 @@ try {
   const lookAgain = () => gitea('POST', `/_e2e/pulls/${n}/hook`, { action: 'edited' })
 
   const none = await botReview(head1, reportBody(head1, '改动符合 Issue 要求。', '未发现高置信度 P0–P2 问题。'))
-  step('a marked COMMENT review on head 1 saying 「未发现高置信度 P0–P2 问题」 (webhook 204): no issue.review, the Issue stays in review',
-    none.json?.webhook?.status === 204 && (await reviews()).length === 0 && (await issue())?.issue?.state === 'review' && (await eventsOf('bot_review')).length === 0,
-    { none: none.json, reviews: await reviews(), issue: (await issue())?.issue })
+  await lookAgain()
+  const clear1 = await eventsOf('bot_review_clear')
+  step('a marked COMMENT review on head 1 saying 「未发现高置信度 P0–P2 问题」 (webhook 204): no issue.review, the Issue stays in review; ' +
+    'one bot_review_clear event on round 1 with the report\'s text, still one after the project service looks at the PR again',
+    none.json?.webhook?.status === 204 && (await reviews()).length === 0 && (await issue())?.issue?.state === 'review' && (await eventsOf('bot_review')).length === 0 &&
+    clear1.length === 1 && clear1[0].detail?.sha === head1 && clear1[0].detail?.delivery_id === (await issue())?.deliveries?.[0]?.id &&
+    clear1[0].detail?.text?.includes('未发现高置信度') && !clear1[0].detail.text.includes(MARKER) && (await issue())?.deliveries?.[0]?.state === 'open',
+    { none: none.json, reviews: await reviews(), issue: (await issue())?.issue, clear1 })
 
   const plain = await botComment(['### Codex 代码审查', '#### 跨文件 / 汇总问题', '- `[P1]` `greet.go:4` **缺少逗号**：应返回「你好，世界」。'].join('\n\n'))
   const quoted = await botComment(reportBody(head1, '#### 跨文件 / 汇总问题', '- `greet.go:4` 我转述一下 bot 的意见：缺少逗号。'), 'alice')
@@ -197,6 +203,21 @@ try {
   step('looking at the PR again does not resend; round 3 stays open and the Issue in review (待评审) for A',
     again3.json?.webhook?.status === 204 && (await reviews()).length === 2 && after3?.issue?.state === 'review' &&
     after3.deliveries[2].state === 'open' && (await eventsOf('bot_review')).length === 2, { issue: after3?.issue, deliveries: after3?.deliveries })
+
+  // ---------- a person's request fixed, the bot looks again and finds nothing ----------
+  const head4 = await commit('你好，世界', '补上 Greet 的测试', 'Greet 说「你好，世界」，见 greet_test.go。')
+  const r4 = await inReview(4)
+  const ci4 = await gitea('POST', '/_e2e/statuses', { sha: head4, context: 'workbench/ci', state: 'success' })
+  const clean4 = await botReview(head4, reportBody(head4, '上一轮的建议已处理。', '未发现高置信度 P0–P2 问题。'))
+  await lookAgain()
+  const clear4 = (await eventsOf('bot_review_clear')).filter((e: any) => e.detail?.sha === head4)
+  const after4 = await issue()
+  step('head 4 (round 4, CI green), the bot\'s re-review finds nothing → one bot_review_clear on round 4, no issue.review; round 4 stays open and the Issue 待评审',
+    r4?.deliveries?.[3]?.reference?.sha === head4 && ci4.json?.webhook?.status === 204 && clean4.json?.webhook?.status === 204 &&
+    clear4.length === 1 && clear4[0].detail?.delivery_id === after4?.deliveries?.[3]?.id && clear4[0].detail?.text?.includes('上一轮的建议已处理') &&
+    (await reviews()).length === 2 && after4?.issue?.state === 'review' && after4.deliveries[3].state === 'open' &&
+    (await eventsOf('bot_review_clear')).length === 2 && (await eventsOf('bot_review_held')).length === 1,
+    { clear4, issue: after4?.issue, deliveries: after4?.deliveries })
 
   const state = (await gitea('GET', '/_e2e/state')).json
   step('every webhook was taken (204) and the project service only read Gitea (GET) with its reader token',

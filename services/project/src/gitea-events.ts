@@ -16,7 +16,7 @@ interface GiteaEventFields {
 }
 export type GiteaEvent = GiteaEventFields &
   (
-    | { type: 'opened' | 'sync' | 'ci' | 'approved' | 'rejected' | 'comment' | 'bot_review' | 'merged' | 'closed' }
+    | { type: 'opened' | 'sync' | 'ci' | 'approved' | 'rejected' | 'comment' | 'bot_review' | 'bot_review_clear' | 'merged' | 'closed' }
     | { type: 'review_ready'; reviewState: 'open' | 'approved' }
   )
 export type GiteaCallback = (q: pg.PoolClient, event: GiteaEvent) => Promise<void>
