@@ -14,6 +14,10 @@
 //   GET  /api/v1/repos/acme/app/issues/{n}/comments          the PR's comments
 //   GET  /api/v1/repos/acme/app/commits/{sha}/statuses       the commit statuses posted for sha
 // /api/v1 answers 401 without the reader's `authorization: token <pat>`, but for a member's own pull request calls:
+//   GET  /api/v1/repos/acme/app, GET …/pulls/{n}.diff (text, from the merge base) and POST …/pulls/{n}/merge
+//        {Do, head_commit_id?} (a real merge commit, as /_e2e/pulls/{n}/merge; 409 when head_commit_id is not the head,
+//        405 once closed) with a member's own credential, as Alcove's 连廊 plugin reviews a pull request from the bot's
+//        conversation; the member must be able to write acme/app, and a read-only identity's merge is 403.
 //   GET  /api/v1/repos/acme/app/pulls[?state=]  and  POST /api/v1/repos/acme/app/pulls {head, base?, title, body?}
 //        with a member's own credential (`token <device or OAuth token>`, bearer, or Basic), as the member's Alcove plugin
 //        opens the pull request of a pushed Issue branch. The member must be able to write acme/app (404 otherwise, as a
@@ -523,23 +527,57 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
         return [201, { id: r.id, commit_id: r.commit_id, webhook }]
       }
       if (p.state !== 'open') return [409, { message: 'the PR is closed' }]
-      if (m[2] === 'merge') {
-        const h = await heads(), from = h[p.base.ref], head = h[p.head.ref] ?? p.head.sha
-        let tree
-        try { tree = (await git(['merge-tree', '--write-tree', from, head], dir)).split('\n')[0] }
-        catch { return [409, { message: 'merge conflict' }] }
-        const commit = await git(['commit-tree', tree, '-p', from, '-p', head, '-m', `Merge pull request '${p.title}' (#${p.number})`], dir)
-        await git(['update-ref', 'refs/heads/' + p.base.ref, commit, from], dir)
-        Object.assign(p, { state: 'closed', merged: true, merged_by: user, merge_commit_sha: commit, updated_at: now() })
-        const webhook = await hook('pull_request', { action: 'closed', number: p.number, pull_request: prJson(p) }, user)
-        return [200, { merge_commit_sha: commit, webhook }]
-      }
+      if (m[2] === 'merge') return mergePull(p, user)
       Object.assign(p, { state: 'closed', updated_at: now() })
       return [200, { webhook: await hook('pull_request', { action: 'closed', number: p.number, pull_request: prJson(p) }, user) }]
     }
     const extra = opts.routes?.[method + ' ' + path]
     if (extra) return [200, await extra(b)]
     return [404, { message: `fake Gitea has no ${method} ${path}` }]
+  }
+
+  /** Merges p as user with a real merge commit on its base: its merge commit and the closed webhook, or 409 on a conflict. */
+  const mergePull = async (p: Pr, user: User): Promise<[number, unknown]> => {
+    const h = await heads(), from = h[p.base.ref], head = h[p.head.ref] ?? p.head.sha
+    let tree
+    try { tree = (await git(['merge-tree', '--write-tree', from, head], dir)).split('\n')[0] }
+    catch { return [409, { message: 'merge conflict' }] }
+    const commit = await git(['commit-tree', tree, '-p', from, '-p', head, '-m', `Merge pull request '${p.title}' (#${p.number})`], dir)
+    await git(['update-ref', 'refs/heads/' + p.base.ref, commit, from], dir)
+    Object.assign(p, { state: 'closed', merged: true, merged_by: user, merge_commit_sha: commit, updated_at: now() })
+    const webhook = await hook('pull_request', { action: 'closed', number: p.number, pull_request: prJson(p) }, user)
+    return [200, { merge_commit_sha: commit, webhook }]
+  }
+
+  /** A member's own calls on one pull request and the repository (their credential, as Alcove's 连廊 plugin reviews it
+   * from the bot's conversation): the repository, the PR's diff (text, from the merge base, as Gitea's .diff) and
+   * merging it. */
+  const memberPull = async (method: string, a: Account, path: string, body: Buffer): Promise<[number, unknown, string?]> => {
+    if (!writers.has(a.login.toLowerCase())) return [404, { message: 'The target couldn\'t be found.' }]
+    const r = `/api/v1/repos/${REPO}`
+    let m
+    if (method === 'GET' && path === r) return [200, { ...repoJson(), default_merge_style: 'merge', permissions: { admin: false, push: true, pull: true } }]
+    if (method === 'GET' && (m = new RegExp(`^${r}/pulls/(\\d+)\\.diff$`).exec(path))) {
+      const p = pulls.get(Number(m[1]))
+      if (!p) return [404, { message: 'pull request not found' }]
+      const h = await heads(), head = p.state === 'open' ? h[p.head.ref] ?? p.head.sha : p.head.sha
+      const from = await git(['merge-base', h[p.base.ref], head], dir)
+      return [200, undefined, await git(['diff', '--full-index', from, head], dir) + '\n']
+    }
+    if (method === 'POST' && (m = new RegExp(`^${r}/pulls/(\\d+)/merge$`).exec(path))) {
+      const p = pulls.get(Number(m[1]))
+      if (!p) return [404, { message: 'pull request not found' }]
+      if (readOnly(a)) return [403, SITE_POLICY]
+      let b: any
+      try { b = body.length ? JSON.parse(body.toString()) : {} } catch { return [422, { message: 'invalid JSON' }] }
+      if (!['merge', 'rebase', 'rebase-merge', 'squash', 'fast-forward-only', 'manually-merged'].includes(b.Do)) return [422, { message: 'Do is required' }]
+      if (p.state !== 'open') return [405, { message: 'The PR is already closed' }]
+      const head = (await heads())[p.head.ref] ?? p.head.sha
+      if (b.head_commit_id && b.head_commit_id !== head) return [409, { message: 'head out of date' }]
+      const [code, v] = await mergePull(p, { id: a.id, login: a.login })
+      return code === 200 ? [200, undefined, ''] : [code, v]
+    }
+    return [404, { message: `fake Gitea has no ${method} ${path} for a member` }]
   }
 
   /** A member's own pull request calls (their credential, not the reader's PAT). */
@@ -629,6 +667,14 @@ export async function startFakeGitea(opts: FakeGiteaOptions) {
         for (const [k, val] of Object.entries(extra ?? {})) res.setHeader(k, val)
         if (code === 204 || code === 302) { res.statusCode = code; res.end(); return rec.status = code }
         return rec.status = send(code, v)
+      }
+      if (w && (url.pathname === `/api/v1/repos/${REPO}` || new RegExp(`^/api/v1/repos/${REPO}/pulls/\\d+(\\.diff|/merge)$`).test(url.pathname))) {
+        const [code, v, text] = await memberPull(req.method ?? 'GET', w.account, url.pathname, body)
+        if (text === undefined) return rec.status = send(code, v)
+        res.statusCode = code
+        res.setHeader('content-type', 'text/plain; charset=utf-8')
+        res.end(text)
+        return rec.status = code
       }
       if (w && url.pathname === `/api/v1/repos/${REPO}/pulls`) {
         const [code, v] = await memberPulls(req.method ?? 'GET', w.account, url.searchParams, body)

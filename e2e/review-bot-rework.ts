@@ -219,6 +219,25 @@ try {
     (await eventsOf('bot_review_clear')).length === 2 && (await eventsOf('bot_review_held')).length === 1,
     { clear4, issue: after4?.issue, deliveries: after4?.deliveries })
 
+  // ---------- A asks for changes from Alcove's chat card (the project API, not Gitea) ----------
+  const d4 = after4!.deliveries[3].id
+  const approveApi = await projects('POST', `/${app}/issues/${id}/reviews`, A, { action: 'approve', delivery_id: d4 })
+  const ask = '导出按钮的文案改成「导出当前筛选」。'
+  const asked = await projects('POST', `/${app}/issues/${id}/reviews`, A, { action: 'changes_requested', delivery_id: d4, text: ask })
+  const sent5 = await reviews()
+  const after5 = await issue()
+  const ev5 = (await eventsOf('changes_requested')).filter((e: any) => e.detail?.delivery_id === d4)
+  step('A approves round 4 through the project API → 409 (approving and merging stay on the PR); A asks for changes there instead → ' +
+    'round 4 changes_requested, the Issue running, a third issue.review for B\'s bot as A\'s request (human:true) with A\'s text, one changes_requested event on round 4',
+    approveApi.status === 409 && asked.status < 300 && after5?.issue?.state === 'running' && after5.deliveries[3].state === 'changes_requested' &&
+    sent5.length === 3 && sent5[2].human === true && sent5[2].actor === v.CLOISTER_E2E_CREATOR_ID && sent5[2].text === ask && ev5.length === 1,
+    { approveApi: approveApi.json, asked: asked.json, issue: after5?.issue, deliveries: after5?.deliveries, sent: sent5[2], ev5 })
+  const again5 = await lookAgain()
+  const after5b = await issue()
+  step('the project service looks at the PR again (head 4, CI green, no Gitea review asking for changes): round 4 stays changes_requested and the Issue running, not back to 待评审',
+    again5.json?.webhook?.status === 204 && after5b?.issue?.state === 'running' && after5b.deliveries[3].state === 'changes_requested' && (await reviews()).length === 3,
+    { issue: after5b?.issue, deliveries: after5b?.deliveries })
+
   const state = (await gitea('GET', '/_e2e/state')).json
   step('every webhook was taken (204) and the project service only read Gitea (GET) with its reader token',
     state.webhooks.every((w: any) => w.status === 204) && state.requests.filter((r: any) => r.path.startsWith('/api/')).every((r: any) => r.auth && r.method === 'GET'),

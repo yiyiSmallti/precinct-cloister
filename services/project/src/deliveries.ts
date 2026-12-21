@@ -98,12 +98,16 @@ async function approve(c: Client, flow: Flow, i: Issue, d: any, actor: string) {
 }
 
 export async function reviewDelivery(c: Client, flow: Flow, i: Issue, actor: string, b: Record<string, any>) {
-  if (i.kind === 'code') throw new Problem(409, 'review this pull request in Gitea')
+  // A code delivery is approved, merged or closed on its Gitea PR. Asking for changes also works here, so a member
+  // can send the PR back from Alcove's chat card without opening Gitea (2026-12-21): it reworks the way a Gitea
+  // REQUEST_CHANGES review does, and gitea-sync holds that head until a new one arrives.
+  if (i.kind === 'code' && b.action !== 'changes_requested') throw new Problem(409, 'review this pull request in Gitea')
   const id = field(b.delivery_id, 'delivery_id', 128)
   const d = (
     await c.query('SELECT * FROM deliveries WHERE issue_id=$1 ORDER BY round DESC LIMIT 1 FOR UPDATE', [i.id])
   ).rows[0]
-  if (i.state !== 'review' || !d || d.id !== id || d.generation !== i.generation || d.state !== 'open')
+  const reviewable = d?.state === 'open' || (i.kind === 'code' && d?.state === 'approved')
+  if (i.state !== 'review' || !d || d.id !== id || d.generation !== i.generation || !reviewable)
     throw new Problem(409, 'delivery is not current')
   const text = b.text ? field(b.text, 'text') : ''
   switch (b.action) {
@@ -114,7 +118,7 @@ export async function reviewDelivery(c: Client, flow: Flow, i: Issue, actor: str
     case 'changes_requested':
       if (!text) throw new Problem(400, 'describe the requested changes')
       await c.query("UPDATE deliveries SET state='changes_requested' WHERE id=$1", [id])
-      await flow.rework(c, i, actor, text, true)
+      await flow.rework(c, i, actor, text, true, 'changes_requested', { text, delivery_id: id })
       break
     case 'reject':
       await c.query("UPDATE deliveries SET state='closed' WHERE id=$1", [id])
