@@ -285,10 +285,12 @@ export async function snapshot(
     ).rows[0]
     // Review bot findings sent back as rework hold this head as a person's request for changes does, until a new
     // head arrives or someone dismisses or deletes the bot's report. Findings left for a person (past the round
-    // limit) do not: that head waits for review.
-    const botObjection = !!report && !!latestDelivery && !!(await q.query(
-      "SELECT FROM issue_events WHERE issue_id=$1 AND generation=$2 AND event='bot_review' AND detail->>'delivery_id'=$3",
-      [issue, generation, latestDelivery.id]
+    // limit) do not: that head waits for review. A member's request for changes sent through the project API
+    // (Alcove's chat card, 2026-12-21) has no Gitea review behind it, so it holds the head until a new one arrives.
+    const botObjection = !!latestDelivery && !!(await q.query(
+      `SELECT FROM issue_events WHERE issue_id=$1 AND generation=$2 AND detail->>'delivery_id'=$3
+       AND (event='changes_requested' OR (event='bot_review' AND $4))`,
+      [issue, generation, latestDelivery.id, !!report]
     )).rowCount
     if (
       !botObjection &&
